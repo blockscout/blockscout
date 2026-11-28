@@ -174,6 +174,19 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.TransactionTest do
              }
     end
 
+    test "returns null in the resolved payer of a transaction that became pending after a reorg", %{conn: conn} do
+      # A transaction that became pending after a reorg keeps the row that the
+      # import of the lost block wrote.
+      transaction = insert(:transaction, type: 0x79, to_address: nil, r: 0, s: 0, v: 0)
+      insert(:eip_8430_transaction, transaction: transaction, nonce_key: 5)
+
+      variables = %{"hash" => to_string(transaction.hash)}
+      conn = get(conn, "/api/v1/graphql", query: @eip_8430_query, variables: variables)
+
+      assert %{"data" => %{"transaction" => %{"nonce_key" => "5", "resolved_payer_address_hash" => nil}}} =
+               json_response(conn, 200)
+    end
+
     test "returns null in the new fields for an EIP-8430 transaction without a row", %{conn: conn} do
       transaction = :transaction |> insert(type: 0x79, to_address: nil, r: 0, s: 0, v: 0) |> with_block()
 

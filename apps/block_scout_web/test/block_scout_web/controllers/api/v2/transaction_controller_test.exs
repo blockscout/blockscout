@@ -788,6 +788,18 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       assert %{"resolved_payer" => nil, "committed_phases_count" => nil, "nonce_key" => "7"} = response["eip_8430"]
     end
 
+    test "returns null in the receipt fields of a transaction that became pending after a reorg", %{conn: conn} do
+      # A transaction that became pending after a reorg keeps the row that the
+      # import of the lost block wrote.
+      transaction = insert(:transaction, type: 0x79, to_address: nil)
+      insert(:eip_8430_transaction, transaction: transaction, nonce_key: 7, committed_phases_count: 2)
+
+      request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+      response = json_response(request, 200)
+
+      assert %{"resolved_payer" => nil, "committed_phases_count" => nil, "nonce_key" => "7"} = response["eip_8430"]
+    end
+
     test "returns null for an EIP-8430 transaction without a row", %{conn: conn} do
       transaction = :transaction |> insert(type: 0x79, to_address: nil) |> with_block()
 

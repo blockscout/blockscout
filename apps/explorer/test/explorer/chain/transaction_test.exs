@@ -664,6 +664,20 @@ defmodule Explorer.Chain.TransactionTest do
       assert loaded.transaction_hash == transaction.hash
     end
 
+    test "removes the receipt values of a transaction that became pending after a reorg" do
+      # A transaction that became pending after a reorg keeps the row that the
+      # import of the lost block wrote.
+      transaction = insert(:transaction, type: 0x79, to_address: nil)
+      insert(:eip_8430_transaction, transaction: transaction, nonce_key: 5, committed_phases_count: 2)
+
+      assert %Transaction{eip_8430_transaction: loaded, resolved_payer_address_hash: nil} =
+               Transaction.preload_eip_8430_transaction(transaction, [])
+
+      assert loaded.resolved_payer_address_hash == nil
+      assert loaded.committed_phases_count == nil
+      assert Decimal.eq?(loaded.nonce_key, 5)
+    end
+
     test "writes nil for an EIP-8430 transaction without a row" do
       transaction = insert(:transaction, type: 0x79, to_address: nil)
 
@@ -684,10 +698,10 @@ defmodule Explorer.Chain.TransactionTest do
 
   describe "preload_eip_8430_transactions/2" do
     test "loads the rows of the EIP-8430 transactions of a list and keeps the order" do
-      first = insert(:transaction, type: 0x79, to_address: nil)
+      first = :transaction |> insert(type: 0x79, to_address: nil) |> with_block()
       first_row = insert(:eip_8430_transaction, transaction: first)
       regular = insert(:transaction, type: 2)
-      second = insert(:transaction, type: 0x79, to_address: nil)
+      second = :transaction |> insert(type: 0x79, to_address: nil) |> with_block()
       second_row = insert(:eip_8430_transaction, transaction: second)
       without_row = insert(:transaction, type: 0x79, to_address: nil)
 
@@ -709,6 +723,23 @@ defmodule Explorer.Chain.TransactionTest do
       assert preloaded_without_row.hash == without_row.hash
       assert preloaded_without_row.eip_8430_transaction == nil
       assert preloaded_without_row.resolved_payer_address_hash == nil
+    end
+
+    test "removes the receipt values of a transaction that became pending after a reorg" do
+      mined = :transaction |> insert(type: 0x79, to_address: nil) |> with_block()
+      mined_row = insert(:eip_8430_transaction, transaction: mined, committed_phases_count: 2)
+      pending = insert(:transaction, type: 0x79, to_address: nil)
+      insert(:eip_8430_transaction, transaction: pending, nonce_key: 5, committed_phases_count: 2)
+
+      assert [preloaded_mined, preloaded_pending] = Transaction.preload_eip_8430_transactions([mined, pending], [])
+
+      assert preloaded_mined.resolved_payer_address_hash == mined_row.resolved_payer_address_hash
+      assert preloaded_mined.eip_8430_transaction.committed_phases_count == 2
+
+      assert preloaded_pending.resolved_payer_address_hash == nil
+      assert preloaded_pending.eip_8430_transaction.resolved_payer_address_hash == nil
+      assert preloaded_pending.eip_8430_transaction.committed_phases_count == nil
+      assert Decimal.eq?(preloaded_pending.eip_8430_transaction.nonce_key, 5)
     end
 
     test "returns an item that is not a transaction without change" do

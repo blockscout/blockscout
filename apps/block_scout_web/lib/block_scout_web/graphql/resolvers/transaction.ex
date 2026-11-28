@@ -5,7 +5,7 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.Transaction do
   import Absinthe.Resolution.Helpers, only: [on_load: 2]
 
   alias Absinthe.Relay.Connection
-  alias Explorer.Chain.{Address, TokenTransfer}
+  alias Explorer.Chain.{Address, EIP8430Transaction, TokenTransfer}
   alias Explorer.Chain.Transaction, as: ChainTransaction
   alias Explorer.{GraphQL, Repo}
 
@@ -50,6 +50,9 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.Transaction do
   is not an EIP-8430 transaction (EIP-2718 type `0x79`), it returns `nil` and
   loads nothing. For an EIP-8430 transaction, it loads the row through
   Dataloader, so one query serves all transactions of the response.
+
+  A pending transaction gets `nil` in the receipt values of the row. See
+  `Explorer.Chain.EIP8430Transaction.clear_receipt_values_of_pending/2`.
   """
   @spec eip_8430_field(ChainTransaction.t(), map(), Absinthe.Resolution.t()) ::
           {:ok, term()} | {:middleware, module(), term()}
@@ -62,8 +65,14 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.Transaction do
     |> Dataloader.load(:db, :eip_8430_transaction, transaction)
     |> on_load(fn loader ->
       case Dataloader.get(loader, :db, :eip_8430_transaction, transaction) do
-        nil -> {:ok, nil}
-        eip_8430_transaction -> {:ok, Map.get(eip_8430_transaction, field)}
+        nil ->
+          {:ok, nil}
+
+        eip_8430_transaction ->
+          current_eip_8430_transaction =
+            EIP8430Transaction.clear_receipt_values_of_pending(eip_8430_transaction, transaction.block_hash)
+
+          {:ok, Map.get(current_eip_8430_transaction, field)}
       end
     end)
   end

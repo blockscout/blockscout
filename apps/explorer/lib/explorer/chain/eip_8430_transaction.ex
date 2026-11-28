@@ -138,6 +138,37 @@ defmodule Explorer.Chain.EIP8430Transaction do
   end
 
   @doc """
+    Removes the receipt values from the row of a pending transaction.
+
+    The receipt values are `resolved_payer_address_hash` and `committed_phases_count`. They
+    belong to the block of the transaction. A reorg changes the transactions of a lost block to
+    pending transactions, but it does not change their rows in `eip_8430_transactions`. Thus the
+    row of such a transaction contains the receipt values from the block that lost consensus.
+    The row of a pending transaction from the mempool has no receipt values. With this function,
+    the two kinds of pending transactions give the same data.
+
+    Each code that reads the receipt values from a row must call this function. The function
+    does not change the table.
+
+    ## Parameters
+    - `eip_8430_transaction`: The row of the transaction.
+    - `transaction_block_hash`: The `block_hash` of the transaction. `nil` for a pending
+      transaction.
+
+    ## Returns
+    - The row without change, if a block contains the transaction.
+    - The row with `nil` in the receipt values, if the transaction is pending.
+  """
+  @spec clear_receipt_values_of_pending(t(), Hash.Full.t() | nil) :: t()
+  def clear_receipt_values_of_pending(%__MODULE__{} = eip_8430_transaction, nil) do
+    %{eip_8430_transaction | resolved_payer_address_hash: nil, committed_phases_count: nil}
+  end
+
+  def clear_receipt_values_of_pending(%__MODULE__{} = eip_8430_transaction, _transaction_block_hash) do
+    eip_8430_transaction
+  end
+
+  @doc """
     Returns the `nonce_key` values of the given transactions.
 
     The `nonce_key` is the nonce channel of an EIP-8430 transaction. The result has an entry

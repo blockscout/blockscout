@@ -2437,6 +2437,12 @@ defmodule Explorer.Chain.Transaction do
   virtual field of the transaction. It does not load the address of the
   resolved payer.
 
+  A pending transaction always gets `nil` in the receipt values of the row:
+  `resolved_payer_address_hash` and `committed_phases_count`. The row of a
+  transaction that became pending after a reorg contains the values from the
+  block that lost consensus. See
+  `Explorer.Chain.EIP8430Transaction.clear_receipt_values_of_pending/2`.
+
   ## Parameters
   - `transaction`: The transaction to preload.
   - `options`: Keyword list with `api?` used to pick the replica repo.
@@ -2508,11 +2514,18 @@ defmodule Explorer.Chain.Transaction do
     %{transaction | eip_8430_transaction: nil, resolved_payer_address_hash: nil, resolved_payer_address: nil}
   end
 
-  defp put_eip_8430_transaction(transaction, %EIP8430Transaction{} = eip_8430_transaction) do
+  # The row of a transaction that became pending after a reorg contains the receipt values
+  # from the block that lost consensus, so the function removes them for a pending transaction.
+  defp put_eip_8430_transaction(
+         %__MODULE__{block_hash: block_hash} = transaction,
+         %EIP8430Transaction{} = eip_8430_transaction
+       ) do
+    current_eip_8430_transaction = EIP8430Transaction.clear_receipt_values_of_pending(eip_8430_transaction, block_hash)
+
     %{
       transaction
-      | eip_8430_transaction: eip_8430_transaction,
-        resolved_payer_address_hash: eip_8430_transaction.resolved_payer_address_hash,
+      | eip_8430_transaction: current_eip_8430_transaction,
+        resolved_payer_address_hash: current_eip_8430_transaction.resolved_payer_address_hash,
         resolved_payer_address: nil
     }
   end

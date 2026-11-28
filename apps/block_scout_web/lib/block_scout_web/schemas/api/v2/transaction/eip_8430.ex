@@ -29,7 +29,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction.EIP8430 do
         enum: ["self", "open", "named", "unknown"],
         nullable: false,
         description:
-          "How the transaction selects the payer. `self`: the sender pays. `open`: the transaction does not name the payer, and each account can pay. `named`: the transaction names the payer. `unknown`: the payer value has an unexpected form."
+          "How the transaction selects the payer. `self`: the sender pays. `open`: the transaction does not name the payer, and each account can pay. `named`: the transaction names the payer. `unknown`: the payer value has an unexpected form or is the zero address."
       },
       nonce_key: %Schema{
         allOf: [General.NonNegativeIntegerString],

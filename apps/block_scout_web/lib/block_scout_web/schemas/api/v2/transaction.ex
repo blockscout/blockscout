@@ -459,7 +459,8 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction do
         eip_8430: %Schema{
           allOf: [EIP8430],
           nullable: true,
-          description: "Fields of an EIP-8430 transaction (type 0x79). `null` for a transaction of a different type."
+          description:
+            "Fields of an EIP-8430 transaction (type 0x79). `null` for a transaction of a different type, and for an EIP-8430 transaction whose fields are not stored yet."
         },
         fhe_operations_count: %Schema{
           type: :integer,
