@@ -799,7 +799,7 @@ defmodule Explorer.ChainTest do
   describe "preload_transaction_participants/3" do
     test "loads the resolved payer of an EIP-8430 transaction" do
       resolved_payer = insert(:address)
-      transaction = insert(:transaction, type: 0x79, to_address: nil)
+      transaction = :transaction |> insert(type: 0x79, to_address: nil) |> with_block()
       insert(:eip_8430_transaction, transaction: transaction, resolved_payer_address_hash: resolved_payer.hash)
 
       preloaded =
@@ -814,7 +814,7 @@ defmodule Explorer.ChainTest do
     end
 
     test "loads one address for a resolved payer that is equal to the sender" do
-      transaction = insert(:transaction, type: 0x79, to_address: nil)
+      transaction = :transaction |> insert(type: 0x79, to_address: nil) |> with_block()
 
       insert(:eip_8430_transaction,
         transaction: transaction,
