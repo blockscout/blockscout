@@ -1018,7 +1018,7 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
            ],
            nullable: true,
            description:
-             "`null` for a transaction that is not successful and for an EIP-8430 transaction (type 0x79), because no summary is available for them."
+             "Without `just_request_body=true`, the response is `null` for a transaction that is not successful and for an EIP-8430 transaction (type 0x79), because no summary is available for them."
          }},
       not_found: NotFoundResponse.response(),
       unprocessable_entity: JsonErrorResponse.response()
