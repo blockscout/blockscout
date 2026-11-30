@@ -396,6 +396,26 @@ defmodule Explorer.EthRPCTest do
       end
     end
 
+    test "returns null for a new pending transaction" do
+      transaction = insert(:transaction)
+
+      assert {:ok, nil} = EthRPC.eth_get_transaction_receipt(to_string(transaction.hash))
+    end
+
+    test "returns null for an EIP-8430 transaction that became pending after a reorg" do
+      # A transaction that became pending after a reorg keeps the row that the
+      # import of the lost block wrote.
+      transaction = insert(:transaction, type: 0x79, to_address: nil)
+
+      insert(:eip_8430_transaction,
+        transaction: transaction,
+        resolved_payer_address_hash: insert(:address).hash,
+        committed_phases_count: 3
+      )
+
+      assert {:ok, nil} = EthRPC.eth_get_transaction_receipt(to_string(transaction.hash))
+    end
+
     test "renders logs and logsBloom of a transaction with already migrated logs" do
       address = insert(:address, hash: @log_address_hash_string)
 

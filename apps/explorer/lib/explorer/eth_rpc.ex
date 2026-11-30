@@ -1198,6 +1198,10 @@ defmodule Explorer.EthRPC do
     end
   end
 
+  # A pending transaction has no receipt. The node returns `null` for it. This
+  # includes a transaction that became pending after a reorg.
+  defp render_transaction_receipt(%Transaction{block_hash: nil}), do: {:ok, nil}
+
   defp render_transaction_receipt(transaction) do
     {:ok, status} = Status.dump(transaction.status)
 
