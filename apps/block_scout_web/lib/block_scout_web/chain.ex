@@ -20,7 +20,7 @@ defmodule BlockScoutWeb.Chain do
 
   import BlockScoutWeb.PagingHelper, only: [delete_parameters_from_next_page_params: 1]
 
-  import Explorer.Helper, only: [parse_boolean: 1, parse_integer: 1]
+  import Explorer.Helper, only: [parse_boolean: 1, parse_decimal: 1, parse_integer: 1]
 
   alias BlockScoutWeb.PagingHelper
   alias Ecto.Association.NotLoaded
@@ -573,7 +573,7 @@ defmodule BlockScoutWeb.Chain do
     do: [paging_options: %{@default_paging_options | key: {name, type, inserted_at}}]
 
   defp do_paging_options(%{"value" => value, "address_hash" => address_hash}) do
-    [paging_options: %{@default_paging_options | key: {value, address_hash}}]
+    [paging_options: %{@default_paging_options | key: {cursor_to_decimal(value), address_hash}}]
   end
 
   defp do_paging_options(%{value: "", address_hash: address_hash}) do
@@ -585,14 +585,14 @@ defmodule BlockScoutWeb.Chain do
   end
 
   defp do_paging_options(%{value: value, address_hash: address_hash}) do
-    [paging_options: %{@default_paging_options | key: {value, address_hash}}]
+    [paging_options: %{@default_paging_options | key: {cursor_to_decimal(value), address_hash}}]
   end
 
   defp do_paging_options(%{"fiat_value" => fiat_value_string, "value" => value_string, "id" => id_string})
        when is_binary(fiat_value_string) and is_binary(value_string) and is_binary(id_string) do
     with {id, ""} <- Integer.parse(id_string),
-         {value, ""} <- Decimal.parse(value_string),
-         {_id, _value, {fiat_value, ""}} <- {id, value, Decimal.parse(fiat_value_string)} do
+         {value, ""} <- parse_decimal(value_string),
+         {_id, _value, {fiat_value, ""}} <- {id, value, parse_decimal(fiat_value_string)} do
       [paging_options: %{@default_paging_options | key: {fiat_value, value, id}}]
     else
       {id, value, :error} ->
@@ -605,8 +605,8 @@ defmodule BlockScoutWeb.Chain do
 
   defp do_paging_options(%{fiat_value: fiat_value_string, value: value_string, id: id})
        when is_binary(fiat_value_string) and is_binary(value_string) do
-    with {value, ""} <- Decimal.parse(value_string),
-         {_id, _value, {fiat_value, ""}} <- {id, value, Decimal.parse(fiat_value_string)} do
+    with {value, ""} <- parse_decimal(value_string),
+         {_id, _value, {fiat_value, ""}} <- {id, value, parse_decimal(fiat_value_string)} do
       [paging_options: %{@default_paging_options | key: {fiat_value, value, id}}]
     else
       {id, value, :error} ->
@@ -620,7 +620,7 @@ defmodule BlockScoutWeb.Chain do
   defp do_paging_options(%{"value" => value_string, "id" => id_string})
        when is_binary(value_string) and is_binary(id_string) do
     with {id, ""} <- Integer.parse(id_string),
-         {value, ""} <- Decimal.parse(value_string) do
+         {value, ""} <- parse_decimal(value_string) do
       [paging_options: %{@default_paging_options | key: {nil, value, id}}]
     else
       _ ->
@@ -629,7 +629,7 @@ defmodule BlockScoutWeb.Chain do
   end
 
   defp do_paging_options(%{value: value, id: id}) do
-    [paging_options: %{@default_paging_options | key: {nil, value, id}}]
+    [paging_options: %{@default_paging_options | key: {nil, cursor_to_decimal(value), id}}]
   end
 
   defp do_paging_options(%{"state_changes_count" => state_changes_count_string})
@@ -693,7 +693,12 @@ defmodule BlockScoutWeb.Chain do
          token_id: token_id,
          token_type: token_type
        }) do
-    [paging_options: %{@default_paging_options | key: {token_contract_address_hash, token_id, token_type}}]
+    [
+      paging_options: %{
+        @default_paging_options
+        | key: {token_contract_address_hash, cursor_to_decimal(token_id), token_type}
+      }
+    ]
   end
 
   defp do_paging_options(%{token_contract_address_hash: token_contract_address_hash, token_type: token_type}) do
@@ -862,11 +867,25 @@ defmodule BlockScoutWeb.Chain do
   end
 
   defp decimal_parse(input_string) do
-    case Decimal.parse(input_string) do
+    case parse_decimal(input_string) do
       {decimal, ""} -> decimal
       _ -> nil
     end
   end
+
+  # Converts a string cursor to `Decimal` before it reaches an Ecto query.
+  # Left as a string, it would be cast by Ecto with the default limit of 34
+  # significant digits, which token balances and token ids can exceed.
+  # Anything that is not a valid number is passed through unchanged.
+  @spec cursor_to_decimal(term()) :: term()
+  defp cursor_to_decimal(value) when is_binary(value) do
+    case parse_decimal(value) do
+      {decimal, ""} -> decimal
+      _ -> value
+    end
+  end
+
+  defp cursor_to_decimal(value), do: value
 
   defp address_from_param(param) do
     case string_to_address_hash(param) do
@@ -1105,12 +1124,28 @@ defmodule BlockScoutWeb.Chain do
   end
 
   def unique_tokens_paging_options(%{"unique_token" => token_id}),
-    do: [paging_options: %{default_paging_options() | key: {token_id}}]
+    do: unique_tokens_paging_options_by_token_id(token_id)
 
   def unique_tokens_paging_options(%{unique_token: token_id}),
-    do: [paging_options: %{default_paging_options() | key: {token_id}}]
+    do: unique_tokens_paging_options_by_token_id(token_id)
 
   def unique_tokens_paging_options(_params), do: [paging_options: default_paging_options()]
+
+  # The cursor is converted to an integer because token ids go up to uint256
+  # (78 digits), while a string would be cast to `Decimal` by Ecto and rejected
+  # beyond the 34 digits `Decimal.parse/1` accepts by default.
+  @spec unique_tokens_paging_options_by_token_id(term()) :: [paging_options: PagingOptions.t()]
+  defp unique_tokens_paging_options_by_token_id(token_id) when is_integer(token_id),
+    do: [paging_options: %{default_paging_options() | key: {token_id}}]
+
+  defp unique_tokens_paging_options_by_token_id(token_id) when is_binary(token_id) do
+    case Integer.parse(token_id) do
+      {token_id, ""} -> [paging_options: %{default_paging_options() | key: {token_id}}]
+      _ -> [paging_options: default_paging_options()]
+    end
+  end
+
+  defp unique_tokens_paging_options_by_token_id(_token_id), do: [paging_options: default_paging_options()]
 
   def unique_tokens_next_page([], _list, _params), do: nil
 

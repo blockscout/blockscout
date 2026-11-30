@@ -265,7 +265,8 @@ defmodule Explorer.Market.Source do
   @spec to_decimal(float() | integer() | Decimal.t() | String.t() | nil) :: Decimal.t() | nil
   def to_decimal(value) when is_nil(value) or is_struct(value, Decimal), do: value
   def to_decimal(value) when is_float(value), do: Decimal.from_float(value)
-  def to_decimal(value) when is_integer(value) or is_binary(value), do: Decimal.new(value)
+  def to_decimal(value) when is_integer(value), do: Decimal.new(value)
+  def to_decimal(value) when is_binary(value), do: Helper.string_to_decimal!(value)
 
   @doc """
   Returns true if the value is nil or a Decimal equal to zero.
