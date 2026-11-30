@@ -3677,6 +3677,39 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
              } = json_response
     end
 
+    test "paginates tokens with balances close to the uint256 maximum", %{conn: conn} do
+      address = insert(:address)
+      max_uint256 = Bitwise.bsl(1, 256) - 1
+
+      ctbs_erc_721 =
+        for offset <- 50..0//-1 do
+          token = insert(:token, type: "ERC-721")
+
+          insert(:address_current_token_balance_with_token_id_and_fixed_token_type,
+            address: address,
+            token_type: "ERC-721",
+            token_id: nil,
+            token_contract_address_hash: token.contract_address_hash,
+            value: max_uint256 - offset
+          )
+          |> Repo.preload([:token])
+        end
+
+      filter = %{"type" => "ERC-721"}
+      request = get(conn, "/api/v2/addresses/#{address.hash}/tokens", filter)
+      assert response = json_response(request, 200)
+
+      assert %{"value" => value} = response["next_page_params"]
+      assert value |> to_string() |> String.length() == 78
+
+      request_2nd_page =
+        get(conn, "/api/v2/addresses/#{address.hash}/tokens", Map.merge(response["next_page_params"], filter))
+
+      assert response_2nd_page = json_response(request_2nd_page, 200)
+
+      check_paginated_response(response, response_2nd_page, ctbs_erc_721)
+    end
+
     test "get tokens", %{conn: conn} do
       initial_value = :persistent_term.get(:market_token_fetcher_enabled, false)
       :persistent_term.put(:market_token_fetcher_enabled, true)
@@ -5021,6 +5054,33 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
       request = get(conn, endpoint.(address.hash))
       assert response = json_response(request, 200)
+
+      request_2nd_page = get(conn, endpoint.(address.hash), response["next_page_params"])
+      assert response_2nd_page = json_response(request_2nd_page, 200)
+
+      check_paginated_response(response, response_2nd_page, token_instances)
+    end
+
+    test "paginates ERC-721 nft with token ids close to the uint256 maximum", %{conn: conn, endpoint: endpoint} do
+      address = insert(:address)
+      erc_721_token = insert(:token, type: "ERC-721")
+      max_uint256 = Bitwise.bsl(1, 256) - 1
+
+      token_instances =
+        for offset <- 50..0//-1 do
+          insert(:token_instance,
+            owner_address_hash: address.hash,
+            token_contract_address_hash: erc_721_token.contract_address_hash,
+            token_id: max_uint256 - offset
+          )
+          |> Repo.preload([:token])
+        end
+
+      request = get(conn, endpoint.(address.hash))
+      assert response = json_response(request, 200)
+
+      assert %{"token_id" => token_id} = response["next_page_params"]
+      assert token_id |> to_string() |> String.length() == 78
 
       request_2nd_page = get(conn, endpoint.(address.hash), response["next_page_params"])
       assert response_2nd_page = json_response(request_2nd_page, 200)

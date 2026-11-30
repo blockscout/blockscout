@@ -607,6 +607,37 @@ defmodule BlockScoutWeb.API.V2.TokenControllerTest do
       check_holders_paginated_response(response, response_2nd_page, token_balances)
     end
 
+    test "paginates holders with balances close to the uint256 maximum", %{conn: conn} do
+      token = insert(:token)
+      max_uint256 = Bitwise.bsl(1, 256) - 1
+
+      token_balances =
+        for offset <- 50..0//-1 do
+          insert(
+            :address_current_token_balance,
+            token_contract_address_hash: token.contract_address_hash,
+            value: max_uint256 - offset
+          )
+        end
+
+      request = get(conn, "/api/v2/tokens/#{token.contract_address.hash}/holders")
+      assert response = json_response(request, 200)
+
+      assert %{"value" => value} = response["next_page_params"]
+      assert String.length(value) == 78
+
+      request_2nd_page =
+        get(
+          conn,
+          "/api/v2/tokens/#{token.contract_address.hash}/holders",
+          response["next_page_params"]
+        )
+
+      assert response_2nd_page = json_response(request_2nd_page, 200)
+
+      check_holders_paginated_response(response, response_2nd_page, token_balances)
+    end
+
     test "check pagination with the same values", %{conn: conn} do
       token = insert(:token)
 
@@ -1506,6 +1537,36 @@ defmodule BlockScoutWeb.API.V2.TokenControllerTest do
 
       request = get(conn, "/api/v2/tokens/#{token.contract_address_hash}/instances")
       assert response = json_response(request, 200)
+
+      request_2nd_page =
+        get(
+          conn,
+          "/api/v2/tokens/#{token.contract_address_hash}/instances",
+          response["next_page_params"]
+        )
+
+      assert response_2nd_page = json_response(request_2nd_page, 200)
+
+      check_paginated_response(response, response_2nd_page, instances)
+    end
+
+    test "paginates instances with token ids close to the uint256 maximum", %{conn: conn} do
+      token = insert(:token, type: "ERC-721")
+      max_uint256 = Bitwise.bsl(1, 256) - 1
+
+      instances =
+        for offset <- 50..0//-1 do
+          insert(:token_instance,
+            token_contract_address_hash: token.contract_address_hash,
+            token_id: max_uint256 - offset
+          )
+        end
+
+      request = get(conn, "/api/v2/tokens/#{token.contract_address_hash}/instances")
+      assert response = json_response(request, 200)
+
+      assert %{"unique_token" => unique_token} = response["next_page_params"]
+      assert unique_token |> to_string() |> String.length() == 78
 
       request_2nd_page =
         get(

@@ -83,7 +83,7 @@ defmodule EthereumJSONRPC.MixProject do
       # `:verify_fun` for `Socket.Web.connect`
       {:ssl_verify_fun, "~> 1.1"},
       # `EthereumJSONRPC.WebSocket`
-      {:decimal, "~> 2.0"},
+      {:decimal, "~> 3.0"},
       {:decorator, "~> 1.4"},
       {:hackney, "~> 4.0"},
       {:poolboy, "~> 1.5.2"},
