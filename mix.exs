@@ -113,8 +113,7 @@ defmodule BlockScout.Mixfile do
       # deprecation + `warnings_as_errors`). meck 1.x keeps the same API.
       {:meck, "~> 1.2", override: true, only: [:test], runtime: false},
       # Documentation
-      {:ex_doc, "~> 0.40.1", only: :dev, runtime: false},
-      {:number, "~> 1.0.3"}
+      {:ex_doc, "~> 0.40.1", only: :dev, runtime: false}
     ]
   end
 end

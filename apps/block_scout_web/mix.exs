@@ -121,7 +121,6 @@ defmodule BlockScoutWeb.Mixfile do
       # deprecation + `warnings_as_errors`). meck 1.x keeps the same API.
       {:meck, "~> 1.2", override: true, only: [:test], runtime: false},
       {:mock, "~> 0.3.0", only: [:test], runtime: false},
-      {:number, "~> 1.0.1"},
       {:phoenix, "== 1.6.17"},
       {:phoenix_ecto, "~> 4.1"},
       {:phoenix_html, "== 4.4.0"},
@@ -153,7 +152,7 @@ defmodule BlockScoutWeb.Mixfile do
       {:timex, "~> 4.0.0"},
       {:wallaby, "~> 0.30", only: :test, runtime: false},
       # `:cowboy` `~> 2.0` and Phoenix 1.4 compatibility
-      {:ex_json_schema, "~> 0.11.0"},
+      {:ex_json_schema, "~> 0.11.5"},
       {:ueberauth, "~> 0.7"},
       {:ueberauth_auth0, "~> 2.0"},
       {:utils, in_umbrella: true},

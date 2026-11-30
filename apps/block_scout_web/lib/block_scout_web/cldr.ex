@@ -9,6 +9,6 @@ defmodule BlockScoutWeb.Cldr do
     locales: ["en"],
     gettext: BlockScoutWeb.Gettext,
     generate_docs: false,
-    precompile_number_formats: ["#,###", "#,##0.##################", "#.#%", "#,##0"],
+    precompile_number_formats: ["#,###", "#,##0.##################", "#.#%", "#,##0", "#,##0.00", "#,##0.000000"],
     providers: [Cldr.Number, Cldr.Unit]
 end
