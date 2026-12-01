@@ -8,6 +8,7 @@ defmodule BlockScout.Mixfile do
     [
       # app: :block_scout,
       # aliases: aliases(config_env()),
+      aliases: [depscheck: ["depscheck", &depscheck_strict/1]],
       version: "12.1.0",
       apps_path: "apps",
       deps: deps(),
@@ -71,6 +72,57 @@ defmodule BlockScout.Mixfile do
       plt_core_path: "priv/plts",
       plt_file: {:no_warn, "priv/plts/dialyzer.plt"}
     ]
+  end
+
+  # Stricter pass run after `mix depscheck`, which accepts proprietary-licensed
+  # dependencies in a proprietary project and silently skips dependencies without
+  # `hex_metadata.config` (git deps). Every locked dependency that is not in
+  # `ignored_packages` must have a license, from Hex metadata or from
+  # `reviewed_licenses` in .depscheck.exs, and no license may be proprietary.
+  defp depscheck_strict(_args) do
+    {config, _binding} = Code.eval_file(".depscheck.exs")
+    {lock, _binding} = "mix.lock" |> File.read!() |> Code.string_to_quoted!(emit_warnings: false) |> Code.eval_quoted()
+    ignored = Map.get(config, :ignored_packages, [])
+    reviewed = Map.get(config, :reviewed_licenses, %{})
+
+    violations =
+      lock
+      |> Map.keys()
+      |> Enum.map(&to_string/1)
+      |> Enum.reject(&(&1 in ignored))
+      |> Enum.sort()
+      |> Enum.flat_map(&dependency_license_violations(&1, reviewed, config.project_license))
+
+    if violations != [] do
+      Mix.raise("Dependency license violations:\n" <> Enum.map_join(violations, "\n", &"  * #{&1}"))
+    end
+
+    Mix.shell().info("All locked dependencies have a reviewed, non-proprietary license")
+  end
+
+  defp dependency_license_violations(dep, reviewed, project_license) do
+    licenses =
+      case Depscheck.LicenseDetector.get_dependency_license(dep) do
+        {:ok, [_ | _] = licenses} -> licenses
+        _no_metadata -> Map.get(reviewed, dep)
+      end
+
+    if licenses do
+      Enum.flat_map(licenses, &license_violation(dep, &1, project_license))
+    else
+      ["#{dep}: no readable license metadata, review it and add it to reviewed_licenses in .depscheck.exs"]
+    end
+  end
+
+  defp license_violation(dep, license, project_license) do
+    if Depscheck.LicenseKnowledge.get_category(license) == :proprietary do
+      ["#{dep} (#{license}): proprietary license"]
+    else
+      case Depscheck.Compatibility.check_compatibility(project_license, license) do
+        :compatible -> []
+        {:incompatible, reason} -> ["#{dep} (#{license}): #{reason}"]
+      end
+    end
   end
 
   # defp aliases(env) do
