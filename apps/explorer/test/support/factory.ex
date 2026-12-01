@@ -1343,7 +1343,8 @@ defmodule Explorer.Factory do
       metadata: %Data{bytes: <<>>},
       payer_type: :self,
       payer: nil,
-      sender_auth: %Data{bytes: <<1>>},
+      # A named sender: a 20-byte authenticator followed by a 65-byte signature.
+      sender_auth: %Data{bytes: :binary.copy(<<1>>, 85)},
       payer_auth: %Data{bytes: <<>>},
       account_changes: []
     }

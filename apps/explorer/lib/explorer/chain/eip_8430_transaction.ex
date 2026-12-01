@@ -9,8 +9,8 @@ defmodule Explorer.Chain.EIP8430Transaction do
 
   alias Explorer.Chain.{Data, Hash, JSONValue, Transaction}
 
-  @optional_attrs ~w(metadata payer sender_auth payer_auth account_changes)a
-  @required_attrs ~w(transaction_hash has_named_sender nonce_key valid_after valid_before payer_type)a
+  @optional_attrs ~w(metadata payer payer_auth account_changes)a
+  @required_attrs ~w(transaction_hash has_named_sender nonce_key valid_after valid_before payer_type sender_auth)a
 
   @payer_types [:self, :open, :named, :unknown]
 
@@ -46,7 +46,7 @@ defmodule Explorer.Chain.EIP8430Transaction do
           metadata: binary() | nil,
           payer_type: payer_type(),
           payer: binary() | nil,
-          sender_auth: binary() | nil,
+          sender_auth: binary(),
           payer_auth: binary() | nil,
           account_changes: JSONValue.t()
         }
@@ -76,7 +76,7 @@ defmodule Explorer.Chain.EIP8430Transaction do
     field(:metadata, Data)
     field(:payer_type, Ecto.Enum, values: @payer_types, null: false)
     field(:payer, Data)
-    field(:sender_auth, Data)
+    field(:sender_auth, Data, null: false)
     field(:payer_auth, Data)
     field(:account_changes, JSONValue)
 
@@ -92,12 +92,19 @@ defmodule Explorer.Chain.EIP8430Transaction do
 
   @doc """
     Validates that the `attrs` are valid.
+
+    EIP-8430 requires a non-empty `sender_auth` for every transaction, so a missing or empty value
+    from the node makes the changeset invalid.
   """
   @spec changeset(Ecto.Schema.t(), map()) :: Ecto.Changeset.t()
   def changeset(%__MODULE__{} = struct, attrs \\ %{}) do
     struct
     |> cast(attrs, @required_attrs ++ @optional_attrs)
     |> validate_required(@required_attrs)
+    |> validate_change(:sender_auth, fn
+      :sender_auth, %Data{bytes: <<>>} -> [sender_auth: "can't be empty"]
+      :sender_auth, _ -> []
+    end)
     |> foreign_key_constraint(:transaction_hash)
   end
 end

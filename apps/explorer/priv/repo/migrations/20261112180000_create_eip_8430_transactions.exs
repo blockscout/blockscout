@@ -21,7 +21,7 @@ defmodule Explorer.Repo.Migrations.CreateEip8430Transactions do
       add(:metadata, :bytea, null: true)
       add(:payer_type, :eip_8430_payer_type, null: false)
       add(:payer, :bytea, null: true)
-      add(:sender_auth, :bytea, null: true)
+      add(:sender_auth, :bytea, null: false)
       add(:payer_auth, :bytea, null: true)
       add(:account_changes, :jsonb, null: true)
 
