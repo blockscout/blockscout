@@ -1047,6 +1047,25 @@ config :explorer, Explorer.Migrator.BackfillMetadataURL,
   batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_BACKFILL_METADATA_URL_BATCH_SIZE", 100),
   concurrency: ConfigHelper.parse_integer_env_var("MIGRATION_BACKFILL_METADATA_URL_CONCURRENCY", 5)
 
+config :explorer, Explorer.Migrator.SanitizeErc721TokenInstanceOwners,
+  enabled: !ConfigHelper.parse_bool_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_DISABLED"),
+  batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_BATCH_SIZE", 100),
+  concurrency: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_CONCURRENCY", 5),
+  timeout: ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_TIMEOUT", "0s")
+
+config :explorer, Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds,
+  enabled:
+    !ConfigHelper.parse_bool_env_var("MIGRATION_SANITIZE_ERC1155_CURRENT_TOKEN_BALANCES_WITHOUT_TOKEN_IDS_DISABLED"),
+  # the number of table pages scanned per batch
+  batch_size:
+    ConfigHelper.parse_integer_env_var(
+      "MIGRATION_SANITIZE_ERC1155_CURRENT_TOKEN_BALANCES_WITHOUT_TOKEN_IDS_BATCH_SIZE",
+      10_000,
+      min: 1
+    ),
+  timeout:
+    ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_ERC1155_CURRENT_TOKEN_BALANCES_WITHOUT_TOKEN_IDS_TIMEOUT", "0s")
+
 config :explorer, Explorer.Migrator.MergeAdjacentMissingBlockRanges,
   batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_MERGE_ADJACENT_MISSING_BLOCK_RANGES_BATCH_SIZE", 100)
 

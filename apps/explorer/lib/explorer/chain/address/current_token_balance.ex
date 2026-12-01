@@ -405,7 +405,7 @@ defmodule Explorer.Chain.Address.CurrentTokenBalance do
 
   Unfetched current token balances are the ones that have the column `value_fetched_at` nil or the value is null. This query also
   ignores the burn_address for tokens ERC-721 since the most tokens ERC-721 don't allow get the
-  balance for burn_address.
+  balance for burn_address, and ERC-1155 balances without token id since they can't be fetched.
   """
   # credo:disable-for-next-line /Complexity/
   def unfetched_current_token_balances do
@@ -416,7 +416,7 @@ defmodule Explorer.Chain.Address.CurrentTokenBalance do
           ((ctb.address_hash != ^@burn_address_hash and ctb.token_type == "ERC-721") or ctb.token_type == "ERC-20" or
              ctb.token_type == "ERC-8056" or
              ctb.token_type == "ZRC-2" or
-             ctb.token_type == "ERC-1155" or ctb.token_type == "ERC-404") and
+             (ctb.token_type == "ERC-1155" and not is_nil(ctb.token_id)) or ctb.token_type == "ERC-404") and
             (is_nil(ctb.value_fetched_at) or is_nil(ctb.value)) and
             (is_nil(ctb.refetch_after) or ctb.refetch_after < ^Timex.now())
       )
@@ -428,7 +428,7 @@ defmodule Explorer.Chain.Address.CurrentTokenBalance do
         where:
           ((ctb.address_hash != ^@burn_address_hash and t.type == "ERC-721") or t.type == "ERC-20" or
              t.type == "ERC-8056" or t.type == "ZRC-2" or
-             t.type == "ERC-1155" or t.type == "ERC-404") and
+             (t.type == "ERC-1155" and not is_nil(ctb.token_id)) or t.type == "ERC-404") and
             (is_nil(ctb.value_fetched_at) or is_nil(ctb.value)) and
             (is_nil(ctb.refetch_after) or ctb.refetch_after < ^Timex.now())
       )
