@@ -46,7 +46,7 @@ defmodule Explorer.Chain.EIP8430Transaction do
           metadata: binary() | nil,
           payer_type: payer_type(),
           payer: binary() | nil,
-          sender_auth: binary(),
+          sender_auth: binary() | nil,
           payer_auth: binary() | nil,
           account_changes: JSONValue.t()
         }
