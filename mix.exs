@@ -13,6 +13,7 @@ defmodule BlockScout.Mixfile do
       deps: deps(),
       dialyzer: dialyzer(),
       elixir: "~> 1.19",
+      package: package(),
       # start_permanent: config_env() == :prod,
       releases: [
         blockscout: [
@@ -104,6 +105,7 @@ defmodule BlockScout.Mixfile do
   # and cannot be accessed from applications inside the apps folder
   defp deps do
     [
+      {:depscheck, "~> 1.0.11", only: [:dev, :test], runtime: false},
       {:ex_abi, "~> 0.8.5"},
       {:prometheus_ex, "~> 5.1.0", override: true},
       {:absinthe_plug, git: "https://github.com/blockscout/absinthe_plug.git", tag: "1.5.8", override: true},
@@ -114,6 +116,14 @@ defmodule BlockScout.Mixfile do
       {:meck, "~> 1.2", override: true, only: [:test], runtime: false},
       # Documentation
       {:ex_doc, "~> 0.40.1", only: :dev, runtime: false}
+    ]
+  end
+
+  defp package do
+    [
+      maintainers: ["Blockscout"],
+      licenses: ["Blockscout Software Licence"],
+      links: %{"GitHub" => "https://github.com/blockscout/blockscout"}
     ]
   end
 end
