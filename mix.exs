@@ -107,10 +107,12 @@ defmodule BlockScout.Mixfile do
         _no_metadata -> Map.get(reviewed, dep)
       end
 
-    if licenses do
-      Enum.flat_map(licenses, &license_violation(dep, &1, project_license))
-    else
-      ["#{dep}: no readable license metadata, review it and add it to reviewed_licenses in .depscheck.exs"]
+    case licenses do
+      [_ | _] ->
+        Enum.flat_map(licenses, &license_violation(dep, &1, project_license))
+
+      _missing ->
+        ["#{dep}: no readable license metadata, review it and add it to reviewed_licenses in .depscheck.exs"]
     end
   end
 
