@@ -10,7 +10,7 @@ defmodule Explorer.Chain.Address.CurrentTokenBalance do
   use Explorer.Schema
 
   import Ecto.Changeset
-  import Ecto.Query, only: [from: 2, limit: 2, offset: 2, order_by: 3, preload: 2, dynamic: 2]
+  import Ecto.Query, only: [from: 2, limit: 2, order_by: 3, preload: 2, dynamic: 2, subquery: 1]
   import Explorer.Chain.SmartContract, only: [burn_address_hash_string: 0]
   import Explorer.Chain.SmartContract.Proxy.Models.Implementation, only: [proxy_implementations_association: 0]
 
@@ -111,12 +111,31 @@ defmodule Explorer.Chain.Address.CurrentTokenBalance do
       _ ->
         offset = (max(paging_options.page_number, 1) - 1) * paging_options.page_size
 
-        token_contract_address_hash
-        |> token_holders_query()
-        |> order_by([tb], desc: :value, desc: :address_hash)
-        |> Chain.page_token_balances(paging_options)
-        |> limit(^paging_options.page_size)
-        |> offset(^offset)
+        # The holders come from the partial index
+        # `address_current_token_balances_token_holders_index`, whose condition
+        # excludes the burn address, so the burn address balance of a fungible
+        # token is a second arm, a point lookup. Each arm is ordered and limited
+        # on its own, which lets the planner merge them without sorting.
+        holders_arm =
+          token_contract_address_hash
+          |> token_holders_query()
+          |> order_by([tb], desc: :value, desc: :address_hash)
+          |> Chain.page_token_balances(paging_options)
+          |> limit(^(paging_options.page_size + offset))
+
+        burn_address_arm =
+          token_contract_address_hash
+          |> burn_address_holder_query()
+          |> Chain.page_token_balances(paging_options)
+
+        burn_address_arm_subquery = from(tb in subquery(burn_address_arm), select: tb)
+        union = from(tb in subquery(holders_arm), union_all: ^burn_address_arm_subquery)
+
+        from(tb in subquery(union),
+          order_by: [desc: tb.value, desc: tb.address_hash],
+          limit: ^paging_options.page_size,
+          offset: ^offset
+        )
     end
   end
 
@@ -356,18 +375,37 @@ defmodule Explorer.Chain.Address.CurrentTokenBalance do
   @doc """
   Builds an `t:Ecto.Query.t/0` to fetch addresses that hold the token.
 
-  Token holders must have a non-zero value or be an ERC-7984 token. The burn
-  address (#{@burn_address_hash}) is listed only for fungible tokens
-  (#{Enum.join(@fungible_token_types, ", ")}), where its balance is supply sent
-  there without lowering `totalSupply()`. It is still not counted in
-  `tokens.holder_count`, see `token_holders_query_for_count/1`.
+  Token holders cannot be the burn address (#{@burn_address_hash}) and must have
+  a non-zero value or be an ERC-7984 token. These conditions match the partial
+  index `address_current_token_balances_token_holders_index`; changing them
+  takes the query off that index. The burn address balance of a fungible token
+  is listed through `burn_address_holder_query/1`.
   """
   def token_holders_query(token_contract_address_hash) do
     from(
       tb in __MODULE__,
       where: tb.token_contract_address_hash == ^token_contract_address_hash,
-      where: tb.address_hash != ^@burn_address_hash or tb.token_type in ^@fungible_token_types,
+      where: tb.address_hash != ^@burn_address_hash,
       where: tb.value > 0 or tb.token_type == "ERC-7984"
+    )
+  end
+
+  @doc """
+  Builds an `t:Ecto.Query.t/0` to fetch the burn address (#{@burn_address_hash})
+  balance of a fungible token (#{Enum.join(@fungible_token_types, ", ")}), when
+  it is positive: supply sent there without lowering `totalSupply()`.
+
+  It is listed among the token holders but not counted in `tokens.holder_count`,
+  see `token_holders_query_for_count/1`.
+  """
+  def burn_address_holder_query(token_contract_address_hash) do
+    from(
+      tb in __MODULE__,
+      where: tb.token_contract_address_hash == ^token_contract_address_hash,
+      where: tb.address_hash == ^@burn_address_hash,
+      where: is_nil(tb.token_id),
+      where: tb.token_type in ^@fungible_token_types,
+      where: tb.value > 0
     )
   end
 
