@@ -144,10 +144,7 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
         case Token.update(token, token_params) do
           {:ok, updated_token} ->
             Publisher.broadcast(%{token_total_supply: [updated_token]}, :on_demand)
-
-            if Map.has_key?(token_params, :total_supply_updated_at_block),
-              do: :ok,
-              else: {:ok_unpinned, block_number}
+            fetch_result(token_params, block_number)
 
           {:error, _changeset} = error ->
             error
@@ -157,6 +154,9 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
         :error
     end
   end
+
+  defp fetch_result(%{total_supply_updated_at_block: _}, _block_number), do: :ok
+  defp fetch_result(_unpinned_token_params, block_number), do: {:ok_unpinned, block_number}
 
   defp finish(key, :ok), do: :ets.delete(@table_name, key)
 
