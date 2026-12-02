@@ -60,7 +60,7 @@ defmodule Indexer.Fetcher.TokenBalance.HistoricalTest do
 
       %Address.TokenBalance{
         address_hash: %Hash{bytes: address_hash_bytes} = address_hash,
-        token_contract_address_hash: %Hash{bytes: token_contract_address_hash_bytes} = token_contract_address_hash,
+        token_contract_address_hash: %Hash{bytes: token_contract_address_hash_bytes},
         block_number: block_number
       } = insert(:token_balance, value_fetched_at: nil, value: nil)
 
