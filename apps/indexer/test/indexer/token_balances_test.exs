@@ -323,6 +323,65 @@ defmodule Indexer.TokenBalancesTest do
     end
   end
 
+  describe "fetch_token_balances_from_blockchain/2 with ERC-7984 token balances" do
+    test "neither requests them from the contract nor logs them as timed out" do
+      erc_7984_balance = %{
+        token_contract_address_hash: Hash.to_string(build(:address).hash),
+        address_hash: Hash.to_string(build(:address).hash),
+        block_number: 1_000,
+        token_id: nil,
+        token_type: "ERC-7984",
+        retries_count: 0
+      }
+
+      # no `json_rpc` expectation is set: a request would fail the test
+      log =
+        capture_log(fn ->
+          assert TokenBalances.fetch_token_balances_from_blockchain([erc_7984_balance]) ==
+                   {:ok, %{fetched_token_balances: [], failed_token_balances: []}}
+        end)
+
+      refute log =~ "Errors while fetching TokenBalances"
+    end
+
+    test "fetches the other token balances of the same batch" do
+      token_contract_address_hash = Hash.to_string(build(:address).hash)
+      address_hash = Hash.to_string(build(:address).hash)
+
+      erc_20_balance = %{
+        token_contract_address_hash: token_contract_address_hash,
+        address_hash: address_hash,
+        block_number: 1_000,
+        token_id: nil,
+        token_type: "ERC-20",
+        retries_count: 0
+      }
+
+      erc_7984_balance = %{erc_20_balance | token_type: "ERC-7984", block_number: 1_001}
+
+      get_balance_from_blockchain()
+
+      log =
+        capture_log(fn ->
+          assert {:ok,
+                  %{
+                    fetched_token_balances: [
+                      %{
+                        value: 1_000_000_000_000_000_000_000_000,
+                        token_contract_address_hash: ^token_contract_address_hash,
+                        address_hash: ^address_hash,
+                        block_number: 1_000,
+                        token_type: "ERC-20"
+                      }
+                    ],
+                    failed_token_balances: []
+                  }} = TokenBalances.fetch_token_balances_from_blockchain([erc_7984_balance, erc_20_balance])
+        end)
+
+      refute log =~ "Errors while fetching TokenBalances"
+    end
+  end
+
   describe "log_fetching_errors" do
     test "logs the given from argument in final message" do
       token_balance_params_with_error = Map.put(build(:token_balance), :error, "Error")
