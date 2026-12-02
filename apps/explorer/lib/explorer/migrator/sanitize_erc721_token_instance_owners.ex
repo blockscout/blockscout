@@ -73,9 +73,10 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
       |> Multi.run(:owners, fn repo, _ ->
         owners =
           identifiers
-          |> outdated_owners_query()
+          |> newer_transfers_query()
           |> repo.all(timeout: :infinity)
           |> keep_consensus_transfers(repo)
+          |> latest_transfers()
 
         {:ok, owners}
       end)
@@ -146,9 +147,19 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
     |> Enum.map(&Map.delete(&1, :block_hash))
   end
 
-  # Returns the latest consensus transfer of every given instance whose owner
-  # points to an older transfer (or is not set).
-  defp outdated_owners_query(identifiers) do
+  defp latest_transfers(params) do
+    params
+    |> Enum.group_by(&{&1.token_contract_address_hash, &1.token_id})
+    |> Enum.map(fn {_instance, instance_params} ->
+      Enum.max_by(instance_params, &{&1.owner_updated_at_block, &1.owner_updated_at_log_index})
+    end)
+  end
+
+  # Returns the consensus transfers of every given instance that are newer than
+  # its owner (all of them when the owner is not set). Not only the latest one:
+  # when its block loses consensus before it is locked, the owner is moved to
+  # the latest of the remaining ones.
+  defp newer_transfers_query(identifiers) do
     {token_contract_address_hashes, token_ids} = Enum.unzip(identifiers)
 
     # `OFFSET 0` keeps the subquery from being pulled up into the outer query,
@@ -191,8 +202,6 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
             token_transfer.block_number,
             token_transfer.log_index
           ),
-      distinct: [instance.token_contract_address_hash, instance.token_id],
-      order_by: [desc: token_transfer.block_number, desc: token_transfer.log_index],
       select: %{
         token_contract_address_hash: instance.token_contract_address_hash,
         token_id: instance.token_id,

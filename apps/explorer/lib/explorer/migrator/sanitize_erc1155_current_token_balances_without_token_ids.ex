@@ -23,8 +23,9 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
 
   alias Ecto.Multi
   alias Explorer.Chain.Address.CurrentTokenBalance
+  alias Explorer.Chain.Cache.BlockNumber
   alias Explorer.Chain.Cache.Counters.{TokenCounters, TokenCountersConsolidator}
-  alias Explorer.Chain.Import
+  alias Explorer.Chain.{Import, Token}
   alias Explorer.Chain.Import.Runner.Address.CurrentTokenBalances
   alias Explorer.Chain.Import.Runner.Tokens
   alias Explorer.MicroserviceInterfaces.MultichainSearch
@@ -62,19 +63,34 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
 
   @impl FillingMigration
   def update_batch([{from_page, to_page}]) do
-    {:ok, %{deleted: deleted}} =
+    {:ok, %{reset_token_counters: reset_token_hashes}} =
       Multi.new()
       |> Multi.run(:deleted, fn repo, _ -> delete_balances(repo, from_page, to_page) end)
+      # both the holder counts update and the counters reset lock the tokens of
+      # the deleted positive balances, so the tokens are locked here at once
+      |> Multi.run(:tokens, fn repo, %{deleted: deleted} ->
+        deleted
+        |> positive_balances()
+        |> Enum.map(& &1.token_contract_address_hash)
+        |> Enum.uniq()
+        |> lock_tokens(repo)
+      end)
       |> Multi.run(:holder_counts, fn repo, %{deleted: deleted} ->
         deltas = CurrentTokenBalances.token_holder_count_deltas(repo, %{deleted: deleted, inserted: []}, :infinity)
         Tokens.update_holder_counts_with_deltas(repo, deltas, %{timeout: :infinity, timestamps: Import.timestamps()})
+      end)
+      |> Multi.run(:reset_token_counters, fn repo, %{tokens: token_hashes} ->
+        {:ok, reset_token_counters(repo, token_hashes)}
       end)
       |> Multi.run(:multichain_search, fn _repo, %{deleted: deleted} ->
         {:ok, send_zero_balances_to_multichain_search(deleted)}
       end)
       |> Repo.transaction(timeout: :infinity)
 
-    reset_token_counters(deleted)
+    # the consolidator could take the markers set in the transaction before the
+    # commit, when the counters weren't reset yet, so they are set again
+    TokenCounters.mark_dirty(Enum.map(reset_token_hashes, &{&1, BlockNumber.get_max()}))
+    TokenCounters.invalidate(reset_token_hashes)
 
     # the scanned pages are the processed elements, so the timeout between
     # batches applies to the ranges without such balances as well
@@ -144,18 +160,22 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
     end
   end
 
+  defp lock_tokens([], _repo), do: {:ok, []}
+
+  defp lock_tokens(token_hashes, repo) do
+    {:ok, token_hashes |> Token.lock_query() |> repo.all(timeout: :infinity)}
+  end
+
   # The holder count deltas are computed from the balances each transaction
   # sees, so a balance of the same address and token imported concurrently can
   # make both transactions miss each other's change. The holder counts of the
   # affected tokens are therefore recounted by the token counters consolidation,
-  # which is safe against concurrent updates. Runs after the commit, so the
-  # recount sees the deleted balances.
-  defp reset_token_counters(deleted) do
-    deleted
-    |> positive_balances()
-    |> Map.new(&{&1.token_contract_address_hash.bytes, 0})
-    |> TokenCountersConsolidator.reset_covered_watermarks()
-    |> TokenCounters.invalidate()
+  # which is safe against concurrent updates. The counters are reset in the
+  # deletion transaction, so a restart can't lose the recount.
+  defp reset_token_counters(repo, token_hashes) do
+    token_hashes
+    |> Map.new(&{&1.bytes, 0})
+    |> TokenCountersConsolidator.reset_covered_watermarks(repo)
   end
 
   defp positive_balances(balances) do
