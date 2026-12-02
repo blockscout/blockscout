@@ -293,6 +293,7 @@ defmodule Explorer.Chain.Token do
   """
   @spec update(__MODULE__.t(), map(), boolean(), :base | :metadata_update) ::
           {:ok, __MODULE__.t()} | {:error, Ecto.Changeset.t()}
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def update(
         %__MODULE__{contract_address_hash: address_hash} = token,
         params \\ %{},

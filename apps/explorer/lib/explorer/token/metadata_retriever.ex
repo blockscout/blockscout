@@ -488,6 +488,7 @@ defmodule Explorer.Token.MetadataRetriever do
         Map.put(token_params, :total_supply_updated_at_block, block_number)
 
       _ ->
+        # credo:disable-for-next-line Credo.Check.Refactor.Nesting
         if Enum.any?(pinned_results, fn {_method_id, result} -> EthereumJSONRPC.contract_failure?(result) end),
           do: %{},
           else: get_total_supply_of(contract_address_hash)
