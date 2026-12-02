@@ -13,12 +13,35 @@ defmodule Indexer.Fetcher.TokenBalance.Helper do
   @default_max_batch_size 100
   @default_max_concurrency 10
 
+  # Token types whose balances cannot be read from the contract: ERC-7984
+  # balances are confidential, so there is nothing to fetch for them.
+  @non_fetchable_token_types ["ERC-7984"]
+
+  @doc """
+  Buffers the given token balances to be fetched by `module`
+  (`Indexer.Fetcher.TokenBalance.Historical` or
+  `Indexer.Fetcher.TokenBalance.Current`).
+
+  Balances out of the configured block ranges, of non-traceable blocks, and of
+  token types whose balance cannot be read from the contract (ERC-7984) are
+  not buffered.
+
+  ## Parameters
+  - `module`: The fetcher module to buffer the entries for.
+  - `token_balances`: The token balances params to fetch.
+  - `realtime?`: Whether to put the entries to the front of the queue.
+
+  ## Returns
+  - `:ok`
+  """
+  @spec async_fetch(module(), [map()], boolean()) :: :ok
   def async_fetch(module, token_balances, realtime?) do
     if Module.concat(module, Supervisor).disabled?() do
       :ok
     else
       filtered_balances =
         token_balances
+        |> Enum.reject(&(&1.token_type in @non_fetchable_token_types))
         |> RangesHelper.filter_by_block_ranges()
         |> RangesHelper.filter_traceable_block_numbers()
 
