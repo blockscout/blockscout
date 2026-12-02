@@ -97,6 +97,47 @@ defmodule Indexer.Fetcher.OnDemand.TokenBalanceTest do
       )
     end
 
+    test "stale balances of the burn addresses are not refreshed" do
+      burn_addresses =
+        for hash <- ["0x0000000000000000000000000000000000000000", "0x000000000000000000000000000000000000dEaD"] do
+          burn_address = insert(:address, hash: hash)
+
+          insert(:address_current_token_balance,
+            address: burn_address,
+            value_fetched_at: nil,
+            value: nil,
+            token_type: "ERC-20",
+            block_number: 101
+          )
+
+          burn_address
+        end
+
+      test_pid = self()
+
+      stub(EthereumJSONRPC.Mox, :json_rpc, fn [%{method: "eth_call"} | _] = requests, _options ->
+        send(test_pid, :balance_requested)
+
+        {:ok,
+         Enum.map(requests, fn %{id: id} ->
+           %{id: id, jsonrpc: "2.0", result: "0x00000000000000000000000000000000000000000000d3c21bcecceda1000000"}
+         end)}
+      end)
+
+      for burn_address <- burn_addresses do
+        assert :ok = TokenBalanceOnDemand.trigger_fetch(burn_address.hash)
+      end
+
+      # longer than the flush intervals of the address queue and of the fetcher,
+      # after which the balances of any other address are requested from the node
+      refute_receive :balance_requested, 3_000
+
+      for burn_address <- burn_addresses do
+        assert %{value: nil, value_fetched_at: nil, block_number: 101} =
+                 Repo.get_by!(CurrentTokenBalance, address_hash: burn_address.hash)
+      end
+    end
+
     test "a missing current balance is fetched once and imported" do
       zero_address = insert(:address, hash: "0x0000000000000000000000000000000000000000")
       token = insert(:token, type: "ERC-20")

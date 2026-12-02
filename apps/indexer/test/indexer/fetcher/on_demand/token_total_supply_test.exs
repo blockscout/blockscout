@@ -102,6 +102,32 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
       refute_receive {:rpc, _}, 100
     end
 
+    test "reads at the latest block and clears the block when the node cannot answer for the pinned one" do
+      token = stale_token()
+      hash = token.contract_address_hash
+      hash_string = to_string(hash)
+
+      expect_total_supply(hash_string, fn id ->
+        {:ok, [%{id: id, error: %{code: -32000, message: "header not found"}}]}
+      end)
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call", params: [params, "latest"]}], _opts ->
+        assert params.data == @total_supply_selector
+        assert params.to == hash_string
+        {:ok, [%{id: id, result: @total_supply_hex}]}
+      end)
+
+      assert :ok = Fetcher.trigger_fetch(token)
+
+      assert_receive {:chain_event, :token_total_supply, :on_demand, [%Token{contract_address_hash: ^hash}]}, 1_000
+
+      reloaded = Repo.get_by!(Token, contract_address_hash: hash)
+      assert Decimal.equal?(reloaded.total_supply, Decimal.new(1_000_000_000_000_000_000))
+      assert is_nil(reloaded.total_supply_updated_at_block)
+
+      wait_until(fn -> :ets.lookup(@table, key(token)) == [] end)
+    end
+
     test "records a failed attempt and backs off until the threshold passes" do
       token = stale_token()
       hash_string = to_string(token.contract_address_hash)

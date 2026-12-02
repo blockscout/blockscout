@@ -345,10 +345,19 @@ defmodule Explorer.Chain.Token do
         end
       )
       |> Multi.run(:token, fn repo, _ ->
-        with {:error, %Changeset{errors: [{^stale_error_field, {^stale_error_message, [_]}}]}} <-
-               repo.update(token_changeset, token_opts) do
-          # the original token passed into `update/2` as stale error means it is unchanged
-          {:ok, token}
+        {token_changeset, newer_stored_supply} =
+          drop_outdated_pinned_total_supply(repo, token_changeset, filtered_params)
+
+        case repo.update(token_changeset, token_opts) do
+          {:ok, updated_token} ->
+            {:ok, struct(updated_token, newer_stored_supply)}
+
+          {:error, %Changeset{errors: [{^stale_error_field, {^stale_error_message, [_]}}]}} ->
+            # the original token passed into `update/2` as stale error means it is unchanged
+            {:ok, token}
+
+          error ->
+            error
         end
       end)
       |> Repo.transaction()
@@ -390,6 +399,45 @@ defmodule Explorer.Chain.Token do
         changeset
     end
   end
+
+  # A pinned `total_supply` must not replace one read at a later block: two
+  # pinned reads of the same token can finish out of order, for instance a slow
+  # on-demand refresh after a periodic update. The row is locked with the lock
+  # the following UPDATE takes anyway, and when its stored block is newer than
+  # the pinned one, `total_supply` and its block are left out of the update.
+  #
+  # Returns the changeset to apply and the stored `total_supply` fields to put
+  # on the returned token when they were kept, `%{}` otherwise. Must be called
+  # inside the transaction of the update.
+  @spec drop_outdated_pinned_total_supply(module(), Changeset.t(), map()) :: {Changeset.t(), map()}
+  defp drop_outdated_pinned_total_supply(
+         repo,
+         %Changeset{data: %__MODULE__{contract_address_hash: contract_address_hash}} = changeset,
+         %{total_supply: _, total_supply_updated_at_block: pinned_block}
+       ) do
+    stored_supply_query =
+      from(token in __MODULE__,
+        where: token.contract_address_hash == ^contract_address_hash,
+        select: map(token, [:total_supply, :total_supply_updated_at_block]),
+        lock: "FOR NO KEY UPDATE"
+      )
+
+    case repo.one(stored_supply_query) do
+      %{total_supply_updated_at_block: stored_block} = stored_supply
+      when is_integer(stored_block) and stored_block > pinned_block ->
+        changeset_without_supply =
+          changeset
+          |> Changeset.delete_change(:total_supply)
+          |> Changeset.delete_change(:total_supply_updated_at_block)
+
+        {changeset_without_supply, stored_supply}
+
+      _ ->
+        {changeset, %{}}
+    end
+  end
+
+  defp drop_outdated_pinned_total_supply(_repo, changeset, _params), do: {changeset, %{}}
 
   defp token_metadata_update_on_conflict do
     from(

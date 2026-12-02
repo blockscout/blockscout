@@ -12,7 +12,7 @@ defmodule Indexer.Fetcher.OnDemand.TokenBalance do
   alias Explorer.Chain.Cache.BlockNumber
   alias Explorer.Chain.Cache.Counters.AverageBlockTime
   alias Explorer.Chain.Events.Publisher
-  alias Explorer.Chain.{Hash, Token}
+  alias Explorer.Chain.{Hash, SmartContract, Token}
   alias Explorer.Token.BalanceReader
   alias Explorer.Utility.RateLimiter
   alias Indexer.BufferedTask
@@ -25,12 +25,34 @@ defmodule Indexer.Fetcher.OnDemand.TokenBalance do
 
   @current_fetch_timeout 1_000
 
+  @doc """
+  Schedules a refresh of the stale current token balances of `address_hash`.
+
+  Does nothing for the burn addresses (the zero and the dead address). They
+  hold a balance of nearly every fungible token, and the refresh has no limit on
+  the number of balances, so a single view of such an address would read all of
+  them from the node. Their balances are still updated by the transfers that
+  touch them, and backfilled per token by `trigger_current_fetch/3`.
+
+  ## Parameters
+  - `caller`: identifier for the `:on_demand` rate limit, such as the client IP,
+    or `nil` for no limit.
+  - `address_hash`: the address whose balances are refreshed.
+
+  ## Returns
+  - `:ok` in all cases.
+  """
   @spec trigger_fetch(String.t() | nil, Hash.Address.t()) :: :ok
   def trigger_fetch(caller \\ nil, address_hash) do
-    if not __MODULE__.Supervisor.disabled?() and RateLimiter.check_rate(caller, :on_demand) == :allow do
+    if not burn_address?(address_hash) and not __MODULE__.Supervisor.disabled?() and
+         RateLimiter.check_rate(caller, :on_demand) == :allow do
       __MODULE__.AddressQueue.enqueue(address_hash)
     end
+
+    :ok
   end
+
+  defp burn_address?(address_hash), do: address_hash in SmartContract.burn_address_hashes()
 
   @doc """
   Schedules a fetch of the current fungible token balances held by `address_hashes`.

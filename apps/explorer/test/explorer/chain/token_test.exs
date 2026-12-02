@@ -202,6 +202,43 @@ defmodule Explorer.Chain.TokenTest do
 
       assert stored_supply(loaded) == {100, 5}
     end
+
+    test "a pinned write of an earlier block does not replace a later one" do
+      # both processes load the token at {80, 5}; the periodic updater reads 100
+      # at block 12 and stores it, then the slower on-demand refresh, which read
+      # 90 at block 11, writes
+      loaded = insert(:token, total_supply: 80, total_supply_updated_at_block: 5)
+
+      assert {:ok, _} = Token.update(loaded, %{total_supply: 100, total_supply_updated_at_block: 12})
+
+      assert {:ok, returned} = Token.update(loaded, %{total_supply: 90, total_supply_updated_at_block: 11})
+
+      assert stored_supply(loaded) == {100, 12}
+      # the caller gets the stored pair, not the one it tried to write
+      assert Decimal.to_integer(returned.total_supply) == 100
+      assert returned.total_supply_updated_at_block == 12
+    end
+
+    test "a pinned write of the same block replaces the stored value" do
+      loaded = insert(:token, total_supply: 80, total_supply_updated_at_block: 12)
+
+      assert {:ok, _} = Token.update(loaded, %{total_supply: 100, total_supply_updated_at_block: 12})
+
+      assert stored_supply(loaded) == {100, 12}
+    end
+
+    test "an outdated pinned write still applies the other fields" do
+      loaded = insert(:token, total_supply: 80, total_supply_updated_at_block: 5, decimals: 6)
+
+      assert {:ok, _} = Token.update(loaded, %{total_supply: 100, total_supply_updated_at_block: 12})
+
+      assert {:ok, returned} =
+               Token.update(loaded, %{total_supply: 90, total_supply_updated_at_block: 11, decimals: 18})
+
+      assert stored_supply(loaded) == {100, 12}
+      assert Decimal.to_integer(returned.decimals) == 18
+      assert Decimal.to_integer(Repo.get_by!(Token, contract_address_hash: loaded.contract_address_hash).decimals) == 18
+    end
   end
 
   describe "list_top/2" do

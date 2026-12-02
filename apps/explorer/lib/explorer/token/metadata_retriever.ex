@@ -452,14 +452,46 @@ defmodule Explorer.Token.MetadataRetriever do
   Reads `totalSupply()` of `contract_address_hash` at `block_number`, so the
   result can be stored together with the block it describes.
 
-  Returns `%{total_supply: value}`, or an empty map when the call fails.
+  The node may be unable to answer for that exact block: a node behind a load
+  balancer that has not imported it yet, or a pruned node that no longer keeps
+  its state. The call is then repeated at the latest block, and the result
+  carries no block. A call rejected by the contract itself is not repeated, as
+  it would fail at any block.
+
+  ## Parameters
+  - `contract_address_hash`: the token contract address, as a hex string.
+  - `block_number`: the block to read at, normally the latest indexed block.
+
+  ## Returns
+  - `%{total_supply: value, total_supply_updated_at_block: block_number}` when
+    the call at `block_number` succeeds.
+  - `%{total_supply: value}` when only the call at the latest block succeeds.
+  - `%{}` when both fail, or the contract rejects the call.
   """
-  @spec get_total_supply_of(String.t(), non_neg_integer()) :: map()
+  @spec get_total_supply_of(String.t(), non_neg_integer()) ::
+          %{
+            optional(:total_supply) => non_neg_integer(),
+            optional(:total_supply_updated_at_block) => non_neg_integer()
+          }
   def get_total_supply_of(contract_address_hash, block_number)
       when is_binary(contract_address_hash) and is_integer(block_number) do
-    contract_address_hash
-    |> Reader.query_contract_by_block_number(@full_contract_abi, @total_supply_function, block_number)
-    |> format_contract_functions_result(contract_address_hash)
+    pinned_results =
+      Reader.query_contract_by_block_number(
+        contract_address_hash,
+        @full_contract_abi,
+        @total_supply_function,
+        block_number
+      )
+
+    case format_contract_functions_result(pinned_results, contract_address_hash) do
+      %{total_supply: _} = token_params ->
+        Map.put(token_params, :total_supply_updated_at_block, block_number)
+
+      _ ->
+        if Enum.any?(pinned_results, fn {_method_id, result} -> EthereumJSONRPC.contract_failure?(result) end),
+          do: %{},
+          else: get_total_supply_of(contract_address_hash)
+    end
   end
 
   @doc """

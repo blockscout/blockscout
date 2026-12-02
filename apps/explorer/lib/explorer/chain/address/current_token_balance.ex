@@ -89,7 +89,10 @@ defmodule Explorer.Chain.Address.CurrentTokenBalance do
 
   * The token balance from the last block.
   * Balances greater than 0.
-  * Excluding the burn address (0x0000000000000000000000000000000000000000).
+  * Excluding the burn address (0x0000000000000000000000000000000000000000),
+    except for fungible tokens (#{Enum.join(@fungible_token_types, ", ")}), where
+    its balance is listed, see `burn_address_holder_query/1`. The CSV export of
+    token holders is built from the same query, so it lists that row as well.
 
   """
   def token_holders_ordered_by_value(token_contract_address_hash, options \\ []) do
