@@ -125,7 +125,26 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
       assert Decimal.equal?(reloaded.total_supply, Decimal.new(1_000_000_000_000_000_000))
       assert is_nil(reloaded.total_supply_updated_at_block)
 
+      # the token has no block, so the block of the read is kept as its freshness mark
+      read_block = BlockNumber.get_max()
+      wait_until(fn -> :ets.lookup(@table, key(token)) == [{key(token), :unpinned, read_block}] end)
+
+      # still stale by its missing block, but not read again within the same blocks
+      assert :ok = Fetcher.trigger_fetch(reloaded)
+      sync()
+      assert :ets.lookup(@table, key(token)) == [{key(token), :unpinned, read_block}]
+
+      # read again once the head has moved past the freshness window
+      BlockNumber.set_max(read_block + 2)
+      on_exit(fn -> BlockNumber.set_max(read_block) end)
+
+      expect_total_supply(hash_string, fn id -> {:ok, [%{id: id, result: @total_supply_hex}]} end)
+
+      assert :ok = Fetcher.trigger_fetch(reloaded)
+      assert_receive {:chain_event, :token_total_supply, :on_demand, [%Token{contract_address_hash: ^hash}]}, 1_000
+
       wait_until(fn -> :ets.lookup(@table, key(token)) == [] end)
+      assert Repo.get_by!(Token, contract_address_hash: hash).total_supply_updated_at_block == read_block + 2
     end
 
     test "records a failed attempt and backs off until the threshold passes" do
@@ -234,6 +253,10 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
       :ets.insert(@table, {"orphaned_in_flight", :in_flight, now - 2 * threshold - 1})
       :ets.insert(@table, {"fresh_in_flight", :in_flight, now})
 
+      max_block = BlockNumber.get_max()
+      :ets.insert(@table, {"outdated_unpinned", :unpinned, max_block - 2})
+      :ets.insert(@table, {"fresh_unpinned", :unpinned, max_block - 1})
+
       send(Fetcher, :sweep)
       sync()
 
@@ -241,6 +264,8 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
       assert :ets.lookup(@table, "orphaned_in_flight") == []
       assert [{"fresh_failed", :failed, _}] = :ets.lookup(@table, "fresh_failed")
       assert [{"fresh_in_flight", :in_flight, _}] = :ets.lookup(@table, "fresh_in_flight")
+      assert :ets.lookup(@table, "outdated_unpinned") == []
+      assert [{"fresh_unpinned", :unpinned, _}] = :ets.lookup(@table, "fresh_unpinned")
     end
   end
 
