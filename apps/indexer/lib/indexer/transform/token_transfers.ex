@@ -743,8 +743,10 @@ defmodule Indexer.Transform.TokenTransfers do
       token_transfer.to_address_hash == burn_address_hash_string() ||
         token_transfer.from_address_hash == burn_address_hash_string()
     end)
-    |> Enum.map(& &1.token_contract_address_hash)
-    |> Enum.uniq()
+    |> Enum.group_by(& &1.token_contract_address_hash, & &1.block_number)
+    |> Enum.map(fn {token_contract_address_hash, block_numbers} ->
+      {token_contract_address_hash, Enum.max(block_numbers)}
+    end)
   end
 
   @doc """
