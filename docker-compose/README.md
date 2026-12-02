@@ -44,10 +44,19 @@ The repo contains built-in configs for different JSON RPC clients without need t
 | -------- | ------- |
 | Erigon  | `docker-compose -f erigon.yml up -d`    |
 | Geth (suitable for Reth as well) | `docker-compose -f geth.yml up -d`     |
+| xOne ([xOneRS](https://github.com/xOneSH/xone-rs), XDC Network) | `docker-compose -f geth.yml up -d` (see the note below) |
 | Geth Clique    | `docker-compose -f geth-clique-consensus.yml up -d`    |
 | Nethermind, OpenEthereum    | `docker-compose -f nethermind.yml up -d`    |
 | Anvil    | `docker-compose -f anvil.yml up -d`    |
 | HardHat network    | `docker-compose -f hardhat-network.yml up -d`    |
+
+**Note for xOne**: xOne serves Geth-style `debug_traceTransaction` and `debug_traceBlockByNumber` with `callTracer`, `txpool_content`, `eth_getBlockReceipts` and `eth_subscribe` for `newHeads`, so it uses the default `geth` variant and `geth.yml`; no separate config is needed. On the node side:
+
+- Enable the `debug` and `txpool` namespaces next to `eth,net,web3` on HTTP (`--http.api eth,net,web3,debug,txpool`) and `eth,net,web3` on WebSocket (`--ws.api eth,net,web3`). `debug` is off by default.
+- Keep `INDEXER_INTERNAL_TRANSACTIONS_TRACER_TYPE` at its default (`call_tracer`). The default xOne build does not include the JavaScript tracer (`INDEXER_INTERNAL_TRANSACTIONS_TRACER_TYPE=js`).
+- Raise the RPC token bucket (`--rpc.bucket.burst`, `--rpc.bucket.rate`). With the defaults, a burst of trace requests is answered with `-32005 limit exceeded`.
+- Tracing re-executes the block on its parent state, which the node keeps for the last `--history.state` blocks (4096 by default). A block outside that window gets a `-32000` error.
+- Addresses in RPC responses are `0x`-prefixed, as Blockscout expects. Leave `--rpc.xdc-prefix` off; it rewrites them to the `xdc` prefix.
 
 - Running only explorer without DB: `docker-compose -f external-db.yml up -d`. In this case, no db container is created. And it assumes that the DB credentials are provided through `DATABASE_URL` environment variable on the backend container.
 - Running explorer with external backend: `docker-compose -f external-backend.yml up -d`
