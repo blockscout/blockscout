@@ -11,7 +11,9 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
   `batch_size` pages (TID Range Scans, PostgreSQL 14+). Every range is scanned by a short query,
   so no snapshot is held during the whole scan, and the next page is saved in
   the migration meta. The pages added after the start of the migration are not
-  scanned: such balances are not created anymore.
+  scanned: such balances are not created anymore. A rewrite of the table
+  (`VACUUM FULL`, `CLUSTER`, pg_repack) moves rows between pages, so the scan
+  is restarted when the end of the scan finds the table rewritten.
   """
 
   use Explorer.Migrator.FillingMigration
@@ -21,9 +23,11 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
 
   alias Ecto.Multi
   alias Explorer.Chain.Address.CurrentTokenBalance
+  alias Explorer.Chain.Cache.Counters.{TokenCounters, TokenCountersConsolidator}
   alias Explorer.Chain.Import
   alias Explorer.Chain.Import.Runner.Address.CurrentTokenBalances
   alias Explorer.Chain.Import.Runner.Tokens
+  alias Explorer.MicroserviceInterfaces.MultichainSearch
   alias Explorer.Migrator.{AddressCurrentTokenBalanceTokenType, FillingMigration}
   alias Explorer.Repo
 
@@ -37,7 +41,13 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
 
   @impl FillingMigration
   def last_unprocessed_identifiers(%{"page" => page, "max_page" => max_page} = state) when page >= max_page do
-    {[], state}
+    table_state = table_state()
+
+    if table_state["relation_filenode"] == state["relation_filenode"] do
+      {[], state}
+    else
+      last_unprocessed_identifiers(Map.merge(state, Map.put(table_state, "page", 0)))
+    end
   end
 
   def last_unprocessed_identifiers(%{"page" => page, "max_page" => max_page} = state) do
@@ -47,22 +57,24 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
   end
 
   def last_unprocessed_identifiers(state) do
-    %{rows: [[max_page]]} =
-      Repo.query!("SELECT pg_relation_size('address_current_token_balances') / current_setting('block_size')::bigint")
-
-    last_unprocessed_identifiers(Map.merge(state, %{"page" => 0, "max_page" => max_page}))
+    last_unprocessed_identifiers(Map.merge(state, Map.put(table_state(), "page", 0)))
   end
 
   @impl FillingMigration
   def update_batch([{from_page, to_page}]) do
-    {:ok, _} =
+    {:ok, %{deleted: deleted}} =
       Multi.new()
       |> Multi.run(:deleted, fn repo, _ -> delete_balances(repo, from_page, to_page) end)
       |> Multi.run(:holder_counts, fn repo, %{deleted: deleted} ->
         deltas = CurrentTokenBalances.token_holder_count_deltas(repo, %{deleted: deleted, inserted: []}, :infinity)
         Tokens.update_holder_counts_with_deltas(repo, deltas, %{timeout: :infinity, timestamps: Import.timestamps()})
       end)
+      |> Multi.run(:multichain_search, fn _repo, %{deleted: deleted} ->
+        {:ok, send_zero_balances_to_multichain_search(deleted)}
+      end)
       |> Repo.transaction(timeout: :infinity)
+
+    reset_token_counters(deleted)
 
     # the scanned pages are the processed elements, so the timeout between
     # batches applies to the ranges without such balances as well
@@ -71,6 +83,16 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
 
   @impl FillingMigration
   def update_cache, do: :ok
+
+  defp table_state do
+    %{rows: [[max_page, relation_filenode]]} =
+      Repo.query!("""
+      SELECT pg_relation_size('address_current_token_balances') / current_setting('block_size')::bigint,
+             pg_relation_filenode('address_current_token_balances')
+      """)
+
+    %{"max_page" => max_page, "relation_filenode" => relation_filenode}
+  end
 
   defp delete_balances(repo, from_page, to_page) do
     ordered_query =
@@ -102,5 +124,41 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
     {_count, deleted} = repo.delete_all(query, timeout: :infinity)
 
     {:ok, deleted}
+  end
+
+  # The deleted positive balances could have been exported to the Multichain
+  # Search DB already, so they are zeroed there.
+  defp send_zero_balances_to_multichain_search(deleted) do
+    case positive_balances(deleted) do
+      [] ->
+        :ignore
+
+      balances ->
+        MultichainSearch.send_data_to_queue(%{
+          addresses: [],
+          blocks: [],
+          transactions: [],
+          address_coin_balances: [],
+          address_current_token_balances: Enum.map(balances, &%{&1 | value: Decimal.new(0)})
+        })
+    end
+  end
+
+  # The holder count deltas are computed from the balances each transaction
+  # sees, so a balance of the same address and token imported concurrently can
+  # make both transactions miss each other's change. The holder counts of the
+  # affected tokens are therefore recounted by the token counters consolidation,
+  # which is safe against concurrent updates. Runs after the commit, so the
+  # recount sees the deleted balances.
+  defp reset_token_counters(deleted) do
+    deleted
+    |> positive_balances()
+    |> Map.new(&{&1.token_contract_address_hash.bytes, 0})
+    |> TokenCountersConsolidator.reset_covered_watermarks()
+    |> TokenCounters.invalidate()
+  end
+
+  defp positive_balances(balances) do
+    Enum.filter(balances, &(not is_nil(&1.value) and Decimal.compare(&1.value, 0) == :gt))
   end
 end

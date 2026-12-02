@@ -13,8 +13,9 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
 
   import Ecto.Query
 
-  alias Explorer.Chain
-  alias Explorer.Chain.{Hash, Token, TokenTransfer}
+  alias Ecto.Multi
+  alias Explorer.Chain.{Block, Hash, Import, Token, TokenTransfer}
+  alias Explorer.Chain.Import.Runner.TokenInstances
   alias Explorer.Chain.Token.Instance
   alias Explorer.Migrator.{FillingMigration, TokenTransferBlockConsensus}
   alias Explorer.Repo
@@ -67,15 +68,28 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
 
   @impl FillingMigration
   def update_batch(identifiers) do
-    params =
-      identifiers
-      |> outdated_owners_query()
-      |> Repo.all(timeout: :infinity)
+    {:ok, _} =
+      Multi.new()
+      |> Multi.run(:owners, fn repo, _ ->
+        owners =
+          identifiers
+          |> outdated_owners_query()
+          |> repo.all(timeout: :infinity)
+          |> keep_consensus_transfers(repo)
 
-    if params != [] do
-      # the default on_conflict of the token instances runner moves the owner forward only
-      {:ok, _} = Chain.import(%{token_instances: %{params: params}, timeout: :infinity})
-    end
+        {:ok, owners}
+      end)
+      # the owners are written in the same transaction as the blocks are locked,
+      # so not by `Chain.import/1`, which runs its own transactions; the default
+      # on_conflict of the token instances runner moves the owner forward only
+      |> Multi.run(:token_instances, fn
+        _repo, %{owners: []} ->
+          {:ok, []}
+
+        repo, %{owners: owners} ->
+          TokenInstances.insert(repo, owners, %{timeout: :infinity, timestamps: Import.timestamps()})
+      end)
+      |> Repo.transaction(timeout: :infinity)
 
     # the checked instances are the processed elements, so the timeout between
     # batches applies to the batches without outdated owners as well
@@ -105,6 +119,33 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
 
   defp after_last_processed(_state), do: dynamic(true)
 
+  # Locks the blocks of the selected transfers in the order of the blocks import
+  # runner, which locks them `FOR NO KEY UPDATE` when they lose consensus, so a
+  # reorg can't take the transfers out of consensus until the owners are written:
+  # the transfers whose blocks have already lost consensus are skipped, and a
+  # later reorg rolls the written owners back by itself.
+  defp keep_consensus_transfers([], _repo), do: []
+
+  defp keep_consensus_transfers(params, repo) do
+    block_hashes = params |> Enum.map(& &1.block_hash) |> Enum.uniq()
+
+    consensus_block_hashes =
+      from(
+        block in Block,
+        where: block.hash in ^block_hashes and block.consensus,
+        select: block.hash,
+        # Enforce Block ShareLocks order (see docs: sharelocks.md)
+        order_by: [asc: block.hash],
+        lock: "FOR SHARE"
+      )
+      |> repo.all(timeout: :infinity)
+      |> MapSet.new()
+
+    params
+    |> Enum.filter(&MapSet.member?(consensus_block_hashes, &1.block_hash))
+    |> Enum.map(&Map.delete(&1, :block_hash))
+  end
+
   # Returns the latest consensus transfer of every given instance whose owner
   # points to an older transfer (or is not set).
   defp outdated_owners_query(identifiers) do
@@ -123,6 +164,7 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
         select: %{
           to_address_hash: token_transfer.to_address_hash,
           block_number: token_transfer.block_number,
+          block_hash: token_transfer.block_hash,
           log_index: token_transfer.log_index
         }
       )
@@ -156,7 +198,8 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
         token_id: instance.token_id,
         owner_address_hash: token_transfer.to_address_hash,
         owner_updated_at_block: token_transfer.block_number,
-        owner_updated_at_log_index: token_transfer.log_index
+        owner_updated_at_log_index: token_transfer.log_index,
+        block_hash: token_transfer.block_hash
       }
     )
   end
