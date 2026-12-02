@@ -2,6 +2,9 @@
 defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwnersTest do
   use Explorer.DataCase, async: false
 
+  import Ecto.Query
+
+  alias Explorer.Chain.Block
   alias Explorer.Chain.Token.Instance
   alias Explorer.Migrator.{MigrationStatus, SanitizeErc721TokenInstanceOwners, TokenTransferBlockConsensus}
 
@@ -50,6 +53,22 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwnersTest do
       run_migration()
 
       assert_owner(token_address, 1, non_consensus_transfer)
+    end
+
+    test "skips transfers of blocks that lost consensus" do
+      token_address = insert_token("ERC-721")
+
+      old_transfer = insert_transfer(token_address, 1)
+      orphaned_transfer = insert_transfer(token_address, 1)
+      insert_instance(token_address, 1, old_transfer)
+
+      # the transfer is still marked consensus, as if it was selected right
+      # before a reorg took its block out of consensus
+      Repo.update_all(from(block in Block, where: block.hash == ^orphaned_transfer.block_hash), set: [consensus: false])
+
+      run_migration()
+
+      assert_owner(token_address, 1, old_transfer)
     end
 
     test "skips instances of other token types" do

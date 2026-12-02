@@ -2,8 +2,13 @@
 defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTest do
   use Explorer.DataCase, async: false
 
+  import Mox
+
   alias Explorer.Chain.Address.CurrentTokenBalance
-  alias Explorer.Chain.Token
+  alias Explorer.Chain.Cache.ChainId
+  alias Explorer.Chain.MultichainSearchDb.BalancesExportQueue
+  alias Explorer.Chain.{Token, Wei}
+  alias Explorer.MicroserviceInterfaces.MultichainSearch
 
   alias Explorer.Migrator.{
     AddressCurrentTokenBalanceTokenType,
@@ -11,7 +16,12 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
     SanitizeErc1155CurrentTokenBalancesWithoutTokenIds
   }
 
+  alias Explorer.TestHelper
+
   @migration_name "sanitize_erc_1155_current_token_balances_without_token_ids"
+
+  setup :set_mox_global
+  setup :verify_on_exit!
 
   setup do
     MigrationStatus.set_status(AddressCurrentTokenBalanceTokenType.migration_name(), "completed")
@@ -96,7 +106,8 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
 
       MigrationStatus.update_meta(@migration_name, %{
         "page" => page(not_processed),
-        "max_page" => page(not_processed) + 1
+        "max_page" => page(not_processed) + 1,
+        "relation_filenode" => relation_filenode()
       })
 
       SanitizeErc1155CurrentTokenBalancesWithoutTokenIds.start_link([])
@@ -106,10 +117,80 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
       refute Repo.get(CurrentTokenBalance, not_processed.id)
       assert %Token{holder_count: 1} = Repo.get(Token, token.contract_address_hash)
     end
+
+    test "restarts the scan when the table was rewritten" do
+      insert(:block)
+      balance = insert_balance(insert(:token, type: "ERC-1155"), nil, 5)
+      scanned_page = page(balance) + 1
+
+      MigrationStatus.set_status(@migration_name, "started")
+
+      # the scan reached the end of a table which was rewritten since its start
+      MigrationStatus.update_meta(@migration_name, %{
+        "page" => scanned_page,
+        "max_page" => scanned_page,
+        "relation_filenode" => 0
+      })
+
+      SanitizeErc1155CurrentTokenBalancesWithoutTokenIds.start_link([])
+      wait_for_migration_completion()
+
+      refute Repo.get(CurrentTokenBalance, balance.id)
+    end
+
+    test "resets the counters of the tokens with deleted holders for a recount" do
+      insert(:block)
+      token = insert(:token, type: "ERC-1155", holder_count: 1, counters_updated_at: 10)
+      insert_balance(token, nil, 5)
+      not_holders_token = insert(:token, type: "ERC-1155", holder_count: 0, counters_updated_at: 10)
+      insert_balance(not_holders_token, nil, nil)
+
+      run_migration()
+
+      assert %Token{counters_updated_at: nil} = Repo.get(Token, token.contract_address_hash)
+      assert %Token{counters_updated_at: 10} = Repo.get(Token, not_holders_token.contract_address_hash)
+    end
+
+    test "zeroes the deleted positive balances in the Multichain Search export queue" do
+      Supervisor.terminate_child(Explorer.Supervisor, ChainId.child_id())
+      Supervisor.restart_child(Explorer.Supervisor, ChainId.child_id())
+      multichain_configuration = Application.get_env(:explorer, MultichainSearch)
+
+      on_exit(fn ->
+        Application.put_env(:explorer, MultichainSearch, multichain_configuration)
+      end)
+
+      bypass = Bypass.open()
+
+      Application.put_env(:explorer, MultichainSearch,
+        service_url: "http://localhost:#{bypass.port}",
+        addresses_chunk_size: 7_000
+      )
+
+      TestHelper.get_chain_id_mock()
+
+      insert(:block)
+      token = insert(:token, type: "ERC-1155")
+      %CurrentTokenBalance{address_hash: address_hash} = insert_balance(token, nil, 5)
+      insert_balance(token, nil, nil)
+
+      run_migration()
+
+      assert [%BalancesExportQueue{address_hash: ^address_hash, token_id: nil, value: %Wei{value: value}}] =
+               Repo.all(BalancesExportQueue)
+
+      assert Decimal.equal?(value, 0)
+    end
   end
 
   defp insert_page_of_other_balances(token) do
     for _ <- 1..100, do: insert_balance(token, nil, 5, insert(:address), "ERC-20")
+  end
+
+  defp relation_filenode do
+    %{rows: [[relation_filenode]]} = Repo.query!("SELECT pg_relation_filenode('address_current_token_balances')")
+
+    relation_filenode
   end
 
   defp page(%CurrentTokenBalance{id: id}) do

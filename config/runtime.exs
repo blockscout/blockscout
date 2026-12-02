@@ -1049,8 +1049,10 @@ config :explorer, Explorer.Migrator.BackfillMetadataURL,
 
 config :explorer, Explorer.Migrator.SanitizeErc721TokenInstanceOwners,
   enabled: !ConfigHelper.parse_bool_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_DISABLED"),
-  batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_BATCH_SIZE", 100),
-  concurrency: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_CONCURRENCY", 5),
+  batch_size:
+    ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_BATCH_SIZE", 100, min: 1),
+  concurrency:
+    ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_CONCURRENCY", 5, min: 1),
   timeout: ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_TIMEOUT", "0s")
 
 config :explorer, Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds,
