@@ -126,6 +126,8 @@ for migrator <- [
       Explorer.Migrator.SanitizeEmptyContractCodeAddresses,
       Explorer.Migrator.BackfillMetadataURL,
       Explorer.Migrator.SanitizeErc1155TokenBalancesWithoutTokenIds,
+      Explorer.Migrator.SanitizeErc721TokenInstanceOwners,
+      Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds,
       Explorer.Migrator.SanitizeEip7708TokenTransfers,
       Explorer.Migrator.MergeAdjacentMissingBlockRanges,
       Explorer.Migrator.UnescapeQuotesInTokens,

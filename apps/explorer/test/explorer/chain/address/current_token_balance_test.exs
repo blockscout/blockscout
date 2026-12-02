@@ -5,6 +5,7 @@ defmodule Explorer.Chain.Address.CurrentTokenBalanceTest do
   alias Explorer.{Chain, PagingOptions, Repo}
   alias Explorer.Chain.Token
   alias Explorer.Chain.Address.CurrentTokenBalance
+  alias Explorer.Chain.Cache.BackgroundMigrations
 
   describe "token_holders_ordered_by_value/2" do
     test "returns the last value for each address" do
@@ -292,5 +293,33 @@ defmodule Explorer.Chain.Address.CurrentTokenBalanceTest do
 
       assert CurrentTokenBalance.count_token_holders_from_token_hash(contract_address_hash) == 2
     end
+  end
+
+  describe "stream_unfetched_current_token_balances/3" do
+    test "skips ERC-1155 balances without token id" do
+      initial_ctb_token_type_finished = BackgroundMigrations.get_ctb_token_type_finished()
+      on_exit(fn -> BackgroundMigrations.set_ctb_token_type_finished(initial_ctb_token_type_finished) end)
+
+      token = insert(:token, type: "ERC-1155")
+      %CurrentTokenBalance{id: id} = insert_unfetched_balance(token, 1)
+      insert_unfetched_balance(token, nil)
+
+      for ctb_token_type_finished <- [true, false] do
+        BackgroundMigrations.set_ctb_token_type_finished(ctb_token_type_finished)
+
+        assert {:ok, [%CurrentTokenBalance{id: ^id}]} =
+                 CurrentTokenBalance.stream_unfetched_current_token_balances([], &[&1 | &2])
+      end
+    end
+  end
+
+  defp insert_unfetched_balance(token, token_id) do
+    insert(:address_current_token_balance,
+      token_contract_address_hash: token.contract_address_hash,
+      token_id: token_id,
+      token_type: token.type,
+      value: nil,
+      value_fetched_at: nil
+    )
   end
 end
