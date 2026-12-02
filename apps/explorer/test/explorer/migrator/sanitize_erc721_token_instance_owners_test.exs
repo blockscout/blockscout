@@ -59,6 +59,7 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwnersTest do
       token_address = insert_token("ERC-721")
 
       old_transfer = insert_transfer(token_address, 1)
+      previous_transfer = insert_transfer(token_address, 1)
       orphaned_transfer = insert_transfer(token_address, 1)
       insert_instance(token_address, 1, old_transfer)
 
@@ -68,7 +69,7 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwnersTest do
 
       run_migration()
 
-      assert_owner(token_address, 1, old_transfer)
+      assert_owner(token_address, 1, previous_transfer)
     end
 
     test "skips instances of other token types" do
