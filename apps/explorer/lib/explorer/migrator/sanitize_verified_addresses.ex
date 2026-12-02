@@ -5,7 +5,8 @@ defmodule Explorer.Migrator.SanitizeVerifiedAddresses do
   entry in `smart_contracts` table.
 
   NOTE: This migrator runs on every application start. The migration (re)starts
-  if any unprocessed data appeared (or still present) in the database.
+  if any unprocessed data appeared (or still present) in the database. Its
+  outcome is kept in `migrations_status`, see `migration_finished?/0`.
   """
 
   use GenServer, restart: :transient
@@ -14,21 +15,67 @@ defmodule Explorer.Migrator.SanitizeVerifiedAddresses do
 
   alias Explorer.Chain.{Address, SmartContract}
   alias Explorer.Chain.Cache.BackgroundMigrations
+  alias Explorer.Migrator.MigrationStatus
   alias Explorer.Repo
 
+  @migration_name "sanitize_verified_addresses"
+
+  @doc """
+  Name under which the status of the sanitizer is kept in `migrations_status`.
+  """
+  @spec migration_name() :: String.t()
+  def migration_name, do: @migration_name
+
+  @doc """
+  Whether the last run of the sanitizer found nothing left to fix.
+
+  The status is kept in the database so that the nodes which do not run the
+  sanitizer can tell whether `addresses.verified` is set for every smart
+  contract. A run which finds unprocessed data puts the status back to
+  `started` until it is done.
+  """
+  @spec migration_finished?() :: boolean()
+  def migration_finished? do
+    MigrationStatus.get_status(@migration_name) == "completed"
+  end
+
+  @doc """
+  Smart contracts whose address exists but is not marked as verified.
+
+  The query is driven from `smart_contracts` and anti-joined with the verified
+  addresses, so that it is answered from `smart_contracts_address_hash_index`
+  and the partial `addresses_verified_hash_index`. Looking for addresses with
+  `verified` unset instead takes a primary key lookup in `addresses` per smart
+  contract, which is slowest when there is nothing left to fix.
+  """
+  @spec unprocessed_data_query() :: Ecto.Query.t()
   def unprocessed_data_query do
-    from(address in Address,
-      join: smart_contract in SmartContract,
-      on: address.hash == smart_contract.address_hash,
-      where: address.verified == false or is_nil(address.verified)
+    from(smart_contract in SmartContract,
+      as: :smart_contract,
+      where:
+        not exists(
+          from(address in Address,
+            where: address.hash == parent_as(:smart_contract).address_hash and address.verified == true
+          )
+        ),
+      where: exists(from(address in Address, where: address.hash == parent_as(:smart_contract).address_hash))
     )
+  end
+
+  @doc """
+  Whether there is at least one smart contract whose address is not marked as
+  verified.
+  """
+  @spec unprocessed_data_exists?() :: boolean()
+  def unprocessed_data_exists? do
+    Repo.exists?(unprocessed_data_query(), timeout: :infinity)
   end
 
   def last_unprocessed_identifiers do
     limit = batch_size() * concurrency()
 
     unprocessed_data_query()
-    |> select([a], a.hash)
+    |> select([smart_contract], smart_contract.address_hash)
     |> limit(^limit)
     |> Repo.all(timeout: :infinity)
   end
@@ -66,9 +113,9 @@ defmodule Explorer.Migrator.SanitizeVerifiedAddresses do
   #   from the previous run or initialized as empty map
   @impl true
   def handle_continue(:ok, state) do
-    should_start? = unprocessed_data_query() |> Repo.exists?()
-
-    if should_start? do
+    if unprocessed_data_exists?() do
+      MigrationStatus.set_status(@migration_name, "started")
+      BackgroundMigrations.set_sanitize_verified_addresses_finished(false)
       schedule_batch_migration(0)
       {:noreply, %{}}
     else
@@ -139,6 +186,7 @@ defmodule Explorer.Migrator.SanitizeVerifiedAddresses do
 
   @spec update_cache() :: :ok
   defp update_cache do
+    MigrationStatus.set_status(@migration_name, "completed")
     BackgroundMigrations.set_sanitize_verified_addresses_finished(true)
   end
 
