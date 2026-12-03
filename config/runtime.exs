@@ -134,7 +134,11 @@ config :block_scout_web, BlockScoutWeb.Notifier,
   transaction_broadcast_enrichment_disabled:
     ConfigHelper.parse_bool_env_var("DISABLE_TRANSACTION_BROADCAST_ENRICHMENT"),
   block_broadcast_type:
-    ConfigHelper.parse_catalog_value("BLOCK_BROADCAST_TYPE", ["block", "count"], true, "block") || :block
+    ConfigHelper.parse_catalog_value("BLOCK_BROADCAST_TYPE", ["block", "count"], true, "block") || :block,
+  transaction_broadcast_type:
+    ConfigHelper.parse_catalog_value("TRANSACTION_BROADCAST_TYPE", ["count", "transaction"], true, "count") ||
+      :count,
+  transaction_broadcast_batch_size: ConfigHelper.parse_integer_env_var("TRANSACTION_BROADCAST_BATCH_SIZE", 100, min: 1)
 
 config :block_scout_web, BlockScoutWeb.RealtimeEventHandler,
   max_batch_size: ConfigHelper.parse_integer_env_var("REALTIME_EVENT_HANDLERS_BATCH_SIZE", 100, min: 1)

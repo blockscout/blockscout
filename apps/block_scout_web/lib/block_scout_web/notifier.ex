@@ -44,6 +44,8 @@ defmodule BlockScoutWeb.Notifier do
     TransactionView
   }
 
+  alias BlockScoutWeb.Notifiers.TransactionFeed
+
   alias BlockScoutWeb.{
     AddressContractVerificationViaFlattenedCodeView,
     AddressContractVerificationViaJsonView,
@@ -826,6 +828,8 @@ defmodule BlockScoutWeb.Notifier do
       Endpoint.local_broadcast(default_channel, event, %{
         String.to_existing_atom(event) => Enum.count(transactions)
       })
+
+      maybe_broadcast_transactions_feed(transactions, default_channel <> "_feed", event)
     end
 
     case Enum.filter(transactions, &transaction_has_subscribers?/1) do
@@ -833,20 +837,53 @@ defmodule BlockScoutWeb.Notifier do
         :ok
 
       relevant_transactions ->
-        prepared_transactions =
-          TransactionView.render("transactions.json", %{
-            transactions:
-              relevant_transactions
-              |> Repo.preload(transaction_broadcast_associations())
-              |> preload_participants(@transaction_address_fields)
-              |> maybe_preload_participants_enrichment(:transactions),
-            conn: nil
-          })
+        prepared_transactions = render_transactions_for_broadcast(relevant_transactions)
 
         relevant_transactions
         |> Enum.zip(prepared_transactions)
         |> group_by_address_hashes_and_broadcast(event, :transactions, & &1["hash"])
     end
+  end
+
+  # Hands the transactions over to `BlockScoutWeb.Notifiers.TransactionFeed`,
+  # which renders and pushes them from its own process, so that the handling of
+  # the other events of the calling process (the blocks among them) does not
+  # wait for it. Nothing is done unless the feed is turned on and somebody
+  # listens to it on the current node.
+  defp maybe_broadcast_transactions_feed(transactions, feed_topic, event) do
+    if TransactionFeed.enabled?() and has_subscribers?(feed_topic) do
+      TransactionFeed.broadcast(transactions, feed_topic, event)
+    end
+
+    :ok
+  end
+
+  @doc """
+  Renders the transactions the way they are pushed to the websocket
+  subscribers: the items have the shape of the items of the
+  `/api/v2/transactions` list.
+
+  The associations, the address info of the participants and their ENS names
+  and metadata are loaded once for the whole list, whatever its length, hence
+  the callers are expected to bound the length of the list.
+
+  ## Parameters
+  - `transactions`: The transactions as they come with the `:transactions`
+    chain event, i.e. with no associations loaded.
+
+  ## Returns
+  - The list of rendered transactions, in the order of `transactions`.
+  """
+  @spec render_transactions_for_broadcast([Transaction.t()]) :: [map()]
+  def render_transactions_for_broadcast(transactions) do
+    TransactionView.render("transactions.json", %{
+      transactions:
+        transactions
+        |> Repo.preload(transaction_broadcast_associations())
+        |> preload_participants(@transaction_address_fields)
+        |> maybe_preload_participants_enrichment(:transactions),
+      conn: nil
+    })
   end
 
   # TODO: delete this function when old UI becomes deprecated
