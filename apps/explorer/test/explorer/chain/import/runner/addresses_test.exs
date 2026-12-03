@@ -112,6 +112,47 @@ defmodule Explorer.Chain.Import.Runner.AddressesTest do
 
       refute Repo.get!(Transaction, transaction.hash).created_contract_code_indexed_at
     end
+
+    # Regression guard for https://github.com/blockscout/blockscout/pull/7843: a
+    # balance update of a contract address must not touch its creation
+    # transaction.
+    test "does not query transactions on coin balance update of a contract address" do
+      address = insert(:contract_address, fetched_coin_balance: 1, fetched_coin_balance_block_number: 1)
+      indexed_at = ~U[2024-01-01 00:00:00.000000Z]
+
+      transaction =
+        :transaction
+        |> insert(created_contract_address_hash: address.hash, created_contract_code_indexed_at: indexed_at)
+        |> with_block(status: :ok)
+
+      test_pid = self()
+      handler_id = "addresses-runner-test-#{System.unique_integer([:positive])}"
+
+      :telemetry.attach(
+        handler_id,
+        [:explorer, :repo, :query],
+        fn _event, _measurements, %{query: query}, _config -> send(test_pid, {:query, query}) end,
+        nil
+      )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      changes =
+        %Address{}
+        |> Address.balance_changeset(%{
+          fetched_coin_balance: 2,
+          fetched_coin_balance_block_number: 2,
+          hash: to_string(address.hash)
+        })
+        |> Map.fetch!(:changes)
+
+      assert {:ok, %{addresses: [%Address{fetched_coin_balance_block_number: 2}]}} = run([changes])
+
+      :telemetry.detach(handler_id)
+
+      refute_received {:query, "UPDATE \"transactions\"" <> _}
+      assert Repo.get!(Transaction, transaction.hash).created_contract_code_indexed_at == indexed_at
+    end
   end
 
   defp run(changes) do
