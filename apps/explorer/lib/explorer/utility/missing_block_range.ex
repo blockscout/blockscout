@@ -247,7 +247,7 @@ defmodule Explorer.Utility.MissingBlockRange do
   @spec delete_less_priority_range(__MODULE__.t(), integer() | nil) :: any()
   defp delete_less_priority_range(range, priority) do
     if is_nil(range.priority) && not is_nil(priority) do
-      delete_range(range.from_number..range.to_number)
+      delete_range(range.from_number..range.to_number//-1)
     end
   end
 
@@ -546,7 +546,7 @@ defmodule Explorer.Utility.MissingBlockRange do
     else
       full_range_map_set =
         from
-        |> Range.new(to)
+        |> Range.new(to, -1)
         |> Enum.to_list()
         |> MapSet.new()
 
@@ -554,7 +554,7 @@ defmodule Explorer.Utility.MissingBlockRange do
       |> Enum.reduce(full_range_map_set, fn range, acc ->
         map_set =
           range.from_number
-          |> Range.new(range.to_number)
+          |> Range.new(range.to_number, -1)
           |> Enum.to_list()
           |> MapSet.new()
 
@@ -569,7 +569,7 @@ defmodule Explorer.Utility.MissingBlockRange do
         else
           # credo:disable-for-next-line Credo.Check.Refactor.Nesting
           if end_range - num > 1 do
-            {[Range.new(start_range, end_range) | ranges], {num, num}}
+            {[Range.new(start_range, end_range, -1) | ranges], {num, num}}
           else
             {ranges, {start_range, num}}
           end
@@ -577,7 +577,7 @@ defmodule Explorer.Utility.MissingBlockRange do
       end)
       |> then(fn {ranges, {start_range, end_range}} ->
         if not is_nil(start_range) && not is_nil(end_range) do
-          [Range.new(start_range, end_range) | ranges]
+          [Range.new(start_range, end_range, -1) | ranges]
         else
           ranges
         end
@@ -690,9 +690,9 @@ defmodule Explorer.Utility.MissingBlockRange do
     |> Enum.sort_by(& &1.from_number, &>=/2)
     |> Enum.reduce({nil, []}, fn %{from_number: from, to_number: to}, {last_range, result} ->
       cond do
-        is_nil(last_range) -> {from..to, result}
-        Range.disjoint?(from..to, last_range) -> {from..to, [last_range | result]}
-        true -> {Range.new(max(from, last_range.first), min(to, last_range.last)), result}
+        is_nil(last_range) -> {from..to//-1, result}
+        Range.disjoint?(from..to//-1, last_range) -> {from..to//-1, [last_range | result]}
+        true -> {Range.new(max(from, last_range.first), min(to, last_range.last), -1), result}
       end
     end)
   end
