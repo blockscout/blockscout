@@ -9,7 +9,18 @@ defmodule Explorer.Migrator.SanitizeVerifiedAddressesTest do
 
   describe "status" do
     setup do
-      on_exit(fn -> BackgroundMigrations.set_sanitize_verified_addresses_finished(false) end)
+      BackgroundMigrations.set_sanitize_verified_addresses_finished(nil)
+      on_exit(fn -> BackgroundMigrations.set_sanitize_verified_addresses_finished(nil) end)
+    end
+
+    test "is read from the database when it is not cached" do
+      refute BackgroundMigrations.get_sanitize_verified_addresses_finished()
+
+      MigrationStatus.set_status(SanitizeVerifiedAddresses.migration_name(), "started")
+      refute BackgroundMigrations.get_sanitize_verified_addresses_finished()
+
+      MigrationStatus.set_status(SanitizeVerifiedAddresses.migration_name(), "completed")
+      assert BackgroundMigrations.get_sanitize_verified_addresses_finished()
     end
 
     test "is not finished before the sanitizer has run" do

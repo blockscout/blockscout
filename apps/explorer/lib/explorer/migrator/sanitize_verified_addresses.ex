@@ -115,7 +115,10 @@ defmodule Explorer.Migrator.SanitizeVerifiedAddresses do
   def handle_continue(:ok, state) do
     if unprocessed_data_exists?() do
       MigrationStatus.set_status(@migration_name, "started")
-      BackgroundMigrations.set_sanitize_verified_addresses_finished(false)
+      # `nil` drops the cached value, here and on the nodes it is propagated to,
+      # so that the next read falls back to the status in the database. A
+      # cached `false` would stay if the final `true` did not reach a node.
+      BackgroundMigrations.set_sanitize_verified_addresses_finished(nil)
       schedule_batch_migration(0)
       {:noreply, %{}}
     else

@@ -113,7 +113,7 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQueryTest do
   describe "list/1 with sorting, verified flag reliable" do
     setup do
       BackgroundMigrations.set_sanitize_verified_addresses_finished(true)
-      on_exit(fn -> BackgroundMigrations.set_sanitize_verified_addresses_finished(false) end)
+      on_exit(fn -> BackgroundMigrations.set_sanitize_verified_addresses_finished(nil) end)
     end
 
     test "ascending order puts nulls first and breaks ties by hash descending, across pages" do
@@ -166,6 +166,7 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQueryTest do
   describe "list/1 with sorting, verified flag not reliable" do
     setup do
       BackgroundMigrations.set_sanitize_verified_addresses_finished(false)
+      on_exit(fn -> BackgroundMigrations.set_sanitize_verified_addresses_finished(nil) end)
     end
 
     test "lists contracts whose address is not marked as verified yet" do
