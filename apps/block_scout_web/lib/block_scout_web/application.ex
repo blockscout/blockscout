@@ -82,6 +82,7 @@ defmodule BlockScoutWeb.Application do
     defp setup_and_define_children do
       alias BlockScoutWeb.API.APILogger
       alias BlockScoutWeb.Counters.{BlocksIndexedCounter, InternalTransactionsIndexedCounter}
+      alias BlockScoutWeb.Notifiers.TransactionFeed
       alias BlockScoutWeb.Prometheus.{Exporter, PublicExporter}
 
       alias BlockScoutWeb.RealtimeEventHandlers.{
@@ -107,6 +108,7 @@ defmodule BlockScoutWeb.Application do
 
       base_workers = [
         {Phoenix.PubSub, name: BlockScoutWeb.PubSub},
+        {TransactionFeed, []},
         {MainPage, name: MainPage},
         {Main, name: Main},
         {SmartContract, name: SmartContract},

@@ -167,9 +167,18 @@ defmodule Explorer.Chain.Import.Runner.EIP8430TransactionsTest do
     end
 
     test "accepts empty byte fields" do
-      attrs = %{params(transaction_hash()) | metadata: "0x", sender_auth: "0x", payer_auth: "0x"}
+      attrs = %{params(transaction_hash()) | metadata: "0x", payer_auth: "0x"}
 
       assert changeset(attrs).valid?
+    end
+
+    test "rejects a row with an absent or empty sender_auth" do
+      for value <- [nil, "0x"] do
+        changeset = changeset(%{params(transaction_hash()) | sender_auth: value})
+
+        refute changeset.valid?
+        assert Keyword.has_key?(changeset.errors, :sender_auth)
+      end
     end
   end
 
@@ -192,6 +201,22 @@ defmodule Explorer.Chain.Import.Runner.EIP8430TransactionsTest do
 
         refute changeset.valid?
         assert Keyword.has_key?(changeset.errors, field)
+      end
+    end
+
+    test "rejects a row with an absent or empty sender_auth" do
+      for value <- [nil, "0x"] do
+        attrs = %{
+          params(transaction_hash())
+          | resolved_payer_address_hash: nil,
+            committed_phases_count: nil,
+            sender_auth: value
+        }
+
+        changeset = EIP8430Transaction.pending_changeset(%EIP8430Transaction{}, attrs)
+
+        refute changeset.valid?
+        assert Keyword.has_key?(changeset.errors, :sender_auth)
       end
     end
   end

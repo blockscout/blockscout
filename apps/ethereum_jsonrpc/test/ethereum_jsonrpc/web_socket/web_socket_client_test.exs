@@ -47,6 +47,31 @@ defmodule EthereumJSONRPC.WebSocket.WebSocketClientTest do
     end
   end
 
+  describe "handle_ping/2" do
+    setup :example_state
+
+    test "replies to a ping without payload with a pong without payload", %{state: state} do
+      assert {:reply, :pong, ^state} = WebSocketClient.handle_ping(:ping, state)
+    end
+
+    test "replies to a ping with payload with a pong with the same payload", %{state: state} do
+      assert {:reply, {:pong, "payload"}, ^state} = WebSocketClient.handle_ping({:ping, "payload"}, state)
+      assert {:reply, {:pong, ""}, ^state} = WebSocketClient.handle_ping({:ping, ""}, state)
+    end
+  end
+
+  describe "handle_pong/2" do
+    setup :example_state
+
+    test "accepts a pong without payload", %{state: state} do
+      assert {:ok, ^state} = WebSocketClient.handle_pong(:pong, state)
+    end
+
+    test "accepts a pong with payload", %{state: state} do
+      assert {:ok, ^state} = WebSocketClient.handle_pong({:pong, "payload"}, state)
+    end
+  end
+
   describe "handle_frame/2" do
     setup :example_state
 

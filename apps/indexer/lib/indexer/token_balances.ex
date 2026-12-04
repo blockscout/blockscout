@@ -83,8 +83,10 @@ defmodule Indexer.TokenBalances do
     requested_token_balances = requested_ft_token_balances ++ requested_nft_token_balances
     fetched_token_balances = Enum.filter(requested_token_balances, &ignore_request_with_errors/1)
 
+    # Only the balances that were sent to the contract can be reported as
+    # timed out: the ones skipped on purpose (ERC-7984) were never requested.
     requested_token_balances
-    |> handle_killed_tasks(token_balances)
+    |> handle_killed_tasks(ft_token_balances ++ nft_token_balances)
     |> unfetched_token_balances(fetched_token_balances)
     |> log_fetching_errors()
 
