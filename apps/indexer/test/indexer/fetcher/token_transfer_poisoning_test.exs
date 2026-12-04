@@ -172,6 +172,39 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
       refute Repo.get(ScamBadgeToAddress, attacker.hash)
     end
 
+    test "leaves the verdict of the replacement transfer alone when a reorged entry is scored after it", %{} do
+      %{transaction: transaction, token_transfer: token_transfer, attacker: attacker} = poisoning_scenario()
+
+      # buffered before the reorg
+      stale_entries = TokenTransferPoisoning.entries([token_transfer], [transaction])
+
+      # the reorg: the block loses consensus, and the transfer that took the place
+      # of the old one in the replacement block is scored first
+      Repo.update_all(
+        from(tt in TokenTransfer, where: tt.block_number == ^token_transfer.block_number),
+        set: [block_consensus: false]
+      )
+
+      replacement_block = insert(:block, number: token_transfer.block_number + 1_000)
+      replacement_transaction = :transaction |> insert() |> with_block(replacement_block)
+
+      replacement_transfer =
+        insert(:token_transfer,
+          transaction: replacement_transaction,
+          block: replacement_block,
+          block_number: token_transfer.block_number,
+          log_index: token_transfer.log_index
+        )
+
+      insert(:token_transfer_poisoning_attack, token_transfer: replacement_transfer, score: 9)
+
+      assert :ok = TokenTransferPoisoning.run(stale_entries, nil)
+
+      assert [%PoisoningAttack{score: 9, transaction_hash: transaction_hash}] = Repo.all(PoisoningAttack)
+      assert transaction_hash == replacement_transaction.hash
+      refute Repo.get(ScamBadgeToAddress, attacker.hash)
+    end
+
     test "holds back a transfer whose token is not cataloged yet" do
       %{transaction: transaction, token_transfer: token_transfer} = poisoning_scenario()
 

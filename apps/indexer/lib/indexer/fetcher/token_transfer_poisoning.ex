@@ -165,15 +165,21 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
       |> Enum.map(&Map.delete(&1, :metadata_wait_since))
       |> Detector.detect()
       |> Enum.filter(&Result.attack?(&1, config))
-      |> reject_reorged()
 
-    {count, _} = attacks |> Enum.map(&Result.to_attack_params/1) |> PoisoningAttack.insert_all()
+    # A block may have lost consensus since its transfers were buffered: only
+    # the attacks recorded as the ones of consensus blocks are acted upon
+    recorded_keys = attacks |> Enum.map(&Result.to_attack_params/1) |> PoisoningAttack.insert_canonical()
 
-    if count > 0 do
-      Logger.info("Recorded #{count} token transfer poisoning attack(s)")
+    recorded_attacks =
+      Enum.filter(attacks, fn %Result{token_transfer: token_transfer} ->
+        MapSet.member?(recorded_keys, {token_transfer.block_number, token_transfer.log_index})
+      end)
+
+    if recorded_attacks != [] do
+      Logger.info("Recorded #{Enum.count(recorded_attacks)} token transfer poisoning attack(s)")
     end
 
-    Actions.apply(attacks, config)
+    Actions.apply(recorded_attacks, config)
 
     buffer_later(waiting)
 
@@ -185,35 +191,6 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
       end)
 
       {:retry, entries}
-  end
-
-  # A block may have lost consensus since its transfers were buffered. Its
-  # verdicts are deleted by the import of the replacement, so the ones recorded
-  # after that would stay; the readers ignore them (see
-  # `PoisoningAttack.preload_for_token_transfers/2`), and here they are not
-  # written, nor acted upon, in the first place.
-  defp reject_reorged([]), do: []
-
-  defp reject_reorged(attacks) do
-    {block_numbers, log_indexes} =
-      attacks |> Enum.map(&{&1.token_transfer.block_number, &1.token_transfer.log_index}) |> Enum.unzip()
-
-    canonical =
-      from(token_transfer in TokenTransfer,
-        where: token_transfer.block_number in ^Enum.uniq(block_numbers),
-        where: token_transfer.log_index in ^Enum.uniq(log_indexes),
-        where: token_transfer.block_consensus == true,
-        select: {token_transfer.block_number, token_transfer.log_index, token_transfer.transaction_hash}
-      )
-      |> Repo.all()
-      |> MapSet.new()
-
-    Enum.filter(attacks, fn %Result{token_transfer: token_transfer} ->
-      MapSet.member?(
-        canonical,
-        {token_transfer.block_number, token_transfer.log_index, token_transfer.transaction_hash}
-      )
-    end)
   end
 
   defp buffer_later([]), do: :ok

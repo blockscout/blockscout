@@ -154,6 +154,61 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack do
     )
   end
 
+  @doc """
+  Records the given attacks the way `insert_all/1` does, leaving out the ones
+  of the blocks that lost consensus since their transfers were scored.
+
+  The check and the write are one transaction holding a share lock on the
+  consensus blocks of the block numbers in question. The import that takes the
+  consensus from such a block updates its row first, in the transaction that
+  deletes the verdicts of that block number
+  (`Explorer.Chain.Import.Runner.Blocks`), so it either commits before the
+  check, and the stale attacks are left out, or waits for the write and
+  deletes it. A stale attack can thus never overwrite the verdict of the
+  transfer that took its place.
+
+  Returns the `{block_number, log_index}` keys of the recorded attacks.
+  """
+  @spec insert_canonical([map()]) :: MapSet.t({Block.block_number(), non_neg_integer()})
+  def insert_canonical([]), do: MapSet.new()
+
+  def insert_canonical(attacks) do
+    block_numbers = attacks |> Enum.map(& &1.block_number) |> Enum.uniq()
+    log_indexes = attacks |> Enum.map(& &1.log_index) |> Enum.uniq()
+
+    {:ok, recorded_keys} =
+      Repo.transaction(fn ->
+        # in the order the block import locks them, see docs: sharelocks.md
+        Repo.all(
+          from(block in Block,
+            where: block.number in ^block_numbers and block.consensus == true,
+            order_by: [asc: block.hash],
+            lock: "FOR SHARE",
+            select: block.number
+          )
+        )
+
+        canonical =
+          from(token_transfer in TokenTransfer,
+            where: token_transfer.block_number in ^block_numbers,
+            where: token_transfer.log_index in ^log_indexes,
+            where: token_transfer.block_consensus == true,
+            select: {token_transfer.block_number, token_transfer.log_index, token_transfer.transaction_hash}
+          )
+          |> Repo.all()
+          |> MapSet.new()
+
+        recorded =
+          Enum.filter(attacks, &MapSet.member?(canonical, {&1.block_number, &1.log_index, &1[:transaction_hash]}))
+
+        insert_all(recorded)
+
+        MapSet.new(recorded, &{&1.block_number, &1.log_index})
+      end)
+
+    recorded_keys
+  end
+
   defp address_ids(attacks) do
     attacks
     |> Enum.flat_map(fn attack ->
