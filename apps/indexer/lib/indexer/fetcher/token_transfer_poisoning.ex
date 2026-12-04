@@ -172,7 +172,10 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
 
     recorded_attacks =
       Enum.filter(attacks, fn %Result{token_transfer: token_transfer} ->
-        MapSet.member?(recorded_keys, {token_transfer.block_number, token_transfer.log_index})
+        MapSet.member?(
+          recorded_keys,
+          {token_transfer.block_number, token_transfer.log_index, token_transfer.transaction_hash}
+        )
       end)
 
     if recorded_attacks != [] do

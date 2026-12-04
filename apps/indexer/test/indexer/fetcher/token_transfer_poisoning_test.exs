@@ -4,7 +4,7 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Explorer.Chain.{Hash, Token, TokenTransfer}
+  alias Explorer.Chain.{Address, Block, Hash, Token, TokenTransfer}
   alias Explorer.Chain.Address.ScamBadgeToAddress
   alias Explorer.Chain.TokenTransfer.PoisoningAttack
   alias Explorer.Repo
@@ -202,6 +202,56 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
 
       assert [%PoisoningAttack{score: 9, transaction_hash: transaction_hash}] = Repo.all(PoisoningAttack)
       assert transaction_hash == replacement_transaction.hash
+      refute Repo.get(ScamBadgeToAddress, attacker.hash)
+    end
+
+    test "acts on the replacement attack only when it is scored along with the reorged one" do
+      %{
+        transaction: transaction,
+        token_transfer: token_transfer,
+        victim: victim,
+        mimic: mimic,
+        attacker: attacker
+      } = poisoning_scenario()
+
+      # the reorg: the block loses consensus, and its replacement carries the same
+      # attack of another issuer at the same position
+      Repo.update_all(from(block in Block, where: block.hash == ^transaction.block_hash), set: [consensus: false])
+
+      Repo.update_all(
+        from(tt in TokenTransfer, where: tt.block_number == ^token_transfer.block_number),
+        set: [block_consensus: false]
+      )
+
+      replacement_attacker = insert(:address)
+
+      replacement_transaction =
+        :transaction
+        |> insert(from_address: replacement_attacker, to_address: insert(:contract_address))
+        |> with_block(insert(:block, number: token_transfer.block_number))
+
+      replacement_transfer =
+        insert(:token_transfer,
+          from_address: victim,
+          to_address: mimic,
+          amount: Decimal.new(0),
+          transaction: replacement_transaction,
+          block: replacement_transaction.block,
+          block_number: replacement_transaction.block_number,
+          log_index: token_transfer.log_index,
+          token_contract_address: Repo.get!(Address, token_transfer.token_contract_address_hash),
+          token_type: "ERC-20"
+        )
+
+      entries =
+        TokenTransferPoisoning.entries([token_transfer, replacement_transfer], [transaction, replacement_transaction])
+
+      assert :ok = TokenTransferPoisoning.run(entries, nil)
+
+      assert [%PoisoningAttack{transaction_hash: transaction_hash}] = Repo.all(PoisoningAttack)
+      assert transaction_hash == replacement_transaction.hash
+
+      assert Repo.get(ScamBadgeToAddress, replacement_attacker.hash)
       refute Repo.get(ScamBadgeToAddress, attacker.hash)
     end
 

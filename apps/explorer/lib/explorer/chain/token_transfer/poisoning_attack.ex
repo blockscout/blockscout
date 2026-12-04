@@ -167,9 +167,11 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack do
   deletes it. A stale attack can thus never overwrite the verdict of the
   transfer that took its place.
 
-  Returns the `{block_number, log_index}` keys of the recorded attacks.
+  Returns the `{block_number, log_index, transaction_hash}` keys of the
+  recorded attacks: the transaction hash tells a recorded attack from a left
+  out one of the same position.
   """
-  @spec insert_canonical([map()]) :: MapSet.t({Block.block_number(), non_neg_integer()})
+  @spec insert_canonical([map()]) :: MapSet.t({Block.block_number(), non_neg_integer(), Hash.Full.t() | nil})
   def insert_canonical([]), do: MapSet.new()
 
   def insert_canonical(attacks) do
@@ -203,7 +205,7 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack do
 
         insert_all(recorded)
 
-        MapSet.new(recorded, &{&1.block_number, &1.log_index})
+        MapSet.new(recorded, &{&1.block_number, &1.log_index, &1[:transaction_hash]})
       end)
 
     recorded_keys
