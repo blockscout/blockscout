@@ -255,6 +255,39 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
       refute Repo.get(ScamBadgeToAddress, attacker.hash)
     end
 
+    test "records nothing for a reorged transfer whose transaction is in the replacement block again" do
+      %{transaction: transaction, token_transfer: token_transfer, attacker: attacker} = poisoning_scenario()
+
+      # buffered before the reorg
+      stale_entries = TokenTransferPoisoning.entries([token_transfer], [transaction])
+
+      # the reorg: the same transaction is included in the replacement block and
+      # emits, at the same log index, a transfer that is not an attack
+      replacement_block = insert(:block, number: token_transfer.block_number + 1_000)
+
+      Repo.update_all(
+        from(tt in TokenTransfer, where: tt.block_hash == ^token_transfer.block_hash),
+        set: [block_consensus: false]
+      )
+
+      insert(:token_transfer,
+        from_address: attacker,
+        to_address: insert(:address),
+        amount: Decimal.new("1000000000000000000"),
+        transaction: transaction,
+        block: replacement_block,
+        block_number: token_transfer.block_number,
+        log_index: token_transfer.log_index,
+        token_contract_address: Repo.get!(Address, token_transfer.token_contract_address_hash),
+        token_type: "ERC-20"
+      )
+
+      assert :ok = TokenTransferPoisoning.run(stale_entries, nil)
+
+      assert Repo.all(PoisoningAttack) == []
+      refute Repo.get(ScamBadgeToAddress, attacker.hash)
+    end
+
     test "holds back a transfer whose token is not cataloged yet" do
       %{transaction: transaction, token_transfer: token_transfer} = poisoning_scenario()
 

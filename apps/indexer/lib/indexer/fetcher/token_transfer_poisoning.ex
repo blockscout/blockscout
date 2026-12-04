@@ -48,7 +48,7 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
 
   # What the detector reads off a transfer; the rest of the imported struct is
   # dropped before buffering so the queue holds no associations
-  @entry_fields ~w(from_address_hash to_address_hash token_contract_address_hash amount amounts token_ids token_type block_number log_index transaction_hash)a
+  @entry_fields ~w(from_address_hash to_address_hash token_contract_address_hash amount amounts token_ids token_type block_number block_hash log_index transaction_hash)a
 
   @doc """
   Buffers the scorable transfers of an import batch for detection.
@@ -168,13 +168,16 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
 
     # A block may have lost consensus since its transfers were buffered: only
     # the attacks recorded as the ones of consensus blocks are acted upon
-    recorded_keys = attacks |> Enum.map(&Result.to_attack_params/1) |> PoisoningAttack.insert_canonical()
+    recorded_keys =
+      attacks
+      |> Enum.map(&(&1 |> Result.to_attack_params() |> Map.put(:block_hash, &1.token_transfer.block_hash)))
+      |> PoisoningAttack.insert_canonical()
 
     recorded_attacks =
       Enum.filter(attacks, fn %Result{token_transfer: token_transfer} ->
         MapSet.member?(
           recorded_keys,
-          {token_transfer.block_number, token_transfer.log_index, token_transfer.transaction_hash}
+          {token_transfer.block_hash, token_transfer.log_index, token_transfer.transaction_hash}
         )
       end)
 

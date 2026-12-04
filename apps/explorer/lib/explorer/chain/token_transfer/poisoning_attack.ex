@@ -167,11 +167,16 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack do
   deletes it. A stale attack can thus never overwrite the verdict of the
   transfer that took its place.
 
-  Returns the `{block_number, log_index, transaction_hash}` keys of the
-  recorded attacks: the transaction hash tells a recorded attack from a left
-  out one of the same position.
+  Besides the fields of the row, every attack carries the `:block_hash` of the
+  block its transfer was scored in, which is not stored. A transfer is the one
+  that was scored only when the block is the same: a transaction included in
+  the replacement block again can emit another transfer at the same position.
+
+  Returns the `{block_hash, log_index, transaction_hash}` keys of the recorded
+  attacks, which tell a recorded attack from a left out one of the same
+  position.
   """
-  @spec insert_canonical([map()]) :: MapSet.t({Block.block_number(), non_neg_integer(), Hash.Full.t() | nil})
+  @spec insert_canonical([map()]) :: MapSet.t({Hash.Full.t(), non_neg_integer(), Hash.Full.t() | nil})
   def insert_canonical([]), do: MapSet.new()
 
   def insert_canonical(attacks) do
@@ -195,17 +200,17 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack do
             where: token_transfer.block_number in ^block_numbers,
             where: token_transfer.log_index in ^log_indexes,
             where: token_transfer.block_consensus == true,
-            select: {token_transfer.block_number, token_transfer.log_index, token_transfer.transaction_hash}
+            select: {token_transfer.block_hash, token_transfer.log_index, token_transfer.transaction_hash}
           )
           |> Repo.all()
           |> MapSet.new()
 
         recorded =
-          Enum.filter(attacks, &MapSet.member?(canonical, {&1.block_number, &1.log_index, &1[:transaction_hash]}))
+          Enum.filter(attacks, &MapSet.member?(canonical, {&1.block_hash, &1.log_index, &1[:transaction_hash]}))
 
         insert_all(recorded)
 
-        MapSet.new(recorded, &{&1.block_number, &1.log_index, &1[:transaction_hash]})
+        MapSet.new(recorded, &{&1.block_hash, &1.log_index, &1[:transaction_hash]})
       end)
 
     recorded_keys
