@@ -182,6 +182,65 @@ defmodule Explorer.Migrator.SanitizeErc404TokensTest do
       assert %Token{type: "ERC-404"} = Repo.get_by(Token, contract_address_hash: pending_token.contract_address_hash)
     end
 
+    test "resumes at a candidate which got its dedicated event indexed while the migration was down" do
+      %{token: token_a} = insert_mixed_transfers_token()
+      %{token: token_b} = insert_mixed_transfers_token()
+
+      # both were candidates to confirm by the contract calls when the migration stopped after the first one
+      [processed_token, pending_token] = Enum.sort_by([token_a, token_b], &to_string(&1.contract_address_hash))
+
+      MigrationStatus.set_status(@migration_name, "started")
+
+      MigrationStatus.update_meta(@migration_name, %{
+        "last_processed_hash" => to_string(processed_token.contract_address_hash)
+      })
+
+      # the pending one is found by its events now
+      block = insert(:block)
+      transaction = :transaction |> insert() |> with_block(block)
+
+      insert(:log,
+        address: Repo.preload(pending_token, :contract_address).contract_address,
+        first_topic: TokenTransfer.erc404_erc20_transfer_event(),
+        transaction: transaction,
+        block: block,
+        block_number: block.number
+      )
+
+      pending_transfers =
+        TokenTransfer
+        |> where([tt], tt.token_contract_address_hash == ^pending_token.contract_address_hash)
+        |> Repo.all()
+
+      # no contract call is expected: `verify_on_exit!` fails the test on any
+      SanitizeErc404Tokens.start_link([])
+
+      assert wait_for_status("completed", 5_000) == "completed"
+
+      assert %Token{type: "ERC-721"} =
+               Repo.get_by(Token, contract_address_hash: processed_token.contract_address_hash)
+
+      assert %Token{type: "ERC-404"} = Repo.get_by(Token, contract_address_hash: pending_token.contract_address_hash)
+
+      # the legacy rows are converted
+      assert [_, _] = pending_transfers
+
+      for transfer <- pending_transfers do
+        assert %TokenTransfer{token_type: "ERC-404", amount: nil} = reload_transfer(transfer)
+      end
+
+      for schema <- [TokenBalance, CurrentTokenBalance] do
+        assert [%{token_type: "ERC-404"}] =
+                 schema
+                 |> where([balance], balance.token_contract_address_hash == ^pending_token.contract_address_hash)
+                 |> Repo.all()
+      end
+
+      # and the block of the uncataloged log is queued for a re-fetch
+      assert [%MissingBlockRange{from_number: from_number, to_number: to_number}] = Repo.all(MissingBlockRange)
+      assert from_number == block.number and to_number == block.number
+    end
+
     test "doesn't call ERC-721 tokens without decimals" do
       %{token: token} = insert_mixed_transfers_token(decimals: nil)
 
