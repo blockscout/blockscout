@@ -112,11 +112,13 @@ defmodule Indexer.Fetcher.CoinBalance.Helper do
   @spec import_fetched_balances([map()], atom() | false) ::
           {:ok, map()} | {:error, any()} | {:error, any(), any(), map()}
   def import_fetched_balances(params_list, broadcast_type \\ false) do
+    # taken before the block timestamps are looked up, which can take a while
+    value_fetched_at = DateTime.utc_now()
     json_rpc_named_arguments = Application.get_env(:explorer, :json_rpc_named_arguments)
     block_timestamp_map = block_timestamp_map(params_list, json_rpc_named_arguments)
 
     params_list
-    |> balances_import_options(broadcast_type, block_timestamp_map)
+    |> balances_import_options(broadcast_type, block_timestamp_map, value_fetched_at)
     |> Chain.import()
   end
 
@@ -127,18 +129,19 @@ defmodule Indexer.Fetcher.CoinBalance.Helper do
   @spec import_fetched_daily_balances([map()], atom() | false) ::
           {:ok, map()} | {:error, any()} | {:error, any(), any(), map()}
   def import_fetched_daily_balances(params_list, broadcast_type \\ false) do
+    value_fetched_at = DateTime.utc_now()
     json_rpc_named_arguments = Application.get_env(:explorer, :json_rpc_named_arguments)
     block_timestamp_map = block_timestamp_map(params_list, json_rpc_named_arguments)
 
     params_list
-    |> balances_import_options(broadcast_type, block_timestamp_map)
+    |> balances_import_options(broadcast_type, block_timestamp_map, value_fetched_at)
     |> Map.delete(:address_coin_balances)
     |> Chain.import()
   end
 
-  defp balances_import_options(params_list, broadcast_type, block_timestamp_map) do
-    value_fetched_at = DateTime.utc_now()
-
+  # `value_fetched_at` is the moment the balances were read from the node, taken
+  # by the caller before it looks up the block timestamps.
+  defp balances_import_options(params_list, broadcast_type, block_timestamp_map, value_fetched_at) do
     importable_balances_params = Enum.map(params_list, &Map.put(&1, :value_fetched_at, value_fetched_at))
 
     %{
@@ -155,23 +158,24 @@ defmodule Indexer.Fetcher.CoinBalance.Helper do
   # its daily balance can't be attributed to a day, so the entry is returned for
   # a retry together with the entries which failed on the balance fetch itself.
   defp run_fetched_balances(%FetchedBalances{errors: errors, params_list: params_list}, fetcher_type) do
+    value_fetched_at = DateTime.utc_now()
     json_rpc_named_arguments = Application.get_env(:explorer, :json_rpc_named_arguments)
     block_timestamp_map = block_timestamp_map(params_list, json_rpc_named_arguments)
 
     {importable_params_list, unresolved_params_list} =
       Enum.split_with(params_list, &Map.has_key?(block_timestamp_map, "#{&1.block_number}"))
 
-    import_fetched_balances(importable_params_list, fetcher_type, block_timestamp_map)
+    import_fetched_balances(importable_params_list, fetcher_type, block_timestamp_map, value_fetched_at)
 
     retry(errors, unresolved_params_list)
   end
 
-  defp import_fetched_balances([], _broadcast_type, _block_timestamp_map), do: :ok
+  defp import_fetched_balances([], _broadcast_type, _block_timestamp_map, _value_fetched_at), do: :ok
 
-  defp import_fetched_balances(params_list, broadcast_type, block_timestamp_map) do
+  defp import_fetched_balances(params_list, broadcast_type, block_timestamp_map, value_fetched_at) do
     with {:ok, imported} <-
            params_list
-           |> balances_import_options(broadcast_type, block_timestamp_map)
+           |> balances_import_options(broadcast_type, block_timestamp_map, value_fetched_at)
            |> Chain.import() do
       Accounts.drop(imported[:addresses])
     end
