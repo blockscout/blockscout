@@ -1882,7 +1882,14 @@ defmodule Explorer.Factory do
         insert(:token_transfer, transaction: :transaction |> insert() |> with_block())
       end)
 
-    issuer_address_hash = address_hash()
+    # the hashes given by the caller come first, so that the ids are the ones
+    # of those addresses; an id given explicitly still wins in `struct!/2`
+    token_contract_address_hash =
+      Map.get(attrs, :token_contract_address_hash, token_transfer.token_contract_address_hash)
+
+    victim_address_hash = Map.get(attrs, :victim_address_hash, token_transfer.from_address_hash)
+    mimic_address_hash = Map.get(attrs, :mimic_address_hash, token_transfer.to_address_hash)
+    issuer_address_hash = Map.get_lazy(attrs, :issuer_address_hash, &address_hash/0)
 
     # the row stores address ids; the hashes are kept on the virtual fields the
     # way a read through `PoisoningAttack.with_address_hashes/1` returns them
@@ -1890,14 +1897,14 @@ defmodule Explorer.Factory do
       log_index: token_transfer.log_index,
       transaction_hash: token_transfer.transaction_hash,
       block_number: token_transfer.block_number,
-      token_contract_address_hash: token_transfer.token_contract_address_hash,
-      token_contract_address_id: address_id(token_transfer.token_contract_address_hash),
-      victim_address_hash: token_transfer.from_address_hash,
-      victim_address_id: address_id(token_transfer.from_address_hash),
-      mimic_address_hash: token_transfer.to_address_hash,
-      mimic_address_id: address_id(token_transfer.to_address_hash),
+      token_contract_address_hash: token_contract_address_hash,
+      token_contract_address_id: address_id(token_contract_address_hash),
+      victim_address_hash: victim_address_hash,
+      victim_address_id: address_id(victim_address_hash),
+      mimic_address_hash: mimic_address_hash,
+      mimic_address_id: address_id(mimic_address_hash),
       issuer_address_hash: issuer_address_hash,
-      issuer_address_id: address_id(issuer_address_hash),
+      issuer_address_id: issuer_address_hash && address_id(issuer_address_hash),
       score: 7,
       rules: [:suspicious_outgoing, :lookalike_recipient],
       details: %{"lookalike_recipient" => %{"matched_recipient" => to_string(address_hash())}}
