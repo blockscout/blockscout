@@ -36,6 +36,10 @@ defmodule Indexer.Block.Catchup.MissingRangesCollectorTest do
       # the backward scanning has reached the first block, so everything below the forward boundary is accounted for
       assert MissingRangesCollector.settled_block_number() in 999_999..1_000_000
 
+      assert {first_scanned_block_number, settled_block_number} = MissingRangesCollector.settled_block_range()
+      assert first_scanned_block_number == Application.get_env(:indexer, :first_block)
+      assert settled_block_number in 999_999..1_000_000
+
       stub(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_getBlockByNumber", params: ["latest", false]}],
                                               _options ->
         block_response(id, 1_000_200)
@@ -57,6 +61,7 @@ defmodule Indexer.Block.Catchup.MissingRangesCollectorTest do
   describe "settled_block_number/0" do
     test "returns nil when the collector is not running" do
       assert MissingRangesCollector.settled_block_number() == nil
+      assert MissingRangesCollector.settled_block_range() == nil
     end
   end
 

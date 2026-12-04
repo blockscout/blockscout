@@ -102,9 +102,8 @@ defmodule Indexer.Fetcher.TokenUpdaterTest do
 
       TokenUpdater.update_metadata([%{decimals: 18, contract_address_hash: to_string(token.contract_address_hash)}])
 
-      decimals = Decimal.new(18)
-
-      assert {:ok, %Token{type: "ERC-721", decimals: ^decimals, cataloged: false}} =
+      # the decimals are stored by the token fetcher once the getters answered
+      assert {:ok, %Token{type: "ERC-721", decimals: nil, cataloged: false}} =
                Chain.token_from_address_hash(token.contract_address_hash)
     end
 

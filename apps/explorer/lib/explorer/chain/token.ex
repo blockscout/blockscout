@@ -646,8 +646,16 @@ defmodule Explorer.Chain.Token do
     parts =
       from(token in subquery(with_market_data), union_all: ^from(token in subquery(without_market_data)))
 
-    contract_address_hashes =
-      from(token in subquery(parts), select: token.contract_address_hash)
+    page =
+      from(token in subquery(parts),
+        select: %{
+          contract_address_hash: type(token.contract_address_hash, Hash.Address),
+          circulating_market_cap: token.circulating_market_cap,
+          fiat_value: token.fiat_value,
+          holder_count: token.holder_count,
+          name: token.name
+        }
+      )
       |> SortingHelper.apply_sorting(sorting, default_sorting)
       |> limit(^page_size)
       |> Chain.select_repo(options).all()
@@ -655,11 +663,19 @@ defmodule Explorer.Chain.Token do
     tokens_by_hash =
       options
       |> list_top_base_query()
-      |> where([token], token.contract_address_hash in ^contract_address_hashes)
+      |> where([token], token.contract_address_hash in ^Enum.map(page, & &1.contract_address_hash))
       |> Chain.select_repo(options).all()
       |> Map.new(&{&1.contract_address_hash, &1})
 
-    Enum.flat_map(contract_address_hashes, &List.wrap(tokens_by_hash[&1]))
+    # The tokens keep the values the page was selected and ordered by: the paging
+    # key of the next page is built from the last token, and a value changed
+    # between the two queries would move the boundary of that page.
+    Enum.flat_map(page, fn %{contract_address_hash: contract_address_hash} = sort_values ->
+      case tokens_by_hash[contract_address_hash] do
+        nil -> []
+        token -> [struct(token, sort_values)]
+      end
+    end)
   end
 
   defp apply_search_filter(query, filter) when is_binary(filter) do
