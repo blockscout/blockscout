@@ -78,7 +78,7 @@ defmodule Indexer.Temporary.UnclesWithoutIndex do
 
     Logger.debug("fetching")
 
-    case EthereumJSONRPC.fetch_blocks_by_hash(hashes, json_rpc_named_arguments) do
+    case EthereumJSONRPC.fetch_blocks_by_hash(hashes, json_rpc_named_arguments, false) do
       {:ok, blocks} ->
         run_blocks(blocks, hashes)
 

@@ -3,11 +3,11 @@
 CHAIN_TYPES=(
   arbitrum
   arc
+  bera
   blackfort
   eden
   ethereum
   filecoin
-  neon
   optimism
   optimism-celo
   rsk

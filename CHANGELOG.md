@@ -12,7 +12,10 @@
 
 ### 🐛 Bug Fixes
 
-- fix: Skip SQL queries in Hot smart-contracts API when the functionality is disabled ([#15088](https://github.com/blockscout/blockscout/pull/15088))
+- Address internal transactions pending test with block-level pending operations ([#15125](https://github.com/blockscout/blockscout/pull/15125))
+- Handle empty gameCount() response in OP DisputeGame fetcher ([#15109](https://github.com/blockscout/blockscout/pull/15109))
+- Vacuum and reindex token_transfers after EIP-7708 sanitizing ([#15101](https://github.com/blockscout/blockscout/pull/15101))
+- Skip SQL queries in Hot smart-contracts API when the functionality is disabled ([#15088](https://github.com/blockscout/blockscout/pull/15088))
 - Prevent verified source and proxy status from being attributed to contracts with different code ([#15086](https://github.com/blockscout/blockscout/pull/15086))
 - Delete zero-value internal transactions of the border block ([#15051](https://github.com/blockscout/blockscout/issues/15051))
 - Ignore void proofs in OP withdrawal status ([#15049](https://github.com/blockscout/blockscout/issues/15049))
@@ -42,10 +45,14 @@
 
 ### ⚡ Performance
 
+- Fix new_contracts and missing_archival_token_balances counters query plans ([#15112](https://github.com/blockscout/blockscout/pull/15112))
+- Optimize logs filter by topics ([#15124](https://github.com/blockscout/blockscout/pull/15124))
 - Remove redundant transactions preload in getLogs ([#15029](https://github.com/blockscout/blockscout/issues/15029))
 
 ### ⚙️ Miscellaneous Tasks
 
+- Add Contributor Licence Agreement ([#15110](https://github.com/blockscout/blockscout/pull/15110))
+- Update LICENCE to v1.1 ([#15108](https://github.com/blockscout/blockscout/pull/15108))
 - Eliminate compiler warnings in explorer and block_scout_web tests ([#15050](https://github.com/blockscout/blockscout/issues/15050))
 - Stabilize explorer tests ([#15048](https://github.com/blockscout/blockscout/issues/15048))
 - Flaky exchange rate channel test (race with market history cache restart) ([#15057](https://github.com/blockscout/blockscout/issues/15057))
@@ -4303,7 +4310,7 @@
 - [#7439](https://github.com/blockscout/blockscout/pull/7439) - Define batch size for token balance fetcher via runtime env var
 - [#7298](https://github.com/blockscout/blockscout/pull/7298) - Add changes to support force email verification
 - [#7422](https://github.com/blockscout/blockscout/pull/7422) - Refactor state changes
-- [#7416](https://github.com/blockscout/blockscout/pull/7416) - Add option to disable reCAPTCHA
+- [#7416](https://github.com/blockscout/blockscout/pull/7416) - Allow turning reCAPTCHA off through the `RE_CAPTCHA_DISABLED` env variable
 - [#6694](https://github.com/blockscout/blockscout/pull/6694) - Add withdrawals support (EIP-4895)
 - [#7355](https://github.com/blockscout/blockscout/pull/7355) - Add endpoint for token info import
 - [#7393](https://github.com/blockscout/blockscout/pull/7393) - Realtime fetcher max gap

@@ -10,9 +10,10 @@ defmodule Explorer.Chain.EIP8430Transaction do
   alias Explorer.Chain.{Data, Hash, JSONValue, Transaction}
   alias Explorer.Repo
 
-  @optional_attrs ~w(metadata payer sender_auth payer_auth account_changes)a
+  @optional_attrs ~w(metadata payer payer_auth account_changes)a
   # The values that each row must have, also the row of a pending transaction.
-  @pending_required_attrs ~w(transaction_hash has_named_sender nonce_key valid_after valid_before payer_type)a
+  @pending_required_attrs ~w(transaction_hash has_named_sender nonce_key valid_after valid_before payer_type
+                             sender_auth)a
   # The values from the receipt. A pending transaction has no receipt, so its row has no such values.
   @receipt_attrs ~w(resolved_payer_address_hash committed_phases_count)a
   @required_attrs @pending_required_attrs ++ @receipt_attrs
@@ -91,7 +92,7 @@ defmodule Explorer.Chain.EIP8430Transaction do
     field(:metadata, Data)
     field(:payer_type, Ecto.Enum, values: @payer_types, null: false)
     field(:payer, Data)
-    field(:sender_auth, Data)
+    field(:sender_auth, Data, null: false)
     field(:payer_auth, Data)
     field(:account_changes, JSONValue)
     field(:resolved_payer_address_hash, Hash.Address)
@@ -112,12 +113,16 @@ defmodule Explorer.Chain.EIP8430Transaction do
 
     The receipt values `resolved_payer_address_hash` and `committed_phases_count` are
     required. The block import uses this function, so it rejects a row without them.
+
+    EIP-8430 requires a non-empty `sender_auth` for every transaction, so a missing or empty value
+    from the node makes the changeset invalid.
   """
   @spec changeset(Ecto.Schema.t(), map()) :: Ecto.Changeset.t()
   def changeset(%__MODULE__{} = struct, attrs \\ %{}) do
     struct
     |> cast(attrs, @required_attrs ++ @optional_attrs)
     |> validate_required(@required_attrs)
+    |> validate_sender_auth_not_empty()
     |> foreign_key_constraint(:transaction_hash)
   end
 
@@ -134,6 +139,7 @@ defmodule Explorer.Chain.EIP8430Transaction do
     struct
     |> cast(attrs, @required_attrs ++ @optional_attrs)
     |> validate_required(@pending_required_attrs)
+    |> validate_sender_auth_not_empty()
     |> foreign_key_constraint(:transaction_hash)
   end
 
@@ -194,5 +200,14 @@ defmodule Explorer.Chain.EIP8430Transaction do
     query
     |> Repo.all()
     |> Map.new()
+  end
+
+  # `validate_required/2` accepts a `Data` with no bytes, so this rule rejects it.
+  @spec validate_sender_auth_not_empty(Ecto.Changeset.t()) :: Ecto.Changeset.t()
+  defp validate_sender_auth_not_empty(changeset) do
+    validate_change(changeset, :sender_auth, fn
+      :sender_auth, %Data{bytes: <<>>} -> [sender_auth: "can't be empty"]
+      :sender_auth, _ -> []
+    end)
   end
 end

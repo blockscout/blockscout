@@ -8,11 +8,26 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQuery do
 
   alias Explorer.{Chain, SortingHelper}
   alias Explorer.Chain.{Address, SmartContract}
+  alias Explorer.Chain.Cache.BackgroundMigrations
   alias Explorer.Helper, as: ExplorerHelper
 
   @doc """
   Returns verified contract addresses with optional filtering, search, sorting,
   pagination, and association preloads.
+
+  Without `:sorting` the list is ordered by smart contract `id` descending.
+
+  With `:sorting` it is ordered by the given `addresses` columns, and narrowed
+  to `addresses.verified = true` so that it is read from the partial indexes
+  on verified addresses (`(transactions_count DESC NULLS LAST, hash ASC)` and
+  `(fetched_coin_balance DESC NULLS LAST, hash ASC)`) rather than sorted from
+  the whole join. The address hash is the tiebreaker, and its direction
+  follows the direction of the sorting: descending order reads those indexes
+  forwards, ascending order reads them backwards, which yields the hashes in
+  descending order.
+
+  The `verified` flag is relied on only once every smart contract address is
+  known to carry it, see `verified_flag_reliable?/0`.
   """
   @spec list(keyword()) :: [Address.t()]
   def list(options \\ []) do
@@ -20,21 +35,17 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQuery do
     paging_options = Keyword.get(options, :paging_options, Chain.default_paging_options())
     sorting = Keyword.get(options, :sorting)
 
-    # If no sorting options are provided, we sort by `:id` descending only. If
-    # there are some sorting options supplied, we sort by `:hash` ascending as a
-    # secondary key.
-    {sorting_options, default_sorting_options} =
+    {sorting_options, default_sorting_options, verified_only?} =
       case sorting do
         nil ->
-          {[], [{:desc, :id, :smart_contract}]}
+          {[], [{:desc, :id, :smart_contract}], false}
 
         sorting_options ->
-          {sorting_options, [asc: :hash]}
+          {sorting_options, [{hash_tiebreaker_order(sorting_options), :hash}], verified_flag_reliable?()}
       end
 
-    addresses_query = verified_addresses_query_by_join(options)
-
-    addresses_query
+    options
+    |> verified_addresses_query_by_join(verified_only?)
     |> ExplorerHelper.maybe_hide_scam_addresses_with_select(:hash, options)
     |> SortingHelper.apply_sorting(sorting_options, default_sorting_options)
     |> SortingHelper.page_with_sorting(paging_options, sorting_options, default_sorting_options)
@@ -42,40 +53,24 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQuery do
     |> Chain.select_repo(options).all()
   end
 
-  # Kept for reference in case we need to revisit the lateral-join approach.
-  #
-  # @spec verified_addresses_query_by_lateral(keyword()) :: Ecto.Query.t()
-  # defp verified_addresses_query_by_lateral(options) do
-  #   filter = Keyword.get(options, :filter)
-  #   search_string = Keyword.get(options, :search)
-  #
-  #   smart_contracts_by_address_hash_query =
-  #     from(
-  #       contract in SmartContract,
-  #       where: contract.address_hash == parent_as(:address).hash
-  #     )
-  #
-  #   smart_contracts_subquery =
-  #     smart_contracts_by_address_hash_query
-  #     |> filter_contracts(filter, :lateral)
-  #     |> search_contracts(search_string, :lateral)
-  #     |> limit(1)
-  #     |> subquery()
-  #
-  #   from(
-  #     address in Address,
-  #     as: :address,
-  #     where: address.verified == true,
-  #     inner_lateral_join: contract in ^smart_contracts_subquery,
-  #     as: :smart_contract,
-  #     on: true,
-  #     select: address,
-  #     preload: [smart_contract: contract]
-  #   )
-  # end
+  # A backward scan of an index on `(column DESC NULLS LAST, hash ASC)` returns
+  # `column ASC NULLS FIRST, hash DESC`.
+  @spec hash_tiebreaker_order(SortingHelper.sorting_params()) :: :asc | :desc
+  defp hash_tiebreaker_order([{:asc_nulls_first, _column} | _]), do: :desc
+  defp hash_tiebreaker_order(_sorting_options), do: :asc
 
-  @spec verified_addresses_query_by_join(keyword()) :: Ecto.Query.t()
-  defp verified_addresses_query_by_join(options) do
+  # `addresses.verified` is set in the transaction which inserts the smart
+  # contract, but the rows written before that need
+  # `Explorer.Migrator.SanitizeVerifiedAddresses`. Until it is known that
+  # nothing is left to sanitize, the list is built from the join alone, so that
+  # it holds the same contracts whatever the sorting is.
+  @spec verified_flag_reliable?() :: boolean()
+  defp verified_flag_reliable? do
+    BackgroundMigrations.get_sanitize_verified_addresses_finished() == true
+  end
+
+  @spec verified_addresses_query_by_join(keyword(), boolean()) :: Ecto.Query.t()
+  defp verified_addresses_query_by_join(options, verified_only?) do
     filter = Keyword.get(options, :filter)
     search_string = Keyword.get(options, :search)
 
@@ -89,28 +84,22 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQuery do
       )
 
     addresses_query
-    |> filter_contracts(filter, :join)
-    |> search_contracts(search_string, :join)
+    |> filter_verified_addresses(verified_only?)
+    |> filter_contracts(filter)
+    |> search_contracts(search_string)
   end
 
-  @spec search_contracts(Ecto.Query.t(), String.t() | nil, :join) :: Ecto.Query.t()
-  defp search_contracts(query, nil, _strategy), do: query
+  @spec filter_verified_addresses(Ecto.Query.t(), boolean()) :: Ecto.Query.t()
+  defp filter_verified_addresses(query, false), do: query
 
-  # defp search_contracts(query, search_string, :lateral) do
-  #   search_pattern = escape_search_pattern(search_string)
-  #
-  #   from(contract in query,
-  #     where:
-  #       fragment("? ILIKE ? ESCAPE '\\'", contract.name, ^search_pattern) or
-  #         fragment(
-  #           "? ILIKE ? ESCAPE '\\'",
-  #           fragment("'0x' || encode(?, 'hex')", contract.address_hash),
-  #           ^search_pattern
-  #         )
-  #   )
-  # end
+  defp filter_verified_addresses(query, true) do
+    where(query, [address], address.verified == true)
+  end
 
-  defp search_contracts(query, search_string, :join) do
+  @spec search_contracts(Ecto.Query.t(), String.t() | nil) :: Ecto.Query.t()
+  defp search_contracts(query, nil), do: query
+
+  defp search_contracts(query, search_string) do
     search_pattern = escape_search_pattern(search_string)
 
     from([_address, contract] in query,
@@ -135,14 +124,10 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQuery do
     "%#{escaped_search_string}%"
   end
 
-  @spec filter_contracts(Ecto.Query.t(), atom() | nil, :join) :: Ecto.Query.t()
-  defp filter_contracts(query, nil, _strategy), do: query
+  @spec filter_contracts(Ecto.Query.t(), atom() | nil) :: Ecto.Query.t()
+  defp filter_contracts(query, nil), do: query
 
-  # defp filter_contracts(query, language, :lateral) do
-  #   query |> where(language: ^language)
-  # end
-
-  defp filter_contracts(query, language, :join) do
+  defp filter_contracts(query, language) do
     query |> where([_address, contract], contract.language == ^language)
   end
 end

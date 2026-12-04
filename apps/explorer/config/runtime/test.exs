@@ -55,6 +55,10 @@ config :explorer, Explorer.Utility.Hammer.ETS, enabled: true
 
 config :explorer, Explorer.Chain.Health.Monitor, enabled: false
 
+# The cache would outlive the data of a test, which is rolled back at its end,
+# and share it with the tests running at the same time.
+config :explorer, Explorer.Utility.AddressIdToAddressHash, cache_max_size: 0
+
 for migrator <- [
       # Background migrations
       Explorer.Migrator.TransactionsDenormalization,
@@ -128,6 +132,8 @@ for migrator <- [
       Explorer.Migrator.HeavyDbIndexOperation.CreateSmartContractAdditionalSourcesUniqueIndex,
       Explorer.Migrator.HeavyDbIndexOperation.DropTokenInstancesTokenIdIndex,
       Explorer.Migrator.HeavyDbIndexOperation.CreateTokensNamePartialFtsIndex,
+      Explorer.Migrator.HeavyDbIndexOperation.CreateTokensNoMarketDataHolderCountNameHashIndex,
+      Explorer.Migrator.HeavyDbIndexOperation.CreateTokensMarketDataPartialIndex,
       Explorer.Migrator.HeavyDbIndexOperation.CreateTransactionsCreatedContractAddressHashWPendingIndex,
       Explorer.Migrator.HeavyDbIndexOperation.DropTransactionsCreatedContractAddressHashWithPendingIndexA,
       Explorer.Migrator.HeavyDbIndexOperation.UpdateInternalTransactionsPrimaryKey,

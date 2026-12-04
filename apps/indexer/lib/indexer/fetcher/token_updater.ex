@@ -46,7 +46,8 @@ defmodule Indexer.Fetcher.TokenUpdater do
 
   @impl BufferedTask
   def init(initial, reducer, _) do
-    metadata_updater_milliseconds_interval = Application.get_env(:indexer, :metadata_updater_milliseconds_interval)
+    metadata_updater_milliseconds_interval =
+      Application.get_env(:indexer, __MODULE__)[:metadata_updater_milliseconds_interval]
 
     interval_in_minutes =
       metadata_updater_milliseconds_interval
