@@ -10,6 +10,7 @@ defmodule Utils.MixProject do
       # config_path: "../../config/config.exs",
       deps_path: "../../deps",
       lockfile: "../../mix.lock",
+      package: package(),
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       start_permanent: Mix.env() == :prod,
@@ -37,10 +38,18 @@ defmodule Utils.MixProject do
       {:httpoison, "~> 3.0"},
       {:inet_cidr, "~> 1.0"},
       {:mime, "~> 2.0"},
-      {:tesla, "~> 1.22.0"}
+      {:tesla, "~> 1.23.0"}
     ]
   end
 
   defp elixirc_paths(:prod), do: ["lib/utils", "lib/*"]
   defp elixirc_paths(_), do: ["lib"]
+
+  defp package do
+    [
+      maintainers: ["Blockscout"],
+      licenses: ["Blockscout Software Licence"],
+      links: %{"GitHub" => "https://github.com/blockscout/blockscout"}
+    ]
+  end
 end

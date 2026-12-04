@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 defmodule BlockScoutWeb.AddressWithdrawalControllerTest do
   use BlockScoutWeb.ConnCase, async: true
+  use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
   use ExUnit.Case, async: false
 
   import BlockScoutWeb.Routers.WebRouter.Helpers, only: [address_withdrawal_path: 3, address_withdrawal_path: 4]
@@ -66,14 +67,15 @@ defmodule BlockScoutWeb.AddressWithdrawalControllerTest do
 
       {first_page, second_page} =
         address.withdrawals
-        |> Enum.sort(&(&1.index >= &2.index))
+        |> Enum.sort_by(&{&1.block.number, &1.index}, :desc)
         |> Enum.split(51)
 
       conn =
-        get(conn, address_withdrawal_path(BlockScoutWeb.Endpoint, :index, Address.checksum(address.hash)), %{
-          "index" => first_page |> List.last() |> (& &1.index).() |> Integer.to_string(),
-          "type" => "JSON"
-        })
+        get(
+          conn,
+          address_withdrawal_path(BlockScoutWeb.Endpoint, :index, Address.checksum(address.hash)),
+          first_page |> List.last() |> paging_params() |> Map.put("type", "JSON")
+        )
 
       tiles = json_response(conn, 200)["items"]
 
@@ -113,5 +115,14 @@ defmodule BlockScoutWeb.AddressWithdrawalControllerTest do
 
       refute json_response(conn, 200)["next_page_path"]
     end
+  end
+
+  # The cursor the app builds for the next page
+  if @chain_type == :bera do
+    defp paging_params(withdrawal) do
+      %{"index" => to_string(withdrawal.index), "block_number" => to_string(withdrawal.block.number)}
+    end
+  else
+    defp paging_params(withdrawal), do: %{"index" => to_string(withdrawal.index)}
   end
 end
