@@ -188,17 +188,26 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
 
   defp buffer_later([]), do: :ok
 
+  # The entries go back to the fetcher they came from only: a fetcher started
+  # after that one stopped has nothing to do with them.
   defp buffer_later(waiting) do
-    {:ok, _timer} = :timer.apply_after(@metadata_wait_interval, __MODULE__, :buffer_waiting, [waiting])
+    case Process.whereis(__MODULE__) do
+      nil ->
+        :ok
 
-    :ok
+      fetcher ->
+        {:ok, _timer} =
+          :timer.apply_after(@metadata_wait_interval, __MODULE__, :buffer_waiting, [fetcher, waiting])
+
+        :ok
+    end
   end
 
   @doc false
-  @spec buffer_waiting([map()]) :: :ok
-  def buffer_waiting(waiting) do
-    # the fetcher may be gone by now; nothing is backfilled anyway
-    if Process.whereis(__MODULE__), do: BufferedTask.buffer(__MODULE__, waiting, false), else: :ok
+  @spec buffer_waiting(pid(), [map()]) :: :ok
+  def buffer_waiting(fetcher, waiting) do
+    # the fetcher may be gone or replaced by now; nothing is backfilled anyway
+    if Process.whereis(__MODULE__) == fetcher, do: BufferedTask.buffer(__MODULE__, waiting, false), else: :ok
   catch
     :exit, _ -> :ok
   end

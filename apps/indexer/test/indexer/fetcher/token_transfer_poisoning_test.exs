@@ -9,6 +9,7 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
   alias Explorer.Chain.TokenTransfer.PoisoningAttack
   alias Explorer.Repo
   alias Explorer.Tags.{AddressTag, AddressToTag}
+  alias Indexer.BufferedTask
   alias Indexer.Fetcher.TokenTransferPoisoning
 
   @moduletag :capture_log
@@ -253,6 +254,27 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
       TokenTransferPoisoning.Supervisor.Case.start_supervised!()
 
       assert :ok = TokenTransferPoisoning.async_fetch([token_transfer], [transaction], false)
+
+      wait_for_attack()
+
+      assert [%PoisoningAttack{score: 7}] = Repo.all(PoisoningAttack)
+    end
+
+    test "hands the held back transfers to the fetcher they came from only", %{initial_supervisor_config: initial} do
+      Application.put_env(:indexer, TokenTransferPoisoning.Supervisor, Keyword.merge(initial, disabled?: false))
+
+      %{transaction: transaction, token_transfer: token_transfer} = poisoning_scenario()
+      entries = TokenTransferPoisoning.entries([token_transfer], [transaction])
+
+      TokenTransferPoisoning.Supervisor.Case.start_supervised!()
+
+      # a fetcher that is not the running one
+      stopped_fetcher = spawn(fn -> :ok end)
+
+      assert :ok = TokenTransferPoisoning.buffer_waiting(stopped_fetcher, entries)
+      assert %{buffer: 0} = BufferedTask.debug_count(TokenTransferPoisoning)
+
+      assert :ok = TokenTransferPoisoning.buffer_waiting(Process.whereis(TokenTransferPoisoning), entries)
 
       wait_for_attack()
 
