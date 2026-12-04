@@ -9,6 +9,8 @@ defmodule BlockScoutWeb.API.V2.Helper do
   alias Explorer.Chain.{Address, Address.Reputation}
   alias Explorer.Chain.SmartContract.Proxy
   alias Explorer.Chain.Transaction.History.TransactionStats
+  alias Explorer.Market
+  alias Explorer.Market.Token
 
   import BlockScoutWeb.Account.AuthController, only: [current_user: 1]
   import BlockScoutWeb.Models.GetAddressTags, only: [get_address_tags: 3]
@@ -293,4 +295,64 @@ defmodule BlockScoutWeb.API.V2.Helper do
       inner_map -> Map.get(inner_map, key2)
     end
   end
+
+  @doc """
+    Loads the native coin exchange rates for the dates of the given timestamps
+    with a single query.
+
+    Timestamps of the last 24 hours are skipped, since the market history has no
+    closing price for them yet.
+
+    ## Parameters
+    - `timestamps`: The timestamps (e.g. block timestamps) to load the rates for.
+      `nil` items are ignored.
+
+    ## Returns
+    A map from a date to the exchange rate at that date. Dates without market
+    history have no entry.
+  """
+  @spec historic_exchange_rates([DateTime.t() | nil]) :: %{Date.t() => Token.t()}
+  def historic_exchange_rates(timestamps) do
+    cutoff = historic_exchange_rate_cutoff()
+
+    timestamps
+    |> Enum.filter(&historic_exchange_rate_available?(&1, cutoff))
+    |> Enum.map(&DateTime.to_date/1)
+    |> Enum.uniq()
+    |> Market.get_coin_exchange_rates_at_dates(api?: true)
+  end
+
+  @doc """
+    Gets the native coin exchange rate at the date of the given timestamp.
+
+    ## Parameters
+    - `timestamp`: The timestamp to get the rate for.
+    - `historic_exchange_rates`: The rates preloaded with
+      `historic_exchange_rates/1`, or `nil` to query the rate of this single
+      timestamp.
+
+    ## Returns
+    The fiat value of the native coin, or `nil` if the timestamp is `nil`, is
+    within the last 24 hours or there is no market history for its date.
+  """
+  @spec historic_exchange_rate(DateTime.t() | nil, %{Date.t() => Token.t()} | nil) :: Decimal.t() | nil
+  def historic_exchange_rate(nil, _historic_exchange_rates), do: nil
+
+  def historic_exchange_rate(timestamp, nil) do
+    if historic_exchange_rate_available?(timestamp, historic_exchange_rate_cutoff()) do
+      Market.get_coin_exchange_rate_at_date(timestamp, api?: true).fiat_value
+    end
+  end
+
+  def historic_exchange_rate(timestamp, historic_exchange_rates) do
+    case Map.get(historic_exchange_rates, DateTime.to_date(timestamp)) do
+      %{fiat_value: fiat_value} -> fiat_value
+      nil -> nil
+    end
+  end
+
+  defp historic_exchange_rate_cutoff, do: DateTime.shift(DateTime.utc_now(), day: -1)
+
+  defp historic_exchange_rate_available?(%DateTime{} = timestamp, cutoff), do: DateTime.before?(timestamp, cutoff)
+  defp historic_exchange_rate_available?(_timestamp, _cutoff), do: false
 end
