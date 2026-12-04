@@ -9,7 +9,10 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
     * the staleness check runs in the caller, using the already loaded
       `t:Explorer.Chain.Token.t/0`, before anything is enqueued;
     * an ETS table records tokens that are in flight or failed recently, so a
-      token is enqueued at most once per attempt and failing tokens back off;
+      token is enqueued at most once per attempt and failing tokens back off.
+      It also records the tokens whose total supply could only be read at the
+      latest block: they are stored without a block, so the staleness check
+      cannot tell them from stale ones;
     * the JSON RPC call runs in a task under `__MODULE__.TaskSupervisor`,
       never in the GenServer itself, and at most `max_concurrency` tasks run at
       a time. Requests arriving above the cap are dropped and can be retried
@@ -46,7 +49,8 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
 
   Returns `:ok` in all cases. Does nothing when the fetcher is disabled or not
   running, when the token is fresh, when the caller is rate limited, or when
-  the token is already in flight or failed recently.
+  the token is already in flight, failed recently, or was read without a block
+  less than `#{@ttl_in_blocks + 1}` blocks ago.
   """
   @spec trigger_fetch(String.t() | nil, Token.t()) :: :ok
   def trigger_fetch(caller \\ nil, %Token{} = token) do
@@ -125,14 +129,22 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
 
   ## Implementation
 
-  @spec do_fetch(Token.t()) :: :ok | :error | {:error, Ecto.Changeset.t()}
+  @spec do_fetch(Token.t()) :: :ok | {:ok_unpinned, non_neg_integer()} | :error | {:error, Ecto.Changeset.t()}
+  # The call is pinned to the latest indexed block, and that block is stored with
+  # the result, so `total_supply` can be compared with indexed balances. When
+  # the node cannot answer for that block, the result is the one of the latest
+  # block and comes without a block, see `MetadataRetriever.get_total_supply_of/2`
+  # and `Token.update/4`. Such a token still looks stale to `stale?/2`, so the
+  # indexed block of the read is returned to be kept as its freshness mark.
   defp do_fetch(%Token{contract_address_hash: contract_address_hash} = token) do
-    case MetadataRetriever.get_total_supply_of(to_string(contract_address_hash)) do
+    block_number = BlockNumber.get_max()
+
+    case MetadataRetriever.get_total_supply_of(to_string(contract_address_hash), block_number) do
       %{total_supply: _} = token_params ->
         case Token.update(token, token_params) do
           {:ok, updated_token} ->
             Publisher.broadcast(%{token_total_supply: [updated_token]}, :on_demand)
-            :ok
+            fetch_result(token_params, block_number)
 
           {:error, _changeset} = error ->
             error
@@ -143,7 +155,15 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
     end
   end
 
+  defp fetch_result(%{total_supply_updated_at_block: _}, _block_number), do: :ok
+  defp fetch_result(_unpinned_token_params, block_number), do: {:ok_unpinned, block_number}
+
   defp finish(key, :ok), do: :ets.delete(@table_name, key)
+
+  # The token has no block to compare with the indexed head, so the block of the
+  # read is kept here and plays the role of `total_supply_updated_at_block` in
+  # `claim/1`: the token is not read again before it would be stale.
+  defp finish(key, {:ok_unpinned, block_number}), do: :ets.insert(@table_name, {key, :unpinned, block_number})
 
   defp finish(key, error) do
     Logger.debug(fn -> "On-demand token total supply fetch failed: #{inspect(error)}" end)
@@ -170,8 +190,9 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
     ArgumentError -> false
   end
 
-  # Marks the token as in flight. Returns `false` when it is already in flight
-  # or failed less than `threshold` ago.
+  # Marks the token as in flight. Returns `false` when it is already in flight,
+  # failed less than `threshold` ago, or was read without a block (see
+  # `finish/2`) at most `@ttl_in_blocks` blocks ago.
   @spec claim(key()) :: boolean()
   defp claim(key) do
     now = now_ms()
@@ -190,6 +211,16 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
 
         match_spec = [
           {{key, :failed, :"$1"}, [{:"=<", :"$1", expired_before}], [{{{:const, key}, :in_flight, {:const, now}}}]}
+        ]
+
+        :ets.select_replace(@table_name, match_spec) == 1
+
+      [{_key, :unpinned, _block_number}] ->
+        # Same atomic replacement, by the freshness rule of `stale?/2`.
+        stale_until_block = BlockNumber.get_max() - @ttl_in_blocks
+
+        match_spec = [
+          {{key, :unpinned, :"$1"}, [{:<, :"$1", stale_until_block}], [{{{:const, key}, :in_flight, {:const, now}}}]}
         ]
 
         :ets.select_replace(@table_name, match_spec) == 1
@@ -218,12 +249,14 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
     end
   end
 
-  # Removes expired failure records and in-flight markers that are not backed
-  # by a running task (for example, casts lost while the server restarted).
+  # Removes expired failure records, in-flight markers that are not backed by a
+  # running task (for example, casts lost while the server restarted), and the
+  # freshness marks of unpinned reads that no longer hold a token back.
   @spec sweep([key()]) :: :ok
   defp sweep(running_keys) do
     now = now_ms()
     threshold = threshold_ms()
+    stale_until_block = BlockNumber.get_max() - @ttl_in_blocks
 
     :ets.foldl(
       fn
@@ -232,6 +265,9 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
 
         {key, :in_flight, started_at}, acc when now - started_at >= 2 * threshold ->
           if key in running_keys, do: acc, else: [key | acc]
+
+        {key, :unpinned, block_number}, acc when block_number < stale_until_block ->
+          [key | acc]
 
         _entry, acc ->
           acc

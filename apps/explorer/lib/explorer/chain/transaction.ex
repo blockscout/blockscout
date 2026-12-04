@@ -2054,6 +2054,49 @@ defmodule Explorer.Chain.Transaction do
   end
 
   @doc """
+  Sets the `has_token_transfers` field of already loaded transactions.
+
+  Does for a list of structs what `put_has_token_transfers_to_transaction/3`
+  does for a query: a single query checks which of the transactions have at
+  least one token transfer, and it stops at the first transfer of a
+  transaction, so its cost does not depend on the number of transfers. Use it
+  where only the fact is needed (the `token_transfer` transaction type of the
+  list items), instead of preloading `:token_transfers`.
+
+  Pending transactions have no token transfers and are not queried.
+
+  ## Parameters
+  - `transactions`: The transactions to set the field of.
+
+  ## Returns
+  - The transactions in the same order, with `has_token_transfers` set.
+  """
+  @spec put_has_token_transfers([t()]) :: [t()]
+  def put_has_token_transfers(transactions) do
+    hashes_with_token_transfers =
+      case for %{block_number: block_number, hash: hash} <- transactions, not is_nil(block_number), do: hash do
+        [] ->
+          MapSet.new()
+
+        collated_hashes ->
+          __MODULE__
+          |> where([transaction], transaction.hash in ^collated_hashes)
+          |> where(
+            [transaction],
+            fragment(
+              "(SELECT transaction_hash FROM token_transfers WHERE transaction_hash = ? LIMIT 1) IS NOT NULL",
+              transaction.hash
+            )
+          )
+          |> select([transaction], transaction.hash)
+          |> Repo.all()
+          |> MapSet.new()
+      end
+
+    Enum.map(transactions, &%{&1 | has_token_transfers: MapSet.member?(hashes_with_token_transfers, &1.hash)})
+  end
+
+  @doc """
   Return the dynamic that calculates the fee for transactions.
   """
   @spec dynamic_fee :: Ecto.Query.dynamic_expr()
