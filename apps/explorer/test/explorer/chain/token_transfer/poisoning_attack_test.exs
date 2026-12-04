@@ -137,6 +137,23 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttackTest do
       assert [%{poisoning_attack: nil}] = PoisoningAttack.preload_for_token_transfers([same_index_other_block])
     end
 
+    test "attaches nothing to a transfer of a non-consensus block" do
+      flagged = insert_token_transfer()
+      insert(:token_transfer_poisoning_attack, token_transfer: flagged)
+
+      assert [%{poisoning_attack: nil}] =
+               PoisoningAttack.preload_for_token_transfers([%{flagged | block_consensus: false}])
+    end
+
+    test "attaches nothing to a transfer of another transaction at the same position" do
+      flagged = insert_token_transfer()
+      insert(:token_transfer_poisoning_attack, token_transfer: flagged)
+
+      replacement = %{flagged | transaction_hash: insert(:transaction).hash}
+
+      assert [%{poisoning_attack: nil}] = PoisoningAttack.preload_for_token_transfers([replacement])
+    end
+
     test "passes nil entries through" do
       token_transfer = insert_token_transfer()
 

@@ -51,6 +51,36 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
       assert untouched_number == untouched.block_number
     end
 
+    test "delete_token_transfer_poisoning_attacks keeps the verdicts when only a fork block of that number is touched",
+         %{consensus_block: %{number: block_number, hash: block_hash} = block, options: options} do
+      # the consensus block is imported again next to a fork block of the same number
+      consensus_block = insert(:block, number: block_number, hash: block_hash, consensus: true)
+      insert(:block, number: block_number, consensus: false)
+      transaction = :transaction |> insert() |> with_block(consensus_block)
+
+      token_transfer =
+        insert(:token_transfer, transaction: transaction, block: consensus_block, block_number: block_number)
+
+      insert(:token_transfer_poisoning_attack, token_transfer: token_transfer)
+
+      assert {:ok, %{delete_token_transfer_poisoning_attacks: 0}} = run_block_consensus_change(block, true, options)
+      assert count(PoisoningAttack) == 1
+    end
+
+    test "delete_token_transfer_poisoning_attacks removes the verdicts of a block imported again as non-consensus",
+         %{consensus_block: %{number: block_number, hash: block_hash} = block, options: options} do
+      consensus_block = insert(:block, number: block_number, hash: block_hash, consensus: true)
+      transaction = :transaction |> insert() |> with_block(consensus_block)
+
+      token_transfer =
+        insert(:token_transfer, transaction: transaction, block: consensus_block, block_number: block_number)
+
+      insert(:token_transfer_poisoning_attack, token_transfer: token_transfer)
+
+      assert {:ok, %{delete_token_transfer_poisoning_attacks: 1}} = run_block_consensus_change(block, false, options)
+      assert count(PoisoningAttack) == 0
+    end
+
     test "derive_transaction_forks replaces hash on conflicting (uncle_hash, index)", %{
       consensus_block: %{hash: block_hash, miner_hash: miner_hash, number: block_number},
       options: options

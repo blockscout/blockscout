@@ -273,9 +273,14 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
         :delete_logs
       )
     end)
-    |> Multi.run(:delete_token_transfer_poisoning_attacks, fn repo, %{lose_consensus: non_consensus_blocks} ->
+    |> Multi.run(:delete_token_transfer_poisoning_attacks, fn repo,
+                                                              %{
+                                                                blocks_consensus: %{
+                                                                  lost_consensus_block_numbers: block_numbers
+                                                                }
+                                                              } ->
       Instrumenter.block_import_stage_runner(
-        fn -> delete_token_transfer_poisoning_attacks(repo, non_consensus_blocks, insert_options) end,
+        fn -> delete_token_transfer_poisoning_attacks(repo, block_numbers, insert_options) end,
         :address_referencing,
         :blocks,
         :delete_token_transfer_poisoning_attacks
@@ -837,11 +842,16 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
       removed_consensus_blocks
       |> Enum.map(fn {number, _hash} -> number end)
 
-    beacon_deposit_reorg_block_number =
+    lost_consensus_block_numbers =
       removed_consensus_blocks_with_previous_consensus
       |> Enum.filter(fn {_number, _hash, previous_consensus} -> previous_consensus end)
       |> Enum.map(fn {number, _hash, _previous_consensus} -> number end)
-      |> recent_block_number()
+
+    beacon_deposit_reorg_block_number = recent_block_number(lost_consensus_block_numbers)
+
+    # a consensus block imported again as a non-consensus one loses consensus
+    # through the upsert, not here
+    demoted_block_numbers = demoted_block_numbers(repo, changes_list, timeout)
 
     # the imported non-consensus blocks are processed only along with the blocks that lost consensus here
     unless Enum.empty?(removed_consensus_blocks) do
@@ -866,11 +876,30 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
     {:ok,
      %{
        nonconsensus_blocks: removed_consensus_blocks,
+       lost_consensus_block_numbers: Enum.uniq(lost_consensus_block_numbers ++ demoted_block_numbers),
        beacon_deposit_reorg_block_number: beacon_deposit_reorg_block_number
      }}
   rescue
     postgrex_error in Postgrex.Error ->
       {:error, %{exception: postgrex_error}}
+  end
+
+  # The numbers of the stored consensus blocks the import is about to turn into
+  # non-consensus ones.
+  defp demoted_block_numbers(repo, changes_list, timeout) do
+    case changes_list |> Enum.reject(& &1.consensus) |> Enum.map(& &1.hash) do
+      [] ->
+        []
+
+      non_consensus_hashes ->
+        repo.all(
+          from(block in Block,
+            where: block.hash in ^non_consensus_hashes and block.consensus == true,
+            select: block.number
+          ),
+          timeout: timeout
+        )
+    end
   end
 
   # Marks transactions and token transfers of the given `{number, hash}` blocks as non-consensus and removes
@@ -1282,16 +1311,17 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
   end
 
   # The poisoning verdicts are keyed by block number, so the ones of a block
-  # that lost consensus have to go before its replacement is scored
+  # that lost consensus have to go before its replacement is scored. Only the
+  # numbers of the blocks that had consensus are given: a fork block marked
+  # non-consensus once more shares its number with the consensus block the
+  # verdicts belong to.
   defp delete_token_transfer_poisoning_attacks(_, [], _), do: {:ok, 0}
 
-  defp delete_token_transfer_poisoning_attacks(repo, non_consensus_blocks, %{timeout: timeout}) do
-    non_consensus_block_numbers = Enum.map(non_consensus_blocks, fn {number, _hash} -> number end)
-
-    {:ok, PoisoningAttack.delete_by_block_numbers(repo, non_consensus_block_numbers, timeout)}
+  defp delete_token_transfer_poisoning_attacks(repo, block_numbers, %{timeout: timeout}) do
+    {:ok, PoisoningAttack.delete_by_block_numbers(repo, block_numbers, timeout)}
   rescue
     postgrex_error in Postgrex.Error ->
-      {:error, %{exception: postgrex_error, block_numbers: Enum.map(non_consensus_blocks, &elem(&1, 0))}}
+      {:error, %{exception: postgrex_error, block_numbers: block_numbers}}
   end
 
   defp delete_logs(_, [], _), do: {:ok, []}

@@ -232,13 +232,23 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack do
     attacks_by_key = fetch_by_keys(keys, options)
 
     Enum.map(token_transfers, fn
+      # the verdicts are those of the consensus block of that number
+      %TokenTransfer{block_consensus: false} = token_transfer ->
+        %{token_transfer | poisoning_attack: nil}
+
       %TokenTransfer{block_number: block_number, log_index: log_index} = token_transfer ->
-        %{token_transfer | poisoning_attack: Map.get(attacks_by_key, {block_number, log_index})}
+        %{token_transfer | poisoning_attack: attack_of(token_transfer, attacks_by_key[{block_number, log_index}])}
 
       other ->
         other
     end)
   end
+
+  # A verdict scored for a block that lost consensus while it was being scored
+  # is written after the cleanup of that block; the transaction hash keeps it
+  # from attaching to the transfer that took its place in the replacement block
+  defp attack_of(%TokenTransfer{transaction_hash: hash}, %__MODULE__{transaction_hash: hash} = attack), do: attack
+  defp attack_of(_token_transfer, _attack), do: nil
 
   @doc """
   Fills the verdicts of the token transfers preloaded on a transaction.
