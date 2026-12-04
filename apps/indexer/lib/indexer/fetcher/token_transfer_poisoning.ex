@@ -10,6 +10,12 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
   this module only decides what to hand it — the fungible transfers of the
   batch, each with the sender of its transaction and the fan-out of that
   sender within the batch — and persists the verdicts.
+
+  A transfer of a token whose name and symbol are not fetched yet is held
+  back: the token is cataloged asynchronously after the import, and scoring
+  before that would miss a fake token imitating a well-known asset. Such an
+  entry is retried on every flush, up to `@max_metadata_waits` times, and is
+  scored with whatever is known after that.
   """
 
   use Indexer.Fetcher, restart: :permanent
@@ -17,9 +23,12 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
 
   require Logger
 
-  alias Explorer.Chain.{Hash, TokenTransfer, Transaction}
+  import Ecto.Query, only: [from: 2]
+
+  alias Explorer.Chain.{Hash, Token, TokenTransfer, Transaction}
   alias Explorer.Chain.TokenTransfer.PoisoningAttack
   alias Explorer.Chain.TokenTransfer.PoisoningAttack.{Actions, Config, Detector, Result}
+  alias Explorer.Repo
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Fetcher.TokenTransferPoisoning.Supervisor, as: TokenTransferPoisoningSupervisor
 
@@ -27,6 +36,10 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
 
   @default_max_batch_size 10
   @default_max_concurrency 2
+
+  # How many flushes (3 seconds each) a transfer waits for the metadata of its
+  # token before it is scored without it
+  @max_metadata_waits 10
 
   # What the detector reads off a transfer; the rest of the imported struct is
   # dropped before buffering so the queue holds no associations
@@ -140,9 +153,11 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
             )
   def run(entries, _) do
     config = Config.load()
+    {ready, waiting} = split_by_token_metadata(entries)
 
     attacks =
-      entries
+      ready
+      |> Enum.map(&Map.delete(&1, :metadata_waits))
       |> Detector.detect()
       |> Enum.filter(&Result.attack?(&1, config))
 
@@ -154,7 +169,10 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
 
     Actions.apply(attacks, config)
 
-    :ok
+    case waiting do
+      [] -> :ok
+      _ -> {:retry, Enum.map(waiting, &Map.update(&1, :metadata_waits, 1, fn waits -> waits + 1 end))}
+    end
   rescue
     reason ->
       Logger.error(fn ->
@@ -162,5 +180,34 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
       end)
 
       {:retry, entries}
+  end
+
+  # Splits the entries into the ones that can be scored now and the ones whose
+  # token is not cataloged yet (or not imported at all) and that have not
+  # waited for it long enough.
+  defp split_by_token_metadata(entries) do
+    {expired, fresh} = Enum.split_with(entries, &(Map.get(&1, :metadata_waits, 0) >= @max_metadata_waits))
+
+    case fresh do
+      [] ->
+        {expired, []}
+
+      _ ->
+        token_hashes = fresh |> Enum.map(& &1.token_transfer.token_contract_address_hash) |> Enum.uniq()
+
+        settled =
+          from(token in Token,
+            where: token.contract_address_hash in ^token_hashes,
+            where: token.cataloged == true or token.skip_metadata == true,
+            select: token.contract_address_hash
+          )
+          |> Repo.all()
+          |> MapSet.new()
+
+        {ready, waiting} =
+          Enum.split_with(fresh, &MapSet.member?(settled, &1.token_transfer.token_contract_address_hash))
+
+        {expired ++ ready, waiting}
+    end
   end
 end

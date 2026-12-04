@@ -4,7 +4,7 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
 
   import Ecto.Query, only: [from: 2]
 
-  alias Explorer.Chain.{Hash, TokenTransfer}
+  alias Explorer.Chain.{Hash, Token, TokenTransfer}
   alias Explorer.Chain.Address.ScamBadgeToAddress
   alias Explorer.Chain.TokenTransfer.PoisoningAttack
   alias Explorer.Repo
@@ -154,6 +154,57 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
              )
 
       refute Repo.get(ScamBadgeToAddress, victim.hash)
+    end
+
+    test "holds back a transfer whose token is not cataloged yet" do
+      %{transaction: transaction, token_transfer: token_transfer} = poisoning_scenario()
+
+      token_query =
+        from(token in Token, where: token.contract_address_hash == ^token_transfer.token_contract_address_hash)
+
+      Repo.update_all(token_query, set: [cataloged: false])
+
+      entries = TokenTransferPoisoning.entries([token_transfer], [transaction])
+
+      assert {:retry, [%{metadata_waits: 1} = waiting]} = TokenTransferPoisoning.run(entries, nil)
+      assert {:retry, [%{metadata_waits: 2}]} = TokenTransferPoisoning.run([waiting], nil)
+      assert Repo.all(PoisoningAttack) == []
+
+      Repo.update_all(token_query, set: [cataloged: true])
+
+      assert :ok = TokenTransferPoisoning.run([waiting], nil)
+      assert [%PoisoningAttack{score: 7}] = Repo.all(PoisoningAttack)
+    end
+
+    test "scores a transfer of a token whose metadata is skipped" do
+      %{transaction: transaction, token_transfer: token_transfer} = poisoning_scenario()
+
+      Repo.update_all(
+        from(token in Token, where: token.contract_address_hash == ^token_transfer.token_contract_address_hash),
+        set: [cataloged: false, skip_metadata: true]
+      )
+
+      entries = TokenTransferPoisoning.entries([token_transfer], [transaction])
+
+      assert :ok = TokenTransferPoisoning.run(entries, nil)
+      assert [%PoisoningAttack{}] = Repo.all(PoisoningAttack)
+    end
+
+    test "scores a transfer that waited for the token metadata long enough" do
+      %{transaction: transaction, token_transfer: token_transfer} = poisoning_scenario()
+
+      Repo.update_all(
+        from(token in Token, where: token.contract_address_hash == ^token_transfer.token_contract_address_hash),
+        set: [cataloged: false]
+      )
+
+      entries =
+        [token_transfer]
+        |> TokenTransferPoisoning.entries([transaction])
+        |> Enum.map(&Map.put(&1, :metadata_waits, 10))
+
+      assert :ok = TokenTransferPoisoning.run(entries, nil)
+      assert [%PoisoningAttack{}] = Repo.all(PoisoningAttack)
     end
 
     test "records nothing for a transfer below the threshold" do
