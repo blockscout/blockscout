@@ -14,8 +14,10 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
   A transfer of a token whose name and symbol are not fetched yet is held
   back: the token is cataloged asynchronously after the import, and scoring
   before that would miss a fake token imitating a well-known asset. Such an
-  entry is retried on every flush, up to `@max_metadata_waits` times, and is
-  scored with whatever is known after that.
+  entry is buffered again every `@metadata_wait_interval`, until
+  `@max_metadata_wait` has passed since it was first held back, and is scored
+  with whatever is known after that. A `{:retry, entries}` reply would not do:
+  the entries would be dispatched again at once.
   """
 
   use Indexer.Fetcher, restart: :permanent
@@ -37,9 +39,12 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
   @default_max_batch_size 10
   @default_max_concurrency 2
 
-  # How many flushes (3 seconds each) a transfer waits for the metadata of its
-  # token before it is scored without it
-  @max_metadata_waits 10
+  # How long a transfer waits for the metadata of its token before it is scored
+  # without it, and how often the metadata is looked for meanwhile. The token
+  # fetcher has no measure of its own delay to go by, so the wait is fixed, long
+  # enough for a token to be cataloged behind a queue of others.
+  @max_metadata_wait :timer.seconds(30)
+  @metadata_wait_interval :timer.seconds(3)
 
   # What the detector reads off a transfer; the rest of the imported struct is
   # dropped before buffering so the queue holds no associations
@@ -153,11 +158,11 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
             )
   def run(entries, _) do
     config = Config.load()
-    {ready, waiting} = split_by_token_metadata(entries)
+    {ready, waiting} = split_by_token_metadata(entries, System.monotonic_time(:millisecond))
 
     attacks =
       ready
-      |> Enum.map(&Map.delete(&1, :metadata_waits))
+      |> Enum.map(&Map.delete(&1, :metadata_wait_since))
       |> Detector.detect()
       |> Enum.filter(&Result.attack?(&1, config))
 
@@ -169,10 +174,9 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
 
     Actions.apply(attacks, config)
 
-    case waiting do
-      [] -> :ok
-      _ -> {:retry, Enum.map(waiting, &Map.update(&1, :metadata_waits, 1, fn waits -> waits + 1 end))}
-    end
+    buffer_later(waiting)
+
+    :ok
   rescue
     reason ->
       Logger.error(fn ->
@@ -182,11 +186,38 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
       {:retry, entries}
   end
 
-  # Splits the entries into the ones that can be scored now and the ones whose
-  # token is not cataloged yet (or not imported at all) and that have not
-  # waited for it long enough.
-  defp split_by_token_metadata(entries) do
-    {expired, fresh} = Enum.split_with(entries, &(Map.get(&1, :metadata_waits, 0) >= @max_metadata_waits))
+  defp buffer_later([]), do: :ok
+
+  defp buffer_later(waiting) do
+    {:ok, _timer} = :timer.apply_after(@metadata_wait_interval, __MODULE__, :buffer_waiting, [waiting])
+
+    :ok
+  end
+
+  @doc false
+  @spec buffer_waiting([map()]) :: :ok
+  def buffer_waiting(waiting) do
+    # the fetcher may be gone by now; nothing is backfilled anyway
+    if Process.whereis(__MODULE__), do: BufferedTask.buffer(__MODULE__, waiting, false), else: :ok
+  catch
+    :exit, _ -> :ok
+  end
+
+  @doc """
+  Splits the entries into the ones that can be scored at `now` (monotonic
+  milliseconds) and the ones held back: their token is not cataloged yet, or
+  not imported at all, and they have not waited for it for `@max_metadata_wait`.
+  The held back entries carry the time they were first held back at.
+  """
+  @spec split_by_token_metadata([map()], integer()) :: {[map()], [map()]}
+  def split_by_token_metadata(entries, now) do
+    {expired, fresh} =
+      Enum.split_with(entries, fn entry ->
+        case Map.get(entry, :metadata_wait_since) do
+          nil -> false
+          since -> now - since >= @max_metadata_wait
+        end
+      end)
 
     case fresh do
       [] ->
@@ -207,7 +238,7 @@ defmodule Indexer.Fetcher.TokenTransferPoisoning do
         {ready, waiting} =
           Enum.split_with(fresh, &MapSet.member?(settled, &1.token_transfer.token_contract_address_hash))
 
-        {expired ++ ready, waiting}
+        {expired ++ ready, Enum.map(waiting, &Map.put_new(&1, :metadata_wait_since, now))}
     end
   end
 end

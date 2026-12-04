@@ -166,12 +166,19 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
 
       entries = TokenTransferPoisoning.entries([token_transfer], [transaction])
 
-      assert {:retry, [%{metadata_waits: 1} = waiting]} = TokenTransferPoisoning.run(entries, nil)
-      assert {:retry, [%{metadata_waits: 2}]} = TokenTransferPoisoning.run([waiting], nil)
+      assert :ok = TokenTransferPoisoning.run(entries, nil)
       assert Repo.all(PoisoningAttack) == []
+
+      # held back with the time of the first wait, which a later wait keeps
+      assert {[], [%{metadata_wait_since: 1_000} = waiting]} =
+               TokenTransferPoisoning.split_by_token_metadata(entries, 1_000)
+
+      assert {[], [%{metadata_wait_since: 1_000}]} =
+               TokenTransferPoisoning.split_by_token_metadata([waiting], 30_999)
 
       Repo.update_all(token_query, set: [cataloged: true])
 
+      assert {[^waiting], []} = TokenTransferPoisoning.split_by_token_metadata([waiting], 2_000)
       assert :ok = TokenTransferPoisoning.run([waiting], nil)
       assert [%PoisoningAttack{score: 7}] = Repo.all(PoisoningAttack)
     end
@@ -198,10 +205,11 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
         set: [cataloged: false]
       )
 
+      # first held back more than the longest wait ago
       entries =
         [token_transfer]
         |> TokenTransferPoisoning.entries([transaction])
-        |> Enum.map(&Map.put(&1, :metadata_waits, 10))
+        |> Enum.map(&Map.put(&1, :metadata_wait_since, System.monotonic_time(:millisecond) - 30_000))
 
       assert :ok = TokenTransferPoisoning.run(entries, nil)
       assert [%PoisoningAttack{}] = Repo.all(PoisoningAttack)
