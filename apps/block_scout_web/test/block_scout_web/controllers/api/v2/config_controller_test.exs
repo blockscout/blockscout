@@ -32,6 +32,23 @@ defmodule BlockScoutWeb.API.V2.ConfigControllerTest do
       assert is_binary(openapi_spec_folder_name)
     end
 
+    test "returns transaction broadcast type", %{conn: conn} do
+      notifier_config = Application.get_env(:block_scout_web, BlockScoutWeb.Notifier, [])
+      on_exit(fn -> Application.put_env(:block_scout_web, BlockScoutWeb.Notifier, notifier_config) end)
+
+      assert %{"transaction_broadcast_type" => "count"} =
+               conn |> get("/api/v2/config/backend") |> json_response(200)
+
+      Application.put_env(
+        :block_scout_web,
+        BlockScoutWeb.Notifier,
+        Keyword.merge(notifier_config, transaction_broadcast_type: :transaction)
+      )
+
+      assert %{"transaction_broadcast_type" => "transaction"} =
+               conn |> get("/api/v2/config/backend") |> json_response(200)
+    end
+
     case Application.compile_env(:explorer, :chain_identity) do
       {:optimism, :celo} ->
         test "translates optimism-celo chain identity to celo openapi folder", %{conn: conn} do

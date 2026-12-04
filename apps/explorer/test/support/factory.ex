@@ -71,7 +71,7 @@ defmodule Explorer.Factory do
     Withdrawal
   }
 
-  alias Explorer.Chain.Optimism.{InteropMessage, OutputRoot}
+  alias Explorer.Chain.Optimism.OutputRoot
   alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
   alias Explorer.Chain.Zilliqa.Hash.BLSPublicKey
   alias Explorer.Chain.Zilliqa.Staker, as: ZilliqaStaker
@@ -1625,9 +1625,9 @@ defmodule Explorer.Factory do
     }
   end
 
-  def withdrawal_factory do
-    block = build(:block)
-    address = build(:address)
+  def withdrawal_factory(attrs) do
+    block = Map.get_lazy(attrs, :block, fn -> build(:block) end)
+    address = Map.get_lazy(attrs, :address, fn -> build(:address) end)
 
     %Withdrawal{
       index: withdrawal_index(),
@@ -1638,6 +1638,14 @@ defmodule Explorer.Factory do
       address: address,
       address_hash: address.hash
     }
+    |> struct!(withdrawal_factory_chain_type_fields(block))
+    |> merge_attributes(attrs)
+  end
+
+  if @chain_type == :bera do
+    defp withdrawal_factory_chain_type_fields(block), do: %{block_number: block.number}
+  else
+    defp withdrawal_factory_chain_type_fields(_block), do: %{}
   end
 
   def withdrawal_index do
@@ -1666,22 +1674,6 @@ defmodule Explorer.Factory do
       blob_gas_price: Decimal.new(1_000_000_000),
       blob_gas_used: Decimal.new(131_072),
       blob_versioned_hashes: []
-    }
-  end
-
-  def op_interop_message_factory do
-    %InteropMessage{
-      sender_address_hash: insert(:address).hash,
-      target_address_hash: insert(:address).hash,
-      nonce: sequence("op_interop_message_nonce", & &1),
-      init_chain_id: 1,
-      init_transaction_hash: insert(:transaction).hash,
-      block_number: insert(:block).number,
-      timestamp: DateTime.utc_now(),
-      relay_chain_id: 2,
-      relay_transaction_hash: transaction_hash(),
-      payload: "0x123123",
-      failed: random_bool()
     }
   end
 

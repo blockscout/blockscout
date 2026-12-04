@@ -6,17 +6,12 @@ defmodule Indexer.Fetcher.InternalTransactionTest do
   use Utils.CompileTimeEnvHelper,
     chain_identity: [:explorer, :chain_identity]
 
-  import ExUnit.CaptureLog
   import Mox
 
-  alias Ecto.Multi
   alias Explorer.{Chain, Repo}
-  alias Explorer.Chain.{Block, PendingBlockOperation, PendingTransactionOperation}
-  alias Explorer.Chain.Import.Runner.Blocks
+  alias Explorer.Chain.PendingBlockOperation
   alias Indexer.Fetcher.CoinBalance.Catchup, as: CoinBalanceCatchup
   alias Indexer.Fetcher.{InternalTransaction, PendingTransaction}
-  alias Indexer.Fetcher.TokenBalance.Current, as: TokenBalanceCurrent
-  alias Indexer.Fetcher.TokenBalance.Historical, as: TokenBalanceHistorical
 
   # MUST use global mode because we aren't guaranteed to get PendingTransactionFetcher's pid back fast enough to `allow`
   # it to use expectations and stubs from test's pid.
@@ -498,17 +493,19 @@ defmodule Indexer.Fetcher.InternalTransactionTest do
 
       created_contract = Repo.get(Chain.Address, created_contract_hash)
 
-      if elem(@chain_identity, 0) == :zksync do
-        # zksync traces carry no created contract code (`Indexer.Transform.Addresses` does not
-        # extract it there), so the created contract is a plain participant: untouched as well
-        assert %Chain.Address{contract_code: nil, fetched_coin_balance_block_number: created_contract_block_number} =
-                 created_contract
+      case @chain_identity do
+        {:zksync, _} ->
+          # zksync traces carry no created contract code (`Indexer.Transform.Addresses` does not
+          # extract it there), so the created contract is a plain participant: untouched as well
+          assert %Chain.Address{contract_code: nil, fetched_coin_balance_block_number: created_contract_block_number} =
+                   created_contract
 
-        assert created_contract_block_number == block_number - 10
-      else
-        # created contract: code and block number stored even though the row already existed
-        assert %Chain.Address{contract_code: %Chain.Data{}, fetched_coin_balance_block_number: ^block_number} =
-                 created_contract
+          assert created_contract_block_number == block_number - 10
+
+        _ ->
+          # created contract: code and block number stored even though the row already existed
+          assert %Chain.Address{contract_code: %Chain.Data{}, fetched_coin_balance_block_number: ^block_number} =
+                   created_contract
       end
 
       # new participant: inserted, its balance snapshot will be set by the coin balance fetcher
@@ -675,6 +672,8 @@ defmodule Indexer.Fetcher.InternalTransactionTest do
   end
 
   if Application.compile_env(:explorer, :chain_type) == :arbitrum do
+    alias Explorer.Chain.PendingTransactionOperation
+
     test "fetches internal transactions from Arbitrum", %{
       json_rpc_named_arguments: json_rpc_named_arguments
     } do
@@ -788,6 +787,9 @@ defmodule Indexer.Fetcher.InternalTransactionTest do
   # treated as token transfers), we need to fetch updated token balances after
   # parsing the internal transactions
   if @chain_identity == {:optimism, :celo} do
+    alias Indexer.Fetcher.TokenBalance.Current, as: TokenBalanceCurrent
+    alias Indexer.Fetcher.TokenBalance.Historical, as: TokenBalanceHistorical
+
     defp start_token_balance_fetcher(json_rpc_named_arguments) do
       TokenBalanceHistorical.Supervisor.Case.start_supervised!(json_rpc_named_arguments: json_rpc_named_arguments)
       TokenBalanceCurrent.Supervisor.Case.start_supervised!(json_rpc_named_arguments: json_rpc_named_arguments)

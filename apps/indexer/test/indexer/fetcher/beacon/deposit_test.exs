@@ -3,18 +3,19 @@ defmodule Indexer.Fetcher.Beacon.DepositTest do
   use EthereumJSONRPC.Case
   use Explorer.DataCase, async: false
 
-  import ExUnit.CaptureLog, only: [capture_log: 1]
   import Mox
-  import Ecto.Query
-
-  alias Explorer.Chain.Beacon.Deposit
-  alias Indexer.Fetcher.Beacon.Deposit.Supervisor, as: DepositSupervisor
-  alias Indexer.Fetcher.Beacon.Deposit, as: DepositFetcher
 
   setup :verify_on_exit!
   setup :set_mox_global
 
   if Application.compile_env(:explorer, :chain_type) == :ethereum do
+    import ExUnit.CaptureLog, only: [capture_log: 1]
+    import Ecto.Query
+
+    alias Explorer.Chain.Beacon.Deposit
+    alias Indexer.Fetcher.Beacon.Deposit.Supervisor, as: DepositSupervisor
+    alias Indexer.Fetcher.Beacon.Deposit, as: DepositFetcher
+
     setup do
       initial_supervisor_env = Application.get_env(:indexer, DepositSupervisor)
       initial_chain_id = Application.get_env(:indexer, :chain_id)

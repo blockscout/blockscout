@@ -32,7 +32,6 @@ defmodule Explorer.Application do
 
   alias Explorer.Chain.Cache.AddressTags, as: AddressTagsCache
   alias Explorer.Chain.Cache.ContractMethods, as: ContractMethodsCache
-  alias Explorer.Chain.Optimism.InteropMessage, as: OptimismInteropMessage
   alias Explorer.Chain.Supply.RSK
 
   alias Explorer.Market.MarketHistoryCache
@@ -40,6 +39,7 @@ defmodule Explorer.Application do
   alias Explorer.Prometheus.Instrumenter
   alias Explorer.Repo.PrometheusLogger
   alias Explorer.Stats.HotSmartContractsCache
+  alias Explorer.Utility.AddressIdToAddressHash.Cache, as: AddressIdToAddressHashCache
   alias Explorer.Utility.Hammer
   alias Oban.Telemetry, as: ObanTelemetry
   alias Utils.ConfigHelper
@@ -144,6 +144,7 @@ defmodule Explorer.Application do
   defp configurable_children do
     configurable_children_set =
       [
+        configure_address_id_to_address_hash_cache(),
         configure(Explorer.Chain.Health.Monitor),
         only_in_mode(Explorer.SmartContract.SolcDownloader, :api),
         only_in_mode(Explorer.SmartContract.VyperDownloader, :api),
@@ -244,7 +245,6 @@ defmodule Explorer.Application do
           :shibarium
         ])
         |> only_in_mode(:indexer),
-        configure_chain_type_dependent_con_cache(),
         Explorer.Migrator.SanitizeDuplicatedLogIndexLogs
         |> configure_mode_dependent_process(:indexer)
         |> configure_chain_type_dependent_process([
@@ -418,15 +418,11 @@ defmodule Explorer.Application do
           :indexer
         ),
         configure_mode_dependent_process(
-          Explorer.Migrator.HeavyDbIndexOperation.CreateTokensOrdMcapFiatHolderNameIndex,
+          Explorer.Migrator.HeavyDbIndexOperation.CreateTokensNoMarketDataHolderCountNameHashIndex,
           :indexer
         ),
         configure_mode_dependent_process(
-          Explorer.Migrator.HeavyDbIndexOperation.CreateTokensOrdFiatHolderNameIndex,
-          :indexer
-        ),
-        configure_mode_dependent_process(
-          Explorer.Migrator.HeavyDbIndexOperation.CreateTokensOrdHolderNameIndex,
+          Explorer.Migrator.HeavyDbIndexOperation.CreateTokensMarketDataPartialIndex,
           :indexer
         ),
         configure_mode_dependent_process(
@@ -670,17 +666,8 @@ defmodule Explorer.Application do
     end
   end
 
-  defp configure_chain_type_dependent_con_cache do
-    case Application.get_env(:explorer, :chain_type) do
-      :optimism ->
-        [
-          con_cache_child_spec(OptimismInteropMessage.interop_instance_api_url_to_public_key_cache()),
-          con_cache_child_spec(OptimismInteropMessage.interop_chain_id_to_instance_info_cache())
-        ]
-
-      _ ->
-        []
-    end
+  defp configure_address_id_to_address_hash_cache do
+    if AddressIdToAddressHashCache.enabled?(), do: AddressIdToAddressHashCache, else: []
   end
 
   defp configure_mode_dependent_process(process, mode) do

@@ -69,6 +69,7 @@ config :explorer, Explorer.Repo.Account,
 
 for repo <- [
       Explorer.Repo.Arbitrum,
+      Explorer.Repo.Bera,
       Explorer.Repo.Beacon,
       Explorer.Repo.Blackfort,
       Explorer.Repo.BridgedTokens,
@@ -84,8 +85,7 @@ for repo <- [
       Explorer.Repo.Stability,
       Explorer.Repo.Suave,
       Explorer.Repo.Zilliqa,
-      Explorer.Repo.ZkSync,
-      Explorer.Repo.Neon
+      Explorer.Repo.ZkSync
     ] do
   config :explorer, repo,
     database: database,

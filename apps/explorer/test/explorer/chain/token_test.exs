@@ -4,7 +4,7 @@ defmodule Explorer.Chain.TokenTest do
 
   import Explorer.Factory
 
-  alias Explorer.Chain.{Address, Token}
+  alias Explorer.Chain.{Address, Hash, Token}
   alias Explorer.Repo
 
   describe "cataloged_tokens/0" do
@@ -150,6 +150,97 @@ defmodule Explorer.Chain.TokenTest do
     end
   end
 
+  describe "update/2 with total supply" do
+    defp stored_supply(token) do
+      stored = Repo.get_by!(Token, contract_address_hash: token.contract_address_hash)
+      {stored.total_supply && Decimal.to_integer(stored.total_supply), stored.total_supply_updated_at_block}
+    end
+
+    test "a pinned read stores the value with its block" do
+      token = insert(:token, total_supply: 100, total_supply_updated_at_block: 5)
+
+      assert {:ok, _} = Token.update(token, %{total_supply: 90, total_supply_updated_at_block: 11})
+
+      assert stored_supply(token) == {90, 11}
+    end
+
+    test "an unpinned read with a new value clears the block" do
+      token = insert(:token, total_supply: 100, total_supply_updated_at_block: 5)
+
+      assert {:ok, _} = Token.update(token, %{total_supply: 90})
+
+      assert stored_supply(token) == {90, nil}
+    end
+
+    test "an unpinned read returning the loaded value keeps the stored pair" do
+      token = insert(:token, total_supply: 100, total_supply_updated_at_block: 5)
+
+      assert {:ok, _} = Token.update(token, %{total_supply: 100})
+
+      assert stored_supply(token) == {100, 5}
+    end
+
+    test "an unpinned write after an overlapping pinned write does not keep the pinned block" do
+      # both processes load the token at {80, 5}; the periodic updater reads 100
+      # at "latest", then the on-demand refresh reads 90 at block 11 and stores
+      # it, and only then the periodic updater writes its value
+      loaded = insert(:token, total_supply: 80, total_supply_updated_at_block: 5)
+
+      assert {:ok, _} = Token.update(loaded, %{total_supply: 90, total_supply_updated_at_block: 11})
+      assert stored_supply(loaded) == {90, 11}
+
+      assert {:ok, _} = Token.update(loaded, %{total_supply: 100})
+      assert stored_supply(loaded) == {100, nil}
+    end
+
+    test "a pinned write writes both fields even when they match the loaded token" do
+      # the loaded token is {100, 5}; meanwhile an unpinned write stored {110, nil}
+      loaded = insert(:token, total_supply: 100, total_supply_updated_at_block: 5)
+      assert {:ok, _} = Token.update(loaded, %{total_supply: 110})
+
+      assert {:ok, _} = Token.update(loaded, %{total_supply: 100, total_supply_updated_at_block: 5})
+
+      assert stored_supply(loaded) == {100, 5}
+    end
+
+    test "a pinned write of an earlier block does not replace a later one" do
+      # both processes load the token at {80, 5}; the periodic updater reads 100
+      # at block 12 and stores it, then the slower on-demand refresh, which read
+      # 90 at block 11, writes
+      loaded = insert(:token, total_supply: 80, total_supply_updated_at_block: 5)
+
+      assert {:ok, _} = Token.update(loaded, %{total_supply: 100, total_supply_updated_at_block: 12})
+
+      assert {:ok, returned} = Token.update(loaded, %{total_supply: 90, total_supply_updated_at_block: 11})
+
+      assert stored_supply(loaded) == {100, 12}
+      # the caller gets the stored pair, not the one it tried to write
+      assert Decimal.to_integer(returned.total_supply) == 100
+      assert returned.total_supply_updated_at_block == 12
+    end
+
+    test "a pinned write of the same block replaces the stored value" do
+      loaded = insert(:token, total_supply: 80, total_supply_updated_at_block: 12)
+
+      assert {:ok, _} = Token.update(loaded, %{total_supply: 100, total_supply_updated_at_block: 12})
+
+      assert stored_supply(loaded) == {100, 12}
+    end
+
+    test "an outdated pinned write still applies the other fields" do
+      loaded = insert(:token, total_supply: 80, total_supply_updated_at_block: 5, decimals: 6)
+
+      assert {:ok, _} = Token.update(loaded, %{total_supply: 100, total_supply_updated_at_block: 12})
+
+      assert {:ok, returned} =
+               Token.update(loaded, %{total_supply: 90, total_supply_updated_at_block: 11, decimals: 18})
+
+      assert stored_supply(loaded) == {100, 12}
+      assert Decimal.to_integer(returned.decimals) == 18
+      assert Decimal.to_integer(Repo.get_by!(Token, contract_address_hash: loaded.contract_address_hash).decimals) == 18
+    end
+  end
+
   describe "list_top/2" do
     test "returns market data with enabled token fetcher" do
       old_source_env = Application.get_env(:explorer, Explorer.Market.Source)
@@ -186,51 +277,6 @@ defmodule Explorer.Chain.TokenTest do
       market_data = Token.list_top(nil)
 
       assert Enum.all?(market_data, fn token -> is_nil(token.fiat_value) end)
-    end
-
-    test "finds token by contract address hash" do
-      token = insert(:token, name: "Token that we search for", symbol: "ATK")
-      insert(:token)
-      insert(:token)
-      insert(:token)
-
-      address_hash_string = to_string(token.contract_address_hash)
-
-      results = Token.list_top(address_hash_string)
-
-      assert [%{name: "Token that we search for"}] = results
-    end
-
-    test "finds token by contract address hash when given mixed-case address" do
-      contract_address = insert(:contract_address, hash: "0xdAC17F958D2ee523a2206206994597C13D831ec7")
-      insert(:token, contract_address: contract_address, name: "Token that we search for", symbol: "ATK")
-      insert(:token)
-      insert(:token)
-      insert(:token)
-
-      results = Token.list_top("0xDAC17F958D2EE523A2206206994597C13D831EC7")
-
-      assert [%{name: "Token that we search for"}] = results
-    end
-
-    test "returns empty when searching with a valid address hash format that has no token" do
-      insert(:token, name: "Some Token", symbol: "STK")
-      non_existent_hash = "0xf000000000000000000000000000000000000000"
-
-      results = Token.list_top(non_existent_hash)
-
-      assert Enum.empty?(results)
-    end
-
-    test "falls back to full-text search for invalid address hash format" do
-      insert(:token, name: "0xINVALID_HEX Token", symbol: "IHT")
-      insert(:token)
-      insert(:token)
-      insert(:token)
-
-      results = Token.list_top("0xINVALID_HEX")
-
-      assert [%{name: "0xINVALID_HEX Token"}] = results
     end
   end
 
@@ -274,6 +320,62 @@ defmodule Explorer.Chain.TokenTest do
         )
 
       assert Token.effective_ui_multiplier(token) == @two
+    end
+  end
+
+  describe "list_top/2 with a search filter" do
+    setup do
+      contract_address = insert(:contract_address, hash: "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed")
+      target = insert(:token, contract_address: contract_address, name: "Searched Coin", symbol: "SEARCHED")
+      other = insert(:token, name: "Unrelated Coin", symbol: "UNRELATED")
+
+      %{target: target, other: other}
+    end
+
+    test "matches the contract address hash regardless of its letter case", %{target: target} do
+      for filter <- [
+            "0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed",
+            "0x5aAeb6053F3E94C9b9A09f33669435E7Ef1BeAed",
+            "0x5AAEB6053F3E94C9B9A09F33669435E7EF1BEAED",
+            "  0x5aaeb6053f3e94c9b9a09f33669435e7ef1beaed \n"
+          ] do
+        assert [%Token{contract_address_hash: hash}] = Token.list_top(filter)
+        assert hash == target.contract_address_hash, "no match for #{inspect(filter)}"
+      end
+    end
+
+    test "matches nothing for an address hash no token is deployed at" do
+      assert Token.list_top("0x" <> String.duplicate("ab", 20)) == []
+    end
+
+    test "full-text searches 0x-prefixed input that is not an address hash" do
+      %Token{contract_address_hash: hash} = insert(:token, name: "0xBridged Coin", symbol: "XBC")
+
+      assert [%Token{contract_address_hash: ^hash}] = Token.list_top("0xBridged")
+    end
+
+    test "full-text searches 20-byte input instead of reading it as raw address bytes" do
+      name = "Twenty Char Token AB"
+      assert byte_size(name) == Hash.Address.byte_count()
+      %Token{contract_address_hash: hash} = insert(:token, name: name, symbol: "TCT")
+
+      assert [%Token{contract_address_hash: ^hash}] = Token.list_top(name)
+    end
+
+    test "full-text searches 0x-prefixed 20-byte input with surrounding whitespace" do
+      name = "0xEighteen Chars ABC"
+      assert byte_size(name) == Hash.Address.byte_count()
+      %Token{contract_address_hash: hash} = insert(:token, name: name, symbol: "ETC")
+
+      assert [%Token{contract_address_hash: ^hash}] = Token.list_top("  #{name} \n")
+    end
+
+    test "does not filter for blank input", %{target: target, other: other} do
+      expected = Enum.sort([target.contract_address_hash, other.contract_address_hash])
+
+      for filter <- ["", "   ", nil] do
+        assert filter |> Token.list_top() |> Enum.map(& &1.contract_address_hash) |> Enum.sort() == expected
+      end
     end
   end
 end

@@ -5,43 +5,43 @@ defmodule Indexer.Fetcher.Stability.ValidatorTest do
 
   import Mox
 
-  alias Explorer.Chain.Stability.Validator, as: ValidatorStability
-  alias EthereumJSONRPC.Encoder
-
   setup :verify_on_exit!
   setup :set_mox_global
 
-  @accepts_list_of_addresses %{
-    "type" => "function",
-    "stateMutability" => "view",
-    "payable" => false,
-    "outputs" => [%{"type" => "address[]", "name" => "", "internalType" => "address[]"}],
-    "name" => "getActiveValidatorList",
-    "inputs" => [%{"type" => "address[]", "name" => "", "internalType" => "address[]"}]
-  }
-
-  @accepts_integer %{
-    "type" => "function",
-    "stateMutability" => "view",
-    "payable" => false,
-    "outputs" => [
-      %{
-        "internalType" => "uint256",
-        "name" => "",
-        "type" => "uint256"
-      }
-    ],
-    "name" => "getActiveValidatorList",
-    "inputs" => [
-      %{
-        "internalType" => "uint256",
-        "name" => "",
-        "type" => "uint256"
-      }
-    ]
-  }
-
   if Application.compile_env(:explorer, :chain_type) == :stability do
+    alias EthereumJSONRPC.Encoder
+    alias Explorer.Chain.Stability.Validator, as: ValidatorStability
+
+    @accepts_list_of_addresses %{
+      "type" => "function",
+      "stateMutability" => "view",
+      "payable" => false,
+      "outputs" => [%{"type" => "address[]", "name" => "", "internalType" => "address[]"}],
+      "name" => "getActiveValidatorList",
+      "inputs" => [%{"type" => "address[]", "name" => "", "internalType" => "address[]"}]
+    }
+
+    @accepts_integer %{
+      "type" => "function",
+      "stateMutability" => "view",
+      "payable" => false,
+      "outputs" => [
+        %{
+          "internalType" => "uint256",
+          "name" => "",
+          "type" => "uint256"
+        }
+      ],
+      "name" => "getActiveValidatorList",
+      "inputs" => [
+        %{
+          "internalType" => "uint256",
+          "name" => "",
+          "type" => "uint256"
+        }
+      ]
+    }
+
     describe "check update_validators_list" do
       test "deletes absent validators" do
         _validator = insert(:validator_stability)
