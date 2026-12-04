@@ -19,7 +19,9 @@ defmodule BlockScoutWeb.Notifiers.TransactionFeed do
   The rendering is done in this process rather than in the process that handles
   the chain events, since its cost grows with the number of transactions and it
   must not delay the other broadcasts (the blocks, first of all). The hand-overs
-  are handled one by one, which keeps the order of the messages.
+  are handled one by one, which keeps the order of the messages. If more than
+  100 of them are waiting, the oldest ones are dropped: the feed is a
+  best-effort stream.
   """
 
   use GenServer
@@ -29,6 +31,9 @@ defmodule BlockScoutWeb.Notifiers.TransactionFeed do
     batch_size: [:block_scout_web, [BlockScoutWeb.Notifier, :transaction_broadcast_batch_size]]
 
   require Logger
+
+  # The number of hand-overs allowed to wait for rendering
+  @max_queue_length 100
 
   alias BlockScoutWeb.{Endpoint, Notifier}
   alias Explorer.Chain.Transaction
@@ -80,6 +85,27 @@ defmodule BlockScoutWeb.Notifiers.TransactionFeed do
 
   @impl GenServer
   def handle_cast({:broadcast, transactions, topic, event}, state) do
+    # The hand-overs wait in the mailbox of the process. If they come faster
+    # than they are rendered, the oldest of them are dropped rather than kept
+    # in memory and pushed with a growing delay.
+    if queue_length() > @max_queue_length do
+      Logger.warning(fn ->
+        "Dropped #{length(transactions)} transactions of #{topic} topic: the feed is more than " <>
+          "#{@max_queue_length} hand-overs behind"
+      end)
+    else
+      broadcast_chunks(transactions, topic, event)
+    end
+
+    {:noreply, state}
+  end
+
+  defp queue_length do
+    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
+    length
+  end
+
+  defp broadcast_chunks(transactions, topic, event) do
     transactions
     # The messages go from the oldest transactions to the newest ones. Pending
     # transactions have neither a block number nor an index, and the sorting is
@@ -87,33 +113,57 @@ defmodule BlockScoutWeb.Notifiers.TransactionFeed do
     |> Enum.sort_by(&{&1.block_number, &1.index})
     |> Enum.chunk_every(batch_size())
     |> Enum.each(&broadcast_chunk(&1, topic, event))
-
-    {:noreply, state}
   end
 
   # The subscribers are checked for every chunk, since the last of them may
   # leave while the previous chunks of a big hand-over are being rendered.
   defp broadcast_chunk(transactions, topic, event) do
     if has_subscribers?(topic) do
-      {duration, rendered_transactions} = :timer.tc(fn -> Notifier.render_transactions_for_broadcast(transactions) end)
-
-      Endpoint.local_broadcast(topic, event, %{transactions: rendered_transactions})
-
-      Logger.debug(fn ->
-        "Pushed #{length(transactions)} transactions to #{topic} topic, rendered in #{div(duration, 1000)} ms"
-      end)
+      transactions |> render() |> push(transactions, topic, event)
     end
-  rescue
-    # A chunk that cannot be rendered is skipped: the feed is a best-effort
-    # stream, and a restart of the process would drop the transactions that are
-    # already waiting in its mailbox.
-    error ->
-      Logger.error(fn ->
-        [
-          "Failed to push #{length(transactions)} transactions to #{topic} topic: ",
-          Exception.format(:error, error, __STACKTRACE__)
-        ]
+  end
+
+  defp push({:ok, {duration, rendered_transactions}}, transactions, topic, event) do
+    Endpoint.local_broadcast(topic, event, %{transactions: rendered_transactions})
+
+    Logger.debug(fn ->
+      "Pushed #{length(transactions)} transactions to #{topic} topic, rendered in #{div(duration, 1000)} ms"
+    end)
+  end
+
+  # A chunk that cannot be rendered is skipped: the feed is a best-effort
+  # stream, and a restart of the process would drop the transactions that are
+  # already waiting in its mailbox.
+  defp push({:exit, reason}, transactions, topic, _event) do
+    Logger.error(fn ->
+      [
+        "Failed to push #{length(transactions)} transactions to #{topic} topic: ",
+        Exception.format_exit(reason)
+      ]
+    end)
+  end
+
+  # Renders in a task that is not linked to the feed process. A failure of the
+  # rendering is not always an exception that could be rescued here: `Repo`
+  # preloads the associations in tasks linked to their caller, hence a failed
+  # query of a preload kills the caller with an exit signal. The task takes it
+  # instead of the feed process, which only gets the reason.
+  #
+  # Every transaction of the chain gets here, so the token transfers, whose
+  # number per transaction is unbounded, are not loaded. A full chunk asks the
+  # microservices about far more addresses than an address topic does, hence
+  # the enrichment timeout follows the size of the chunk.
+  defp render(transactions) do
+    Explorer.TaskSupervisor
+    |> Task.Supervisor.async_nolink(fn ->
+      :timer.tc(fn ->
+        Notifier.render_transactions_for_broadcast(transactions,
+          preload_token_transfers?: false,
+          scale_enrichment_timeout?: true
+        )
       end)
+    end)
+    |> Task.yield(:infinity)
   end
 
   defp has_subscribers?(topic) do

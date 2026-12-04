@@ -81,6 +81,8 @@ defmodule BlockScoutWeb.Notifier do
   import Explorer.Chain.SmartContract.Proxy.Models.Implementation, only: [proxy_implementations_association: 0]
 
   @check_broadcast_sequence_period 500
+  # The number of items the transaction broadcast enrichment timeout is meant for
+  @enrichment_timeout_batch_size 20
   @api_true [api?: true]
 
   case @chain_type do
@@ -753,11 +755,22 @@ defmodule BlockScoutWeb.Notifier do
   # addresses the same way as the item loaded by the page. Both microservices
   # are asked once per broadcast batch, whatever the number of addresses, and
   # the batch goes out without the enrichment if they do not answer in time.
-  defp maybe_preload_participants_enrichment(items, entity_kind) do
+  #
+  # The timeout suits a batch of up to `@enrichment_timeout_batch_size` items.
+  # With `scale_timeout?` it grows with the size of the batch, since a single
+  # request asks about the addresses of all its items.
+  defp maybe_preload_participants_enrichment(items, entity_kind, scale_timeout? \\ false) do
     if transaction_broadcast_enrichment_disabled?() do
       items
     else
-      maybe_preload_ens_and_metadata(items, entity_kind, timeout: transaction_broadcast_enrichment_timeout())
+      timeout_factor =
+        if scale_timeout?,
+          do: items |> length() |> Kernel./(@enrichment_timeout_batch_size) |> ceil() |> max(1),
+          else: 1
+
+      maybe_preload_ens_and_metadata(items, entity_kind,
+        timeout: transaction_broadcast_enrichment_timeout() * timeout_factor
+      )
     end
   end
 
@@ -870,20 +883,44 @@ defmodule BlockScoutWeb.Notifier do
   ## Parameters
   - `transactions`: The transactions as they come with the `:transactions`
     chain event, i.e. with no associations loaded.
+  - `options`: A keyword list of options:
+    - `:preload_token_transfers?` - whether to preload the token transfers of
+      the transactions. Defaults to `true`. The list items do not include the
+      transfers, only the `token_transfer` entry of `transaction_types` depends
+      on them, and the number of transfers of a transaction is unbounded. With
+      `false` that entry is derived from a single existence check instead, so
+      the rendered items are the same.
+    - `:scale_enrichment_timeout?` - whether the time given to the BENS and
+      Metadata microservices grows with the number of transactions (the
+      configured timeout per every 20 of them). Defaults to `false`: the
+      timeout is the configured one whatever the length of the list.
 
   ## Returns
   - The list of rendered transactions, in the order of `transactions`.
   """
-  @spec render_transactions_for_broadcast([Transaction.t()]) :: [map()]
-  def render_transactions_for_broadcast(transactions) do
+  @spec render_transactions_for_broadcast([Transaction.t()],
+          preload_token_transfers?: boolean(),
+          scale_enrichment_timeout?: boolean()
+        ) :: [map()]
+  def render_transactions_for_broadcast(transactions, options \\ []) do
+    preload_token_transfers? = Keyword.get(options, :preload_token_transfers?, true)
+    scale_enrichment_timeout? = Keyword.get(options, :scale_enrichment_timeout?, false)
+
     TransactionView.render("transactions.json", %{
       transactions:
         transactions
-        |> Repo.preload(transaction_broadcast_associations())
+        |> Repo.preload(transaction_broadcast_associations(preload_token_transfers?))
+        |> maybe_put_has_token_transfers(preload_token_transfers?)
         |> preload_participants(@transaction_address_fields)
-        |> maybe_preload_participants_enrichment(:transactions),
+        |> maybe_preload_participants_enrichment(:transactions, scale_enrichment_timeout?),
       conn: nil
     })
+  end
+
+  defp maybe_put_has_token_transfers(transactions, true), do: transactions
+
+  defp maybe_put_has_token_transfers(transactions, false) do
+    if API_V2.enabled?(), do: Transaction.put_has_token_transfers(transactions), else: transactions
   end
 
   # TODO: delete this function when old UI becomes deprecated
@@ -907,8 +944,8 @@ defmodule BlockScoutWeb.Notifier do
     end
   end
 
-  defp transaction_broadcast_associations do
-    if API_V2.enabled?(),
+  defp transaction_broadcast_associations(preload_token_transfers?) do
+    if API_V2.enabled?() and preload_token_transfers?,
       do: [
         :block,
         {:token_transfers, [token: Reputation.reputation_association()]} | @chain_type_transaction_associations

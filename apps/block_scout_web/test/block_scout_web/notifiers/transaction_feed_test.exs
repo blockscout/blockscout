@@ -10,7 +10,7 @@ defmodule BlockScoutWeb.Notifiers.TransactionFeedTest do
   alias BlockScoutWeb.Notifier
   alias BlockScoutWeb.Notifiers.TransactionFeed
   alias BlockScoutWeb.V2.UserSocket
-  alias Explorer.Chain.Transaction
+  alias Explorer.Chain.{Block, Transaction}
   alias Explorer.Repo
   alias Phoenix.Socket.Broadcast
 
@@ -53,6 +53,8 @@ defmodule BlockScoutWeb.Notifiers.TransactionFeedTest do
       @endpoint.subscribe(address_topic)
 
       [transaction] = collated_transactions(1, to_address: address)
+      # The feed does not load the token transfers, though its item is the same
+      insert_token_transfers(transaction, 2)
 
       Notifier.handle_event({:chain_event, :transactions, :realtime, [transaction]})
 
@@ -64,6 +66,7 @@ defmodule BlockScoutWeb.Notifiers.TransactionFeedTest do
 
       assert feed_item["hash"] == transaction.hash
       assert feed_item["block_number"] == transaction.block_number
+      assert :token_transfer in feed_item["transaction_types"]
       assert feed_item == address_item
     end
 
@@ -161,6 +164,32 @@ defmodule BlockScoutWeb.Notifiers.TransactionFeedTest do
     end
   end
 
+  test "drops the oldest hand-overs when too many of them are waiting" do
+    @endpoint.subscribe(@feed_topic)
+    [transaction] = collated_transactions(1)
+
+    :sys.suspend(TransactionFeed)
+    for _ <- 1..103, do: TransactionFeed.broadcast([transaction], @feed_topic, "transaction")
+
+    log =
+      capture_log(fn ->
+        :sys.resume(TransactionFeed)
+        :sys.get_state(TransactionFeed)
+      end)
+
+    # 102 and 101 hand-overs are waiting behind the first two of them. The
+    # third one is dropped as well if the call above is already in the mailbox.
+    dropped = (log |> String.split("Dropped 1 transactions of #{@feed_topic} topic") |> length()) - 1
+    assert dropped in [2, 3]
+
+    for _ <- 1..(103 - dropped) do
+      assert_receive %Broadcast{topic: @feed_topic, event: "transaction", payload: %{transactions: [_]}},
+                     :timer.seconds(5)
+    end
+
+    refute_receive %Broadcast{topic: @feed_topic}, 100
+  end
+
   test "feed topic gets nothing unless the transactions are broadcast" do
     # Subscribes directly, bypassing the join that is rejected in this mode
     @endpoint.subscribe(@feed_topic)
@@ -183,6 +212,27 @@ defmodule BlockScoutWeb.Notifiers.TransactionFeedTest do
     assert Enum.frequencies(batch_query_sources) == Enum.frequencies(transaction_query_sources)
   end
 
+  test "rendering for the feed does not load the token transfers" do
+    [with_transfers, without_transfers] = collated_transactions(2)
+    pending = :transaction |> insert() |> without_associations()
+    insert_token_transfers(with_transfers, 3)
+
+    {items, query_sources} =
+      with_query_sources(fn ->
+        Notifier.render_transactions_for_broadcast([with_transfers, without_transfers, pending],
+          preload_token_transfers?: false
+        )
+      end)
+
+    refute "token_transfers" in query_sources
+    refute "tokens" in query_sources
+
+    assert [true, false, false] == Enum.map(items, &(:token_transfer in &1["transaction_types"]))
+
+    assert items ==
+             Notifier.render_transactions_for_broadcast([with_transfers, without_transfers, pending])
+  end
+
   defp configure(options) do
     old_notifier = Application.get_env(:block_scout_web, Notifier, [])
     Application.put_env(:block_scout_web, Notifier, Keyword.merge(old_notifier, options))
@@ -198,6 +248,14 @@ defmodule BlockScoutWeb.Notifiers.TransactionFeedTest do
       |> with_block(block, index: index)
       |> without_associations()
     end
+  end
+
+  defp insert_token_transfers(transaction, count) do
+    insert_list(count, :token_transfer,
+      transaction: transaction,
+      block: Repo.get!(Block, transaction.block_hash),
+      block_number: transaction.block_number
+    )
   end
 
   # The transactions of a chain event come without loaded associations
