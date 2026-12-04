@@ -64,12 +64,14 @@ defmodule Explorer.Chain.Cache.KnownAssets do
   """
   @spec index() :: Context.known_assets() | nil
   def index do
-    if loaded?() do
-      [{@loaded_key, index}] = :ets.lookup(@cache_name, @loaded_key)
-      index
-    else
-      nil
+    # `loaded?/0` says nothing about the next instant: the table goes away with
+    # its owner, so the lookup itself has to cope with a missing or empty table
+    case loaded?() && :ets.lookup(@cache_name, @loaded_key) do
+      [{@loaded_key, index}] -> index
+      _ -> nil
     end
+  rescue
+    ArgumentError -> nil
   end
 
   @doc """

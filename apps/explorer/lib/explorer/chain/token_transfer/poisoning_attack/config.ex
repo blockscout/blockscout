@@ -100,7 +100,7 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.Config do
       ignored_addresses: address_list(env[:ignored_addresses]),
       known_assets_override: known_assets(env[:known_assets_override]),
       recipients_cache_ttl: integer(env[:recipients_cache_ttl], :timer.minutes(10)),
-      known_assets_update_interval: integer(env[:known_assets_update_interval], :timer.hours(1)),
+      known_assets_update_interval: positive_integer(env[:known_assets_update_interval], :timer.hours(1)),
       actions_enabled: env[:actions_enabled] != false,
       reporter: reporter(env[:reporter])
     }
@@ -108,6 +108,9 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.Config do
 
   defp reporter(module) when is_atom(module) and not is_nil(module), do: module
   defp reporter(_), do: LocalReporter
+
+  defp positive_integer(value, _default) when is_integer(value) and value > 0, do: value
+  defp positive_integer(_value, default), do: default
 
   defp integer(value, _default) when is_integer(value), do: value
   defp integer(_value, default), do: default
