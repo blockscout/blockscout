@@ -167,7 +167,7 @@ defmodule Explorer.Migrator.SanitizeErc404TokensTest do
       MigrationStatus.set_status(@migration_name, "started")
 
       MigrationStatus.update_meta(@migration_name, %{
-        "last_processed" => [to_string(processed_token.contract_address_hash), "calls"]
+        "last_processed_hash" => to_string(processed_token.contract_address_hash)
       })
 
       expect_erc404_calls(%{result: @uint_one})

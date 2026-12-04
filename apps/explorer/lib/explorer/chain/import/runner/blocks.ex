@@ -39,6 +39,7 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
   alias Explorer.Chain.Import.Runner.Address.CurrentTokenBalances
   alias Explorer.Chain.Import.Runner.{Addresses, TokenInstances, Tokens}
   alias Explorer.Chain.InternalTransaction.DeleteQueue, as: InternalTransactionDeleteQueue
+  alias Explorer.Chain.Token.Erc404
   alias Explorer.Chain.Zilliqa.Zrc2.TokenTransfer, as: Zrc2TokenTransfer
   alias Explorer.Prometheus.Instrumenter
   alias Explorer.Repo, as: ExplorerRepo
@@ -1231,6 +1232,13 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
 
   defp insert_derived_address_current_token_balances(repo, current_token_balances, %{timeout: timeout} = options) do
     timestamps = Import.timestamps()
+
+    # The restored balances carry the type of the historical ones they are
+    # derived from, which can still be the legacy one of a token retyped to
+    # ERC-404, see `Explorer.Chain.Token.Erc404`. No token row is locked by this
+    # transaction yet, so the advisory lock is taken in the same order as by the
+    # retyping.
+    current_token_balances = Erc404.normalize_imported_token_balances(repo, current_token_balances)
 
     result =
       CurrentTokenBalances.insert_changes_list_with_and_without_token_id(

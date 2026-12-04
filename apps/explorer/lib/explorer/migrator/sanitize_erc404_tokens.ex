@@ -19,9 +19,11 @@ defmodule Explorer.Migrator.SanitizeErc404Tokens do
     retyped to ERC-404 are candidates as well, so that an interrupted conversion
     is completed, see `Explorer.Chain.Token.Erc404.conversion_pending?/1`.
 
-  The candidates are found again whenever the migration starts, in the same
-  order, and the migration state keeps the last processed one, so an
-  interrupted migration resumes from the token it stopped at. A token whose
+  The candidates are found again whenever the migration starts and are processed
+  in the order of their addresses, and the migration state keeps the address of
+  the last processed one, so an interrupted migration resumes from the token it
+  stopped at. The order does not depend on how a candidate was found: a token
+  can emit its first dedicated event, or have it indexed, between two runs. A token whose
   contract calls kept failing on the node side is skipped: to re-run the
   migration, delete the `sanitize_erc404_tokens` record from the
   `migration_status` table.
@@ -53,6 +55,12 @@ defmodule Explorer.Migrator.SanitizeErc404Tokens do
   # candidates which have to be confirmed by the contract calls
   @by_calls "calls"
 
+  # The migration state key of the address of the last processed candidate. The
+  # state of a migration interrupted while the cursor was a `[address, source]`
+  # pair under "last_processed" has no such key, so that migration starts over,
+  # which is safe: the conversion only touches the rows not converted yet.
+  @cursor_key "last_processed_hash"
+
   # the process dictionary key of the candidates found on start
   @candidates_key :sanitize_erc404_tokens_candidates
 
@@ -67,16 +75,16 @@ defmodule Explorer.Migrator.SanitizeErc404Tokens do
   # candidate only.
   @impl FillingMigration
   def last_unprocessed_identifiers(state) do
-    cursor = state["last_processed"]
+    cursor = state[@cursor_key]
 
     {identifiers, _rest} =
       candidates()
-      |> Enum.drop_while(&(not is_nil(cursor) and order_key(&1) <= order_key(cursor)))
+      |> Enum.drop_while(&(not is_nil(cursor) and order_key(&1) <= cursor))
       |> Enum.split(batch_size() * concurrency())
 
     case List.last(identifiers) do
       nil -> {[], state}
-      last_identifier -> {identifiers, Map.put(state, "last_processed", last_identifier)}
+      last_identifier -> {identifiers, Map.put(state, @cursor_key, order_key(last_identifier))}
     end
   end
 
@@ -117,10 +125,11 @@ defmodule Explorer.Migrator.SanitizeErc404Tokens do
     end
   end
 
-  # The candidates found by the events go first, each group is ordered by the
-  # token address. The lowercase hex strings sort the same way as the addresses.
-  defp order_key([contract_address_hash_string, @by_events]), do: {0, contract_address_hash_string}
-  defp order_key([contract_address_hash_string, @by_calls]), do: {1, contract_address_hash_string}
+  # The candidates are ordered by the token address alone, whichever way they
+  # were found: the source of a candidate can change between two runs, and a
+  # cursor that depended on it would skip the candidate. The lowercase hex
+  # strings sort the same way as the addresses.
+  defp order_key([contract_address_hash_string, _source]), do: contract_address_hash_string
 
   defp find_candidates do
     by_events = tokens_by_events()
@@ -128,7 +137,8 @@ defmodule Explorer.Migrator.SanitizeErc404Tokens do
 
     by_calls = Enum.reject(tokens_with_decimals(), &MapSet.member?(by_events_set, &1))
 
-    Enum.map(by_events, &[to_string(&1), @by_events]) ++ Enum.map(by_calls, &[to_string(&1), @by_calls])
+    (Enum.map(by_events, &[to_string(&1), @by_events]) ++ Enum.map(by_calls, &[to_string(&1), @by_calls]))
+    |> Enum.sort_by(&order_key/1)
   end
 
   # The emitters of `ERC20Transfer` and `ERC721Transfer` logs, found through the

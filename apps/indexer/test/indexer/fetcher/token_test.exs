@@ -181,9 +181,9 @@ defmodule Indexer.Fetcher.TokenTest do
 
         assert TokenFetcher.run([contract_address_hash], json_rpc_named_arguments) == :ok
 
-        decimals = Decimal.new(18)
-
-        assert {:ok, %Token{type: "ERC-721", decimals: ^decimals, cataloged: true}} =
+        # the classification is inconclusive, so the decimals are not stored: the
+        # token updater hands the token back once it reads them
+        assert {:ok, %Token{type: "ERC-721", decimals: nil, cataloged: true}} =
                  Chain.token_from_address_hash(contract_address_hash)
 
         # an uncataloged token would be picked up again right away

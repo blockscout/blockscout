@@ -268,9 +268,11 @@ defmodule Explorer.Chain.Token.Erc404 do
   end
 
   # The exclusive advisory lock waits for the imports which might have read the
-  # old token type, see `legacy_erc404_token_hashes/2`. It is taken only when
-  # there is a legacy type to change: the imports of a token already stored as
-  # ERC-404 one read the right type.
+  # old token type, see `legacy_erc404_token_hashes/2`. It is taken even when
+  # the token is already stored as an ERC-404 one: the token import retypes a
+  # token whose dedicated event it meets without this lock, so an import which
+  # read the legacy type before that can still be in flight, and would commit
+  # its legacy rows after the conversion swept the token.
   #
   # A waiting exclusive request holds back every new shared one, so a blocking
   # request would pause the token imports of the whole chain until the slowest
@@ -283,7 +285,7 @@ defmodule Explorer.Chain.Token.Erc404 do
     legacy_token_query =
       from(t in Token, where: t.contract_address_hash == ^contract_address_hash and t.type in ^@legacy_types)
 
-    if Repo.exists?(legacy_token_query), do: retype_token(legacy_token_query, 1)
+    retype_token(legacy_token_query, 1)
   end
 
   defp retype_token(legacy_token_query, attempt) do
