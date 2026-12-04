@@ -22,6 +22,12 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.ConfusablesTest do
       assert Confusables.skeleton("ᗅᑕᑭ") == "acp"
     end
 
+    test "tells an uppercase letter from its lowercase form when they resemble different letters" do
+      # Greek Ν and ν, Υ and υ
+      assert Confusables.skeleton("Ν" <> "ν") == "nv"
+      assert Confusables.skeleton("Υ" <> "υ") == "yu"
+    end
+
     test "leaves everything else alone" do
       # Cyrillic ж and Greek ω resemble no Latin letter
       assert Confusables.skeleton("usdt жω 42") == "usdt жω 42"

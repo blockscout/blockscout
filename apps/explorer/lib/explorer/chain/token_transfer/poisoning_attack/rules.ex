@@ -213,6 +213,8 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.Rules do
       "usdt"
       iex> normalize_asset_name("U\\u0405D\\u0422")
       "usdt"
+      iex> normalize_asset_name("\\u039DEO")
+      "neo"
       iex> normalize_asset_name("$")
       nil
   """
@@ -223,6 +225,9 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.Rules do
     normalized =
       name
       |> String.normalize(:nfkc)
+      # before the case is dropped: an uppercase letter may resemble another
+      # Latin letter than its lowercase form does
+      |> Confusables.skeleton()
       |> String.downcase()
       |> Confusables.skeleton()
       |> String.replace(~r/[^\p{L}\p{N}]/u, "")

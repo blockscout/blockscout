@@ -494,6 +494,9 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.RulesTest do
       assert Rules.normalize_asset_name("Teth" <> "е" <> "r USD") == "tetherusd"
       # Cherokee Ꮃ, Greek Ε, Cyrillic Т and Н
       assert Rules.normalize_asset_name("ᎳΕ" <> "ТН") == "weth"
+      # Greek capital Nu and Upsilon look like N and Y, the small ones like v and u
+      assert Rules.normalize_asset_name("Ν" <> "EO") == "neo"
+      assert Rules.normalize_asset_name("Υ" <> "FI") == "yfi"
     end
 
     test "ignores names shorter than two characters" do

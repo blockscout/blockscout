@@ -10,8 +10,13 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.Confusables do
   to whole letters of the scripts seen in such fakes — Cyrillic, Greek,
   Cherokee, Canadian Aboriginal syllabics and a few Latin variants — mapped
   onto the lowercase Latin letter they resemble. Letters of those scripts
-  that resemble nothing Latin are left alone. The table is applied to
-  lowercase text; the uppercase letters listed here stand for both cases.
+  that resemble nothing Latin are left alone.
+
+  A letter listed here stands for its lowercase form as well, unless that
+  form is listed on its own: the Greek capital Nu looks like `N` while the
+  small one looks like `v`. So the folding has to see the text before its case
+  is dropped, and once more after for the letters only the lowercase of which
+  is listed.
   """
 
   # {confusable letter, Latin letter it resembles}; written as escapes to keep
@@ -131,14 +136,22 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.Confusables do
     {"ꜱ", "s"}
   ]
 
-  @table Map.new(@letters, fn {letter, latin} ->
-           [codepoint] = letter |> String.downcase() |> String.to_charlist()
+  @exact Map.new(@letters, fn {letter, latin} ->
+           [codepoint] = String.to_charlist(letter)
            {codepoint, latin}
+         end)
+
+  # the lowercase form of a letter resembles the same Latin letter unless it is
+  # listed itself
+  @table Enum.reduce(@letters, @exact, fn {letter, latin}, table ->
+           [codepoint] = letter |> String.downcase() |> String.to_charlist()
+           Map.put_new(table, codepoint, latin)
          end)
 
   @doc """
   Replaces every letter of `text` that resembles a Latin letter with that
-  letter. `text` is expected lowercase; nothing else is touched.
+  letter, in lowercase whatever the case of the original; nothing else is
+  touched. Apply it before lowercasing the text and again after.
 
       iex> skeleton("\\u0442\\u0435\\u0442\\u043D\\u0435r")
       "tether"
