@@ -157,6 +157,21 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
       refute Repo.get(ScamBadgeToAddress, victim.hash)
     end
 
+    test "records nothing for a transfer of a block that lost consensus meanwhile" do
+      %{transaction: transaction, token_transfer: token_transfer, attacker: attacker} = poisoning_scenario()
+
+      entries = TokenTransferPoisoning.entries([token_transfer], [transaction])
+
+      Repo.update_all(
+        from(tt in TokenTransfer, where: tt.block_number == ^token_transfer.block_number),
+        set: [block_consensus: false]
+      )
+
+      assert :ok = TokenTransferPoisoning.run(entries, nil)
+      assert Repo.all(PoisoningAttack) == []
+      refute Repo.get(ScamBadgeToAddress, attacker.hash)
+    end
+
     test "holds back a transfer whose token is not cataloged yet" do
       %{transaction: transaction, token_transfer: token_transfer} = poisoning_scenario()
 
