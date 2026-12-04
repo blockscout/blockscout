@@ -302,7 +302,7 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionControllerTest do
       assert Map.has_key?(response, "exchange_rate")
     end
 
-    test "historic exchange rate is null for a user operation of the last day", %{conn: conn, aa_bypass: aa_bypass} do
+    test "historic exchange rate is null for a user operation of the current date", %{conn: conn, aa_bypass: aa_bypass} do
       operation_hash = "0xcfb9123a6591d9f80ded2aec7e9842c2258c8e2a0d3c88f3a38a060aa10e9869"
       now = DateTime.utc_now()
       insert(:market_history, date: DateTime.to_date(now), closing_price: Decimal.new("1.25"))

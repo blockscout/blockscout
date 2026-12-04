@@ -300,8 +300,8 @@ defmodule BlockScoutWeb.API.V2.Helper do
     Loads the native coin exchange rates for the dates of the given timestamps
     with a single query.
 
-    Timestamps of the last 24 hours are skipped, since the market history has no
-    closing price for them yet.
+    Timestamps of the current UTC date are skipped, since the market history has
+    no closing price for a date that is not over yet.
 
     ## Parameters
     - `timestamps`: The timestamps (e.g. block timestamps) to load the rates for.
@@ -313,10 +313,10 @@ defmodule BlockScoutWeb.API.V2.Helper do
   """
   @spec historic_exchange_rates([DateTime.t() | nil]) :: %{Date.t() => Token.t()}
   def historic_exchange_rates(timestamps) do
-    cutoff = historic_exchange_rate_cutoff()
+    today = Date.utc_today()
 
     timestamps
-    |> Enum.filter(&historic_exchange_rate_available?(&1, cutoff))
+    |> Enum.filter(&historic_exchange_rate_available?(&1, today))
     |> Enum.map(&DateTime.to_date/1)
     |> Enum.uniq()
     |> Market.get_coin_exchange_rates_at_dates(api?: true)
@@ -332,27 +332,31 @@ defmodule BlockScoutWeb.API.V2.Helper do
       timestamp.
 
     ## Returns
-    The fiat value of the native coin, or `nil` if the timestamp is `nil`, is
-    within the last 24 hours or there is no market history for its date.
+    The fiat value of the native coin, or `nil` if the timestamp is `nil`, is of
+    the current UTC date or there is no market history for its date.
   """
   @spec historic_exchange_rate(DateTime.t() | nil, %{Date.t() => Token.t()} | nil) :: Decimal.t() | nil
   def historic_exchange_rate(nil, _historic_exchange_rates), do: nil
 
   def historic_exchange_rate(timestamp, nil) do
-    if historic_exchange_rate_available?(timestamp, historic_exchange_rate_cutoff()) do
+    if historic_exchange_rate_available?(timestamp, Date.utc_today()) do
       Market.get_coin_exchange_rate_at_date(timestamp, api?: true).fiat_value
     end
   end
 
   def historic_exchange_rate(timestamp, historic_exchange_rates) do
-    case Map.get(historic_exchange_rates, DateTime.to_date(timestamp)) do
-      %{fiat_value: fiat_value} -> fiat_value
-      nil -> nil
+    # Do not rely on the preloaded map to contain only the dates that are over.
+    with true <- historic_exchange_rate_available?(timestamp, Date.utc_today()),
+         %{fiat_value: fiat_value} <- Map.get(historic_exchange_rates, DateTime.to_date(timestamp)) do
+      fiat_value
+    else
+      _ -> nil
     end
   end
 
-  defp historic_exchange_rate_cutoff, do: DateTime.shift(DateTime.utc_now(), day: -1)
+  # The closing price of a date is final only when the date is over (in UTC).
+  defp historic_exchange_rate_available?(%DateTime{} = timestamp, today),
+    do: Date.before?(DateTime.to_date(timestamp), today)
 
-  defp historic_exchange_rate_available?(%DateTime{} = timestamp, cutoff), do: DateTime.before?(timestamp, cutoff)
-  defp historic_exchange_rate_available?(_timestamp, _cutoff), do: false
+  defp historic_exchange_rate_available?(_timestamp, _today), do: false
 end
