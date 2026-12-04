@@ -634,10 +634,11 @@ defmodule Explorer.Token.MetadataRetriever do
 
   defp maybe_put_erc404_type(metadata, _contract_address_hash, _type, _decimals_result), do: metadata
 
-  # A token with nothing but decimals keeps them: with no metadata at all it
-  # would not be cataloged, see `get_functions_of/2`.
+  # A token with nothing but decimals keeps the key with no value: with no
+  # metadata at all it would not be cataloged, see `get_functions_of/2`, and
+  # with the decimals stored it would never be handed back.
   defp drop_decimals_of_unclassified(metadata) when map_size(metadata) > 1, do: Map.delete(metadata, :decimals)
-  defp drop_decimals_of_unclassified(metadata), do: metadata
+  defp drop_decimals_of_unclassified(metadata), do: Map.put(metadata, :decimals, nil)
 
   # A token without any metadata is not cataloged anyway, see `get_functions_of/2`.
   defp erc404_candidate?(%{decimals: decimals}, _decimals_result) when not is_nil(decimals), do: true

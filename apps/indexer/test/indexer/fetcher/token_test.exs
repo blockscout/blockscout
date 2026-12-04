@@ -10,6 +10,7 @@ defmodule Indexer.Fetcher.TokenTest do
   alias Explorer.Chain.{Token, TokenTransfer}
   alias Explorer.Repo
   alias Indexer.Fetcher.Token, as: TokenFetcher
+  alias Indexer.Fetcher.TokenUpdater
 
   setup :verify_on_exit!
 
@@ -188,6 +189,43 @@ defmodule Indexer.Fetcher.TokenTest do
 
         # an uncataloged token would be picked up again right away
         assert TokenFetcher.init([], &[&1 | &2], json_rpc_named_arguments) == []
+      end
+    end
+
+    test "leaves the decimals out when they are the only metadata and the node keeps failing the ERC-404 getters", %{
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      token = insert(:token, type: "ERC-721", name: nil, symbol: nil, decimals: nil, cataloged: false)
+      contract_address_hash = token.contract_address_hash
+
+      if json_rpc_named_arguments[:transport] == EthereumJSONRPC.Mox do
+        # only `decimals()` is answered; the other getters are denied by the contract,
+        # `erc20TotalSupply()` and `erc721TotalSupply()` fail on the node side
+        stub(EthereumJSONRPC.Mox, :json_rpc, fn requests, _opts ->
+          {:ok,
+           Enum.map(requests, fn
+             %{id: id, params: [%{data: "0x313ce567"}, _]} ->
+               %{id: id, result: "0x0000000000000000000000000000000000000000000000000000000000000012"}
+
+             %{id: id, params: [%{data: data}, _]} when data in ["0x89fb4c66", "0xc5ab3ba6"] ->
+               %{id: id, error: %{code: -32000, message: "header not found"}, jsonrpc: "2.0"}
+
+             %{id: id} ->
+               %{id: id, error: %{code: -32015, data: "0x", message: "execution reverted"}, jsonrpc: "2.0"}
+           end)}
+        end)
+
+        assert TokenFetcher.run([contract_address_hash], json_rpc_named_arguments) == :ok
+
+        # cataloged, so that it is not picked up again right away, and without the
+        # decimals, so that the token updater hands it back once it reads them
+        assert {:ok, %Token{type: "ERC-721", decimals: nil, cataloged: true} = cataloged_token} =
+                 Chain.token_from_address_hash(contract_address_hash)
+
+        assert TokenFetcher.init([], &[&1 | &2], json_rpc_named_arguments) == []
+
+        assert {:ok, %Token{cataloged: false, decimals: nil}} =
+                 TokenUpdater.update_metadata(cataloged_token, %{decimals: 18})
       end
     end
 
