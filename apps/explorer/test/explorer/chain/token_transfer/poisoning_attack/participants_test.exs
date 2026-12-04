@@ -4,7 +4,7 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.ParticipantsTest do
 
   import Explorer.Factory
 
-  alias Explorer.Chain.TokenTransfer.PoisoningAttack.Participants
+  alias Explorer.Chain.TokenTransfer.PoisoningAttack.{LocalReporter, Participants}
 
   @eoa %{contract?: false, attributed?: false, verified?: false}
 
@@ -42,6 +42,13 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.ParticipantsTest do
       assert Participants.load([tagged.address_hash]) == %{
                tagged.address_hash => %{contract?: false, attributed?: true, verified?: false}
              }
+    end
+
+    test "does not take the phishing tag of the detection itself for an attribution" do
+      tag = insert(:address_tag, label: LocalReporter.phishing_tag_label())
+      mimic = insert(:address_to_tag, tag: tag)
+
+      assert Participants.load([mimic.address_hash]) == %{mimic.address_hash => @eoa}
     end
 
     test "reports a Safe and an EIP-7702 account as attributed, other proxies not" do

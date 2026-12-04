@@ -6,18 +6,20 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.Participants do
 
   An address is *attributed* — its flows are explained, so a sender mismatch
   through it is not suspicious — when it is a verified contract, carries a
-  public tag, or is a Safe or an EIP-7702 delegated account. Verification is a
+  public tag, or is a Safe or an EIP-7702 delegated account. The `phishing` tag
+  the detection itself puts on a mimic explains nothing and does not count.
+  Verification is a
   weak attribution: an attacker can verify a contract too, which is why it only
   silences the sender signals and never the look-alike or scam rules.
   """
 
-  import Ecto.Query, only: [distinct: 2, select: 3, where: 3]
+  import Ecto.Query, only: [distinct: 2, join: 5, select: 3, where: 3]
 
   alias Explorer.Chain
   alias Explorer.Chain.{Address, Hash, SmartContract}
   alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
-  alias Explorer.Chain.TokenTransfer.PoisoningAttack.Context
-  alias Explorer.Tags.AddressToTag
+  alias Explorer.Chain.TokenTransfer.PoisoningAttack.{Context, LocalReporter}
+  alias Explorer.Tags.{AddressTag, AddressToTag}
 
   @attributed_proxy_types [:master_copy, :eip7702]
 
@@ -69,7 +71,9 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.Participants do
 
   defp tagged(hashes, repo) do
     AddressToTag
-    |> where([tag], tag.address_hash in ^hashes)
+    |> join(:inner, [address_to_tag], tag in AddressTag, on: tag.id == address_to_tag.tag_id)
+    |> where([address_to_tag], address_to_tag.address_hash in ^hashes)
+    |> where([_address_to_tag, tag], tag.label != ^LocalReporter.phishing_tag_label())
     |> distinct(true)
     |> select([tag], tag.address_hash)
     |> repo.all()
