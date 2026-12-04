@@ -84,8 +84,16 @@ defmodule Explorer.Utility.AddressIdToAddressHash do
       end)
       |> Enum.sort()
 
+    cache_epoch = Cache.epoch()
     {cached_ids, missing_address_hashes} = Cache.get_ids(filtered_address_hashes)
     records = find_or_create_missing(missing_address_hashes)
+
+    # the cached mappings belong to an epoch that ended meanwhile: all of them
+    # are read from the database the missing ones came from
+    {cached_ids, records} =
+      if invalidated_since?(cached_ids, cache_epoch),
+        do: {%{}, find_or_create_missing(filtered_address_hashes)},
+        else: {cached_ids, records}
 
     if to_map? do
       cached_ids
@@ -155,19 +163,25 @@ defmodule Explorer.Utility.AddressIdToAddressHash do
   """
   @spec hashes_to_ids([Hash.Address.t()], [Chain.api?()]) :: [integer()]
   def hashes_to_ids(hashes, options \\ []) do
-    {cached_ids, missing_hashes} =
-      hashes
-      |> Enum.map(&cast_address_hash/1)
-      |> Enum.uniq()
-      |> Cache.get_ids()
+    cache_epoch = Cache.epoch()
+    casted_hashes = hashes |> Enum.map(&cast_address_hash/1) |> Enum.uniq()
+    {cached_ids, missing_hashes} = Cache.get_ids(casted_hashes)
+    fetched_mappings = fetch_mappings(missing_hashes, :address_hash, options)
 
-    fetched_ids =
-      missing_hashes
-      |> fetch_mappings(:address_hash, options)
-      |> Enum.map(fn {address_id, _address_hash} -> address_id end)
+    {cached_ids, fetched_mappings} =
+      if invalidated_since?(cached_ids, cache_epoch),
+        do: {%{}, fetch_mappings(casted_hashes, :address_hash, options)},
+        else: {cached_ids, fetched_mappings}
 
-    Map.values(cached_ids) ++ fetched_ids
+    Map.values(cached_ids) ++ Enum.map(fetched_mappings, fn {address_id, _address_hash} -> address_id end)
   end
+
+  # Whether the cache was invalidated after `cache_epoch` was taken, so that the
+  # mappings taken from it and the ones read from the database afterwards may
+  # come from different databases, see `Cache`. The cached ones are discarded
+  # then, and every mapping is read from the database.
+  defp invalidated_since?(cached, _cache_epoch) when map_size(cached) == 0, do: false
+  defp invalidated_since?(_cached, cache_epoch), do: Cache.epoch() != cache_epoch
 
   defp cast_address_hash(value) do
     case Hash.Address.cast(value) do
@@ -218,14 +232,17 @@ defmodule Explorer.Utility.AddressIdToAddressHash do
   def ids_to_hashes([], _options), do: []
 
   def ids_to_hashes(ids, options) do
-    {cached_hashes, missing_ids} = ids |> Enum.uniq() |> Cache.get_hashes()
+    cache_epoch = Cache.epoch()
+    unique_ids = Enum.uniq(ids)
+    {cached_hashes, missing_ids} = Cache.get_hashes(unique_ids)
+    fetched_mappings = fetch_mappings(missing_ids, :address_id, options)
 
-    fetched_hashes =
-      missing_ids
-      |> fetch_mappings(:address_id, options)
-      |> Enum.map(fn {_address_id, address_hash} -> address_hash end)
+    {cached_hashes, fetched_mappings} =
+      if invalidated_since?(cached_hashes, cache_epoch),
+        do: {%{}, fetch_mappings(unique_ids, :address_id, options)},
+        else: {cached_hashes, fetched_mappings}
 
-    Map.values(cached_hashes) ++ fetched_hashes
+    Map.values(cached_hashes) ++ Enum.map(fetched_mappings, fn {_address_id, address_hash} -> address_hash end)
   end
 
   # Reads the `{address_id, address_hash}` mappings whose `field` is one of
