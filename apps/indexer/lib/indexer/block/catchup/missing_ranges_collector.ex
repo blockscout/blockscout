@@ -92,7 +92,24 @@ defmodule Indexer.Block.Catchup.MissingRangesCollector do
   """
   @spec settled_block_number() :: non_neg_integer() | nil
   def settled_block_number do
-    GenServer.call(__MODULE__, :settled_block_number)
+    case settled_block_range() do
+      {_first_scanned_block_number, max_number} -> max_number
+      nil -> nil
+    end
+  end
+
+  @doc """
+  Same as `settled_block_number/0`, along with the block the scanning goes down
+  to: `{first_scanned_block_number, settled_block_number}`.
+
+  The blocks below the first scanned one are never looked at, so they are
+  neither imported nor recorded in `missing_block_ranges`, unless they were
+  imported with another configuration. That is the case when the first block
+  of the indexer is above the genesis one.
+  """
+  @spec settled_block_range() :: {non_neg_integer(), non_neg_integer()} | nil
+  def settled_block_range do
+    GenServer.call(__MODULE__, :settled_block_range)
   catch
     :exit, _ -> nil
   end
@@ -312,15 +329,15 @@ defmodule Indexer.Block.Catchup.MissingRangesCollector do
 
   @impl true
   def handle_call(
-        :settled_block_number,
+        :settled_block_range,
         _from,
         %{first_check_completed?: true, min_fetched_block_number: _, max_fetched_block_number: max_number} = state
       )
       when is_integer(max_number) do
-    {:reply, max_number, state}
+    {:reply, {first_block(), max_number}, state}
   end
 
-  def handle_call(:settled_block_number, _from, state) do
+  def handle_call(:settled_block_range, _from, state) do
     {:reply, nil, state}
   end
 

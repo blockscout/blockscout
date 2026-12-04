@@ -269,7 +269,11 @@ defmodule Explorer.Chain.Address.CoinBalance do
   ## Parameters
   - `from_block_number`: the lowest block number of the range, inclusive.
   - `to_block_number`: the highest block number of the range, inclusive.
-  - `options`: `:timeout` of the statement, `:infinity` by default.
+  - `options`: `:timeout` of the statement, `:infinity` by default;
+    `:min_previous_block_number`, 0 by default: a row whose previous row is
+    below that block is left in place. It is the lowest block the missing block
+    ranges are collected from: the blocks below it are neither imported nor
+    recorded as missing, so nothing is known about the balance changes there.
 
   ## Returns
   - The number of the deleted rows.
@@ -300,6 +304,7 @@ defmodule Explorer.Chain.Address.CoinBalance do
           WHERE cb.block_number BETWEEN $1 AND $2
             AND cb.value IS NOT NULL
             AND previous.value = cb.value
+            AND previous.block_number >= $3
             AND EXISTS (
               SELECT 1 FROM address_coin_balances AS following
               WHERE following.address_hash = cb.address_hash AND following.block_number > cb.block_number
@@ -328,7 +333,7 @@ defmodule Explorer.Chain.Address.CoinBalance do
         USING unchanged
         WHERE cb.address_hash = unchanged.address_hash AND cb.block_number = unchanged.block_number
         """,
-        [from_block_number, to_block_number],
+        [from_block_number, to_block_number, Keyword.get(options, :min_previous_block_number, 0)],
         timeout: Keyword.get(options, :timeout, :infinity)
       )
 

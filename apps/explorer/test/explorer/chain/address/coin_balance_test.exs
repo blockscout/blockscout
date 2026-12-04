@@ -555,6 +555,16 @@ defmodule Explorer.Chain.Address.CoinBalanceTest do
       assert stored(address_hash) == [{1, 100}, {70, 100}]
     end
 
+    test "keeps the row whose previous row is below the given minimal block", %{address_hash: address_hash} do
+      insert(:fetched_balance, address_hash: address_hash, block_number: 1, value: 100)
+      insert(:fetched_balance, address_hash: address_hash, block_number: 50, value: 100)
+      insert(:fetched_balance, address_hash: address_hash, block_number: 55, value: 100)
+      insert(:fetched_balance, address_hash: address_hash, block_number: 70, value: 100)
+
+      assert CoinBalance.delete_unchanged(40, 60, min_previous_block_number: 40) == 1
+      assert stored(address_hash) == [{1, 100}, {50, 100}, {70, 100}]
+    end
+
     test "keeps unfetched rows and the rows that follow them", %{address_hash: address_hash} do
       insert(:fetched_balance, address_hash: address_hash, block_number: 1, value: 100)
       insert(:unfetched_balance, address_hash: address_hash, block_number: 2)
