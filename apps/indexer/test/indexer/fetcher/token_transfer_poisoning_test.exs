@@ -264,7 +264,16 @@ defmodule Indexer.Fetcher.TokenTransferPoisoningTest do
   # The verdict is recorded first and the participants marked afterwards; wait
   # for the last write so the task is done before the sandbox goes away
   defp wait_for_attack(attempts \\ 100) do
-    if Repo.exists?(ScamBadgeToAddress) or attempts == 0 do
+    mimic_tagged? =
+      Repo.exists?(
+        from(att in AddressToTag,
+          join: tag in AddressTag,
+          on: tag.id == att.tag_id,
+          where: att.address_hash == ^hash(@mimic) and tag.label == "phishing"
+        )
+      )
+
+    if mimic_tagged? or attempts == 0 do
       :ok
     else
       Process.sleep(20)

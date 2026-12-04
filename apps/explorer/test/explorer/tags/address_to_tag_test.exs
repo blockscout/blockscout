@@ -29,12 +29,14 @@ defmodule Explorer.Tags.AddressToTagTest do
       tag = insert(:address_tag)
       tagged = insert(:address)
       new = insert(:address)
+      left_out = insert(:address)
       insert(:address_to_tag, tag: tag, address: tagged)
+      insert(:address_to_tag, tag: tag, address: left_out)
 
       assert {1, nil} = AddressToTag.add_tag_to_addresses(tag.id, [tagged.hash, new.hash])
 
       assert AddressToTag |> Repo.all() |> Enum.map(& &1.address_hash) |> Enum.sort() ==
-               Enum.sort([tagged.hash, new.hash])
+               Enum.sort([tagged.hash, new.hash, left_out.hash])
     end
 
     test "skips addresses missing from the addresses table" do

@@ -1064,7 +1064,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       response = conn |> get("/api/v2/transactions/#{transaction.hash}/token-transfers") |> json_response(200)
       by_log_index = Map.new(response["items"], &{&1["log_index"], &1})
 
-      assert by_log_index[clean.log_index]["poisoning"] == nil
+      assert %{"poisoning" => nil} = by_log_index[clean.log_index]
       flagged_json = by_log_index[flagged.log_index]
 
       assert %{
