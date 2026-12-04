@@ -137,7 +137,7 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.DetectorTest do
       assert victim_hash == victim.hash
 
       # the victim's recipients were loaded, the mimic's never were
-      assert %MapSet{} = ConCache.get(Recipients.cache_name(), victim.hash)
+      assert {_before_block, %MapSet{}} = ConCache.get(Recipients.cache_name(), victim.hash)
       assert ConCache.get(Recipients.cache_name(), mimic.hash) == nil
     end
 

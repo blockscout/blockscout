@@ -182,6 +182,19 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.RecipientsTest do
       assert Recipients.fetch(victim.hash, @before_block, %Config{}) == MapSet.new([recipient.hash])
     end
 
+    test "does not reuse a set looked up for a later block" do
+      victim = insert(:address)
+      earlier = insert(:address)
+      later = insert(:address)
+      sent_transaction(victim, earlier, 10)
+      sent_transaction(victim, later, 20)
+
+      assert Recipients.fetch(victim.hash, 30, %Config{}) == MapSet.new([earlier.hash, later.hash])
+      assert Recipients.fetch(victim.hash, 15, %Config{}) == MapSet.new([earlier.hash])
+      # the cached set stays for the lookups at or after its bound
+      assert Recipients.fetch(victim.hash, 40, %Config{}) == MapSet.new([earlier.hash, later.hash])
+    end
+
     test "queries when the cache is disabled" do
       Application.put_env(:explorer, Recipients, enabled: false)
 

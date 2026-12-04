@@ -24,7 +24,10 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.Recipients do
 
   Victims are usually poisoned repeatedly, so the set is cached per victim for
   `recipients_cache_ttl`; the block bound of a cache hit is the one of the
-  first lookup, a staleness worth at most the TTL.
+  first lookup, a staleness worth at most the TTL. A set looked up for a later
+  block than the one asked for is not reused: what the victim did after a
+  transfer must not explain that transfer, which is what the catch-up indexing
+  of older blocks would otherwise get from a set cached by the realtime one.
   """
 
   import Ecto.Query, only: [from: 2, subquery: 1]
@@ -49,12 +52,19 @@ defmodule Explorer.Chain.TokenTransfer.PoisoningAttack.Recipients do
   @spec fetch(Hash.Address.t(), non_neg_integer(), Config.t(), keyword()) :: MapSet.t(Hash.Address.t())
   def fetch(%Hash{} = victim, before_block, %Config{} = config, options \\ []) do
     if cache_enabled?() do
-      ConCache.get_or_store(@cache_name, victim, fn ->
-        %ConCache.Item{
-          value: query(victim, before_block, config.recipients_limit, options),
-          ttl: config.recipients_cache_ttl
-        }
-      end)
+      {cached_before_block, recipients} =
+        ConCache.get_or_store(@cache_name, victim, fn ->
+          %ConCache.Item{
+            value: {before_block, query(victim, before_block, config.recipients_limit, options)},
+            ttl: config.recipients_cache_ttl
+          }
+        end)
+
+      if cached_before_block <= before_block do
+        recipients
+      else
+        query(victim, before_block, config.recipients_limit, options)
+      end
     else
       query(victim, before_block, config.recipients_limit, options)
     end
