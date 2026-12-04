@@ -101,6 +101,8 @@ defmodule Indexer.Fetcher.Token do
   # token first, so a failed attempt leaves an uncataloged ERC-404 token behind,
   # which is converted again on the next attempt to catalog it. Re-running the
   # conversion is safe, it only touches the rows which are not converted yet.
+  # A conversion that could not retype the token raises, which ends the task and
+  # leaves the token uncataloged the same way.
   # Tokens detected as ERC-404 from their dedicated events have nothing to
   # convert, see `Erc404.conversion_pending?/1`.
   defp maybe_convert_to_erc404(%Token{contract_address_hash: contract_address_hash}, %{type: "ERC-404"}) do

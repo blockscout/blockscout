@@ -101,7 +101,7 @@ defmodule Explorer.Migrator.SanitizeErc404Tokens do
   def update_cache, do: :ok
 
   defp convert(contract_address_hash, source) do
-    converted_count = Erc404.convert(contract_address_hash, rows_batch_size())
+    converted_count = convert_when_unlocked(contract_address_hash)
     refetched_count = if source == @by_events, do: refetch_uncataloged_blocks(contract_address_hash), else: 0
 
     Logger.info(
@@ -110,6 +110,16 @@ defmodule Explorer.Migrator.SanitizeErc404Tokens do
     )
 
     true
+  end
+
+  # The migration has nothing else to do meanwhile, and the next candidate
+  # would wait for the same lock, so the conversion is simply run again.
+  defp convert_when_unlocked(contract_address_hash) do
+    Erc404.convert(contract_address_hash, rows_batch_size())
+  rescue
+    Erc404.LockTimeoutError ->
+      Logger.warning("SanitizeErc404Tokens could not retype #{contract_address_hash} yet, trying again")
+      convert_when_unlocked(contract_address_hash)
   end
 
   defp candidates do

@@ -33,6 +33,33 @@ defmodule Explorer.Chain.Token.Erc404Test do
       Postgrex.query!(in_flight_import, "SELECT pg_advisory_unlock_shared($1)", [@retype_advisory_lock_key])
 
       assert Task.await(conversion, 5_000) == 0
+    end
+
+    test "gives up without converting anything when the lock stays busy" do
+      initial = Application.get_env(:explorer, Erc404)
+
+      Application.put_env(
+        :explorer,
+        Erc404,
+        Keyword.merge(initial || [], retype_try_attempts: 2, retype_wait_attempts: 1)
+      )
+
+      on_exit(fn -> Application.put_env(:explorer, Erc404, initial) end)
+
+      token = insert(:token, type: "ERC-721")
+      in_flight_import = start_connection()
+
+      Postgrex.query!(in_flight_import, "SELECT pg_advisory_lock_shared($1)", [@retype_advisory_lock_key])
+
+      assert_raise Erc404.LockTimeoutError, fn -> Erc404.convert(token.contract_address_hash) end
+
+      Postgrex.query!(in_flight_import, "SELECT pg_advisory_unlock_shared($1)", [@retype_advisory_lock_key])
+
+      assert %Token{type: "ERC-721"} = Repo.get_by(Token, contract_address_hash: token.contract_address_hash)
+
+      # and the next run converts the token
+      assert Erc404.convert(token.contract_address_hash) == 0
+      assert %Token{type: "ERC-404"} = Repo.get_by(Token, contract_address_hash: token.contract_address_hash)
       assert %Token{type: "ERC-404"} = Repo.get(Token, token.contract_address_hash)
     end
 
