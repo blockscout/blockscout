@@ -14,6 +14,7 @@ defmodule Indexer.MixProject do
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       lockfile: "../../mix.lock",
+      package: package(),
       start_permanent: Mix.env() == :prod,
       version: "12.1.0",
       elixirc_options: [
@@ -81,4 +82,12 @@ defmodule Indexer.MixProject do
   # Specifies which paths to compile per environment.
   defp elixirc_paths(:test), do: ["test/support" | elixirc_paths(:dev)]
   defp elixirc_paths(_), do: ["lib"]
+
+  defp package do
+    [
+      maintainers: ["Blockscout"],
+      licenses: ["Blockscout Software Licence"],
+      links: %{"GitHub" => "https://github.com/blockscout/blockscout"}
+    ]
+  end
 end

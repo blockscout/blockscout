@@ -10,15 +10,41 @@ defmodule Indexer.Fetcher.TokenBalance.Helper do
   alias Explorer.Utility.MissingBalanceOfToken
   alias Indexer.{BufferedTask, TokenBalances}
 
+  # lowercase, as the params of this module carry address hashes
+  @burn_address_hash_strings Enum.map(Explorer.Chain.SmartContract.burn_address_hash_strings(), &String.downcase/1)
+
   @default_max_batch_size 100
   @default_max_concurrency 10
 
+  # Token types whose balances cannot be read from the contract: ERC-7984
+  # balances are confidential, so there is nothing to fetch for them.
+  @non_fetchable_token_types ["ERC-7984"]
+
+  @doc """
+  Buffers the given token balances to be fetched by `module`
+  (`Indexer.Fetcher.TokenBalance.Historical` or
+  `Indexer.Fetcher.TokenBalance.Current`).
+
+  Balances out of the configured block ranges, of non-traceable blocks, and of
+  token types whose balance cannot be read from the contract (ERC-7984) are
+  not buffered.
+
+  ## Parameters
+  - `module`: The fetcher module to buffer the entries for.
+  - `token_balances`: The token balances params to fetch.
+  - `realtime?`: Whether to put the entries to the front of the queue.
+
+  ## Returns
+  - `:ok`
+  """
+  @spec async_fetch(module(), [map()], boolean()) :: :ok
   def async_fetch(module, token_balances, realtime?) do
     if Module.concat(module, Supervisor).disabled?() do
       :ok
     else
       filtered_balances =
         token_balances
+        |> Enum.reject(&(&1.token_type in @non_fetchable_token_types))
         |> RangesHelper.filter_by_block_ranges()
         |> RangesHelper.filter_traceable_block_numbers()
 
@@ -144,9 +170,17 @@ defmodule Indexer.Fetcher.TokenBalance.Helper do
     |> handle_other_errors()
   end
 
+  # A revert of `balanceOf` for a burn address (the zero or the dead address)
+  # does not mean the token lacks `balanceOf`: some contracts reject those
+  # addresses only. Such a failure stays with its own row and is retried like
+  # any other error, instead of marking the whole token as missing `balanceOf`
+  # and dropping the placeholders of every holder.
   defp handle_missing_balance_of_tokens(failed_token_balances) do
     {missing_balance_of_balances, other_failed_balances} =
-      Enum.split_with(failed_token_balances, &EthereumJSONRPC.contract_failure?/1)
+      Enum.split_with(failed_token_balances, fn token_balance ->
+        EthereumJSONRPC.contract_failure?(token_balance) and
+          String.downcase(to_string(token_balance.address_hash)) not in @burn_address_hash_strings
+      end)
 
     MissingBalanceOfToken.insert_from_params(missing_balance_of_balances)
 
@@ -174,7 +208,13 @@ defmodule Indexer.Fetcher.TokenBalance.Helper do
     end)
   end
 
-  defp define_refetch_after(retries_count) do
+  @doc """
+  Returns when a token balance that failed `retries_count` times can be fetched
+  again: an exponential backoff, capped by the `max_refetch_interval` of
+  `Indexer.Fetcher.TokenBalance.Historical`.
+  """
+  @spec define_refetch_after(pos_integer()) :: DateTime.t()
+  def define_refetch_after(retries_count) do
     config = Application.get_env(:indexer, Indexer.Fetcher.TokenBalance.Historical)
 
     coef = config[:exp_timeout_coeff]

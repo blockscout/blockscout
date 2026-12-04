@@ -12,6 +12,7 @@ defmodule ConfigHelper do
     chain_identity_repos =
       %{
         {:arbitrum, nil} => [Explorer.Repo.Arbitrum],
+        {:bera, nil} => [Explorer.Repo.Bera],
         {:blackfort, nil} => [Explorer.Repo.Blackfort],
         {:eden, nil} => [Explorer.Repo.Eden],
         {:ethereum, nil} => [Explorer.Repo.Beacon],
@@ -24,7 +25,6 @@ defmodule ConfigHelper do
         {:suave, nil} => [Explorer.Repo.Suave],
         {:zilliqa, nil} => [Explorer.Repo.Zilliqa],
         {:zksync, nil} => [Explorer.Repo.ZkSync],
-        {:neon, nil} => [Explorer.Repo.Neon],
         {:optimism, :celo} => [
           Explorer.Repo.Optimism,
           Explorer.Repo.Celo
@@ -470,6 +470,7 @@ defmodule ConfigHelper do
     "default" => :default,
     "arbitrum" => :arbitrum,
     "arc" => :arc,
+    "bera" => :bera,
     "blackfort" => :blackfort,
     "eden" => :eden,
     "ethereum" => :ethereum,
@@ -483,7 +484,6 @@ defmodule ConfigHelper do
     "zetachain" => :zetachain,
     "zilliqa" => :zilliqa,
     "zksync" => :zksync,
-    "neon" => :neon,
     "optimism-celo" => {:optimism, :celo}
   }
 

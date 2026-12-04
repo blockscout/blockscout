@@ -16,7 +16,7 @@
     <td class="stakes-td">
         <span>
             <%= if @contract.address.transactions_count do %>
-                <%= Number.Delimit.number_to_delimited(@contract.address.transactions_count, precision: 0) %>
+                <%= BlockScoutWeb.CldrHelper.Number.to_string!(@contract.address.transactions_count, format: "#,##0") %>
             <% else %>
                 <%= gettext "N/A" %>
             <% end %>

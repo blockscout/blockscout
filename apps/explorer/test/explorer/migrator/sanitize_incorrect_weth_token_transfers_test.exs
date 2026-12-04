@@ -220,7 +220,7 @@ defmodule Explorer.Migrator.SanitizeIncorrectWETHTokenTransfersTest do
 
       token_address_hash = token_address.hash
       whitelisted_token_address_hash = whitelisted_token_address.hash
-      transfers = Repo.all(TokenTransfer, order_by: [asc: :block_number, asc: :log_index])
+      transfers = Repo.all(from(tt in TokenTransfer, order_by: [asc: tt.block_number, asc: tt.log_index]))
 
       assert [
                %{token_contract_address_hash: ^token_address_hash},
