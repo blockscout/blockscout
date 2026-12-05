@@ -10,11 +10,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
   import Mox
 
   alias Explorer.Account.{Identity, WatchlistAddress}
-  alias Explorer.Chain.{Address, FheOperation, InternalTransaction, Log, Token, TokenTransfer, Transaction, Wei}
+  alias Explorer.Chain.{Address, InternalTransaction, Log, Token, TokenTransfer, Transaction, Wei}
   alias Explorer.Chain.Beacon.Deposit, as: BeaconDeposit
   alias Explorer.{Repo, TestHelper}
-
-  require Logger
 
   setup do
     Supervisor.terminate_child(Explorer.Supervisor, Explorer.Chain.Cache.Transactions.child_id())
@@ -42,6 +40,51 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       assert response = json_response(request, 200)
       assert Enum.count(response["items"]) == 1
       assert response["next_page_params"] == nil
+    end
+
+    test "items_count=10 returns 10 items with next_page_params", %{conn: conn} do
+      15
+      |> insert_list(:transaction)
+      |> with_block()
+
+      request = get(conn, "/api/v2/transactions", %{"items_count" => "10"})
+      assert response = json_response(request, 200)
+
+      assert Enum.count(response["items"]) == 10
+      assert response["next_page_params"] != nil
+
+      request_2nd_page =
+        get(conn, "/api/v2/transactions", Map.merge(response["next_page_params"], %{"items_count" => "10"}))
+
+      assert response_2nd_page = json_response(request_2nd_page, 200)
+
+      assert Enum.count(response_2nd_page["items"]) == 5
+      assert response_2nd_page["next_page_params"] == nil
+    end
+
+    test "items_count=1 returns 1 item with valid cursor", %{conn: conn} do
+      3
+      |> insert_list(:transaction)
+      |> with_block()
+
+      request = get(conn, "/api/v2/transactions", %{"items_count" => "1"})
+      assert response = json_response(request, 200)
+
+      assert Enum.count(response["items"]) == 1
+      assert response["next_page_params"] != nil
+      refute Map.has_key?(response["next_page_params"], "items_count")
+    end
+
+    test "absent items_count returns default 50", %{conn: conn} do
+      51
+      |> insert_list(:transaction)
+      |> with_block()
+
+      request = get(conn, "/api/v2/transactions")
+      assert response = json_response(request, 200)
+
+      assert Enum.count(response["items"]) == 50
+      assert response["next_page_params"] != nil
     end
 
     # `token_creation` is reported off `created_contract_address.token`, which is
@@ -224,6 +267,48 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
   end
 
   describe "/transactions/{transaction_hash}" do
+    test "returns authorization list for EIP-7702 (type 4) transaction", %{conn: conn} do
+      transaction =
+        :transaction
+        |> insert(type: 4)
+        |> with_block()
+
+      authorization = insert(:signed_authorization, transaction: transaction, index: 0)
+
+      request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+      response = json_response(request, 200)
+
+      assert [%{"address_hash" => address_hash, "authority" => authority, "nonce" => "0"}] =
+               response["authorization_list"]
+
+      assert address_hash == Address.checksum(authorization.address)
+      assert authority == Address.checksum(authorization.authority)
+      assert "set_code_transaction" in response["transaction_types"]
+    end
+
+    test "returns empty authorization list for non-EIP-7702 transaction", %{conn: conn} do
+      transaction =
+        :transaction
+        |> insert(type: 2)
+        |> with_block()
+
+      request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+      response = json_response(request, 200)
+
+      assert response["authorization_list"] == []
+    end
+
+    test "token transfers carry the ERC-8056 multiplier as of the transaction, not the current one", %{conn: conn} do
+      # the token transfers previewed inside a transaction are loaded without
+      # their block, which must not leave the multiplier unresolved
+      transaction = insert_erc_8056_transfer_before_split()
+
+      request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+
+      assert %{"token_transfers" => [%{"total" => total}]} = json_response(request, 200)
+      assert total["ui_multiplier"] == "1000000000000000000"
+    end
+
     test "get token-transfers with ok reputation", %{conn: conn} do
       init_value = Application.get_env(:block_scout_web, :hide_scam_addresses)
       Application.put_env(:block_scout_web, :hide_scam_addresses, true)
@@ -484,7 +569,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       assert Enum.count(response["token_transfers"]) == 1
       assert is_map(Enum.at(response["token_transfers"], 0)["total"])
-      assert compare_item(%TokenTransfer{tt | amount: 2}, Enum.at(response["token_transfers"], 0))
+      assert compare_item(%{tt | amount: 2}, Enum.at(response["token_transfers"], 0))
     end
 
     test "return transaction with input starting with 0x", %{conn: conn} do
@@ -524,27 +609,10 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
     end
 
     if @chain_type == :suave do
+      alias Explorer.Utility.LogFirstTopic
+
       test "renders peeker starting with 0x", %{conn: conn} do
-        bid_contract = insert(:address)
-
-        old_env = Application.get_env(:explorer, Transaction, [])
-
-        Application.put_env(
-          :explorer,
-          Transaction,
-          Keyword.merge(old_env, suave_bid_contracts: to_string(bid_contract.hash))
-        )
-
-        on_exit(fn ->
-          Application.put_env(:explorer, Transaction, old_env)
-        end)
-
-        transaction =
-          insert(:transaction,
-            to_address_hash: bid_contract.hash,
-            to_address: bid_contract,
-            execution_node_hash: bid_contract.hash
-          )
+        {bid_contract, transaction} = insert_suave_bid_transaction()
 
         insert(:log,
           transaction_hash: transaction.hash,
@@ -552,6 +620,29 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
           address: bid_contract,
           first_topic: "0x83481d5b04dea534715acad673a8177a46fc93882760f36bdc16ccac439d504e",
           data:
+            "0x11111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000010000000000000000000000003078505152535455565758595a5b5c5d5e5f6061"
+        )
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+
+        assert %{"allowed_peekers" => ["0x3078505152535455565758595a5b5C5D5E5f6061"]} = json_response(request, 200)
+      end
+
+      test "renders peekers of a bid event stored in the optimized format", %{conn: conn} do
+        {bid_contract, transaction} = insert_suave_bid_transaction()
+
+        # `address_hash`, `first_topic` and `data` are kept only in `address_id`,
+        # `first_topic_id` and `compressed_data` since v12
+        insert(:log,
+          transaction_hash: transaction.hash,
+          transaction: transaction,
+          address: bid_contract,
+          address_hash: nil,
+          first_topic: nil,
+          first_topic_id:
+            LogFirstTopic.find_or_create("0x83481d5b04dea534715acad673a8177a46fc93882760f36bdc16ccac439d504e").id,
+          data: nil,
+          compressed_data:
             "0x11111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000010000000000000000000000003078505152535455565758595a5b5c5d5e5f6061"
         )
 
@@ -697,6 +788,91 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       check_paginated_response(response, response_2nd_page, internal_transactions)
     end
+
+    test "returns pending status when transaction block is pending", %{conn: conn} do
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      insert(:pending_block_operation, block_hash: transaction.block_hash, block_number: transaction.block_number)
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/internal-transactions")
+
+      assert response = json_response(request, 200)
+      assert response["items"] == []
+      assert response["next_page_params"] == nil
+      assert response["meta"]["status"] == 2
+
+      assert response["meta"]["message"] ==
+               "Some internal transactions within this block range have not yet been processed"
+    end
+
+    test "returns pending status when transaction is in pending_transaction_operations", %{conn: conn} do
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      insert(:pending_transaction_operation, transaction_hash: transaction.hash)
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/internal-transactions")
+
+      assert response = json_response(request, 200)
+      assert response["items"] == []
+      assert response["next_page_params"] == nil
+      assert response["meta"]["status"] == 2
+
+      assert response["meta"]["message"] ==
+               "Some internal transactions within this block range have not yet been processed"
+    end
+
+    test "include_zero_value=false excludes zero-value call internal transactions", %{conn: conn} do
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      insert(:internal_transaction,
+        transaction: transaction,
+        index: 0,
+        block_number: transaction.block_number,
+        transaction_index: transaction.index
+      )
+
+      insert(:internal_transaction,
+        transaction: transaction,
+        index: 1,
+        block_number: transaction.block_number,
+        transaction_index: transaction.index,
+        type: :call,
+        value: Decimal.new(0)
+      )
+
+      insert(:internal_transaction,
+        transaction: transaction,
+        index: 2,
+        block_number: transaction.block_number,
+        transaction_index: transaction.index,
+        type: :call,
+        value: Decimal.new(1)
+      )
+
+      request =
+        get(
+          conn,
+          "/api/v2/transactions/#{to_string(transaction.hash)}/internal-transactions",
+          %{"include_zero_value" => "false"}
+        )
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 1
+      assert List.first(response["items"])["index"] == 2
+
+      request_default = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/internal-transactions")
+      assert response_default = json_response(request_default, 200)
+      assert Enum.count(response_default["items"]) == 2
+    end
   end
 
   describe "/transactions/{transaction_hash}/logs" do
@@ -798,9 +974,63 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       check_paginated_response(response, response_2nd_page, logs)
     end
+
+    test "includes called method ABI and arguments", %{conn: conn} do
+      event_abi = %{
+        "name" => "Set",
+        "type" => "event",
+        "inputs" => [%{"name" => "x", "type" => "uint256", "indexed" => false, "internalType" => "uint256"}],
+        "anonymous" => false
+      }
+
+      contract_address = insert(:contract_address)
+      insert(:smart_contract, address_hash: contract_address.hash, abi: [event_abi])
+
+      topic1_bytes = ExKeccak.hash_256("Set(uint256)")
+      topic1 = "0x" <> Base.encode16(topic1_bytes, case: :lower)
+
+      log_data = "0x0000000000000000000000000000000000000000000000000000000000000032"
+
+      transaction = :transaction |> insert() |> with_block()
+
+      insert(:log,
+        transaction: transaction,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        address: contract_address,
+        first_topic: TestHelper.topic(topic1),
+        data: log_data
+      )
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/logs")
+
+      assert response = json_response(request, 200)
+      assert [log_from_api] = response["items"]
+
+      assert log_from_api["decoded"]["abi"]["name"] == "Set"
+      assert log_from_api["decoded"]["abi"]["type"] == "event"
+
+      assert log_from_api["decoded"]["abi"]["inputs"] == [
+               %{"indexed" => false, "internalType" => "uint256", "name" => "x", "type" => "uint256"}
+             ]
+
+      refute Map.has_key?(log_from_api["decoded"], "called_method")
+    end
   end
 
   describe "/transactions/{transaction_hash}/token-transfers" do
+    test "total carries the ERC-8056 multiplier as of the transfer, not the current one", %{conn: conn} do
+      # the token doubled on 2026-06-01 and the transfer predates that; the
+      # transfers of a transaction are loaded without their block, which must
+      # not leave the multiplier unresolved
+      transaction = insert_erc_8056_transfer_before_split()
+
+      request = get(conn, "/api/v2/transactions/#{transaction.hash}/token-transfers")
+
+      assert %{"items" => [%{"total" => total}]} = json_response(request, 200)
+      assert total["ui_multiplier"] == "1000000000000000000"
+    end
+
     test "get token-transfers with ok reputation", %{conn: conn} do
       init_value = Application.get_env(:block_scout_web, :hide_scam_addresses)
       Application.put_env(:block_scout_web, :hide_scam_addresses, true)
@@ -1192,7 +1422,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers =
         for i <- tt do
-          %TokenTransfer{i | token_ids: [id], amount: Decimal.new(1275)}
+          %{i | token_ids: [id], amount: Decimal.new(1275)}
         end
 
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/token-transfers")
@@ -1258,7 +1488,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers =
         for i <- 0..50 do
-          %TokenTransfer{tt | token_ids: [i], amount: i}
+          %{tt | token_ids: [i], amount: i}
         end
 
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/token-transfers")
@@ -1294,7 +1524,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_1 =
         for i <- 0..24 do
-          %TokenTransfer{tt_1 | token_ids: [i], amount: i}
+          %{tt_1 | token_ids: [i], amount: i}
         end
 
       tt_2 =
@@ -1310,7 +1540,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_2 =
         for i <- 25..49 do
-          %TokenTransfer{tt_2 | token_ids: [i], amount: i}
+          %{tt_2 | token_ids: [i], amount: i}
         end
 
       tt_3 =
@@ -1353,7 +1583,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_1 =
         for i <- 0..24 do
-          %TokenTransfer{tt_1 | token_ids: [i], amount: i}
+          %{tt_1 | token_ids: [i], amount: i}
         end
 
       tt_2 =
@@ -1369,7 +1599,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_2 =
         for i <- 25..50 do
-          %TokenTransfer{tt_2 | token_ids: [i], amount: i}
+          %{tt_2 | token_ids: [i], amount: i}
         end
 
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/token-transfers")
@@ -1591,7 +1821,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         |> with_block(status: :ok)
 
       request =
-        get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/state-changes?items_count=50&state_changes=null")
+        get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/state-changes?state_changes_count=50")
 
       assert %{} = json_response(request, 200)
     end
@@ -1868,6 +2098,160 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       assert token_data["type"] == "ERC-20"
       assert token_data["address_hash"] == to_string(token.contract_address)
       assert token_data["reputation"] == "ok"
+    end
+
+    test "balances of an ERC-8056 token carry the multiplier of the transaction, not the current one", %{conn: conn} do
+      one = Decimal.new("1000000000000000000")
+      two = Decimal.new("2000000000000000000")
+
+      # the token doubled on 2026-06-01, and the transaction below predates that,
+      # so its balances have to keep the multiplier they were seen with
+      token =
+        insert(:token,
+          type: "ERC-8056",
+          ui_multiplier: two,
+          new_ui_multiplier: two,
+          ui_multiplier_effective_at: ~U[2026-06-01 00:00:00.000000Z]
+        )
+
+      announcement = insert(:block, number: 100, timestamp: ~U[2026-03-01 00:00:00.000000Z])
+
+      insert(:token_ui_multiplier_change,
+        token: token,
+        block: announcement,
+        block_number: announcement.number,
+        log_index: 0,
+        old_multiplier: one,
+        new_multiplier: two,
+        effective_at: ~U[2026-06-01 00:00:00.000000Z]
+      )
+
+      block_before = insert(:block, number: 149, timestamp: ~U[2026-04-30 00:00:00.000000Z])
+      block = insert(:block, number: 150, timestamp: ~U[2026-05-01 00:00:00.000000Z])
+
+      transaction = :transaction |> insert() |> with_block(block, status: :ok)
+
+      from_address = insert(:address)
+      to_address = insert(:address)
+
+      insert(:token_transfer,
+        transaction: transaction,
+        block: block,
+        block_number: block.number,
+        token_contract_address: token.contract_address,
+        from_address: from_address,
+        to_address: to_address,
+        amount: Decimal.new(100),
+        token_ids: nil
+      )
+
+      for address <- [transaction.from_address, transaction.to_address, block.miner] do
+        insert(:address_coin_balance,
+          address: address,
+          address_hash: address.hash,
+          block_number: block_before.number,
+          value: %Wei{value: Decimal.new(1000)}
+        )
+      end
+
+      for {address, value} <- [{from_address, Decimal.new(1000)}, {to_address, Decimal.new(0)}] do
+        insert(:address_current_token_balance,
+          address: address,
+          address_hash: address.hash,
+          token_contract_address_hash: token.contract_address_hash,
+          block_number: block_before.number,
+          value: value
+        )
+      end
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/state-changes")
+
+      assert response = json_response(request, 200)
+
+      assert [_ | _] = token_state_changes = Enum.filter(response["items"], &(&1["type"] == "token"))
+
+      for state_change <- token_state_changes do
+        assert state_change["ui_multiplier"] == "1000000000000000000"
+        # the shared rendering of the token keeps saying what is in force now
+        assert state_change["token"]["ui_multiplier"] == "2000000000000000000"
+      end
+
+      assert Enum.all?(response["items"], &(&1["type"] == "token" or is_nil(&1["ui_multiplier"])))
+    end
+
+    test "balances of an ERC-8056 token account for a change the transaction itself announced", %{conn: conn} do
+      one = Decimal.new("1000000000000000000")
+      two = Decimal.new("2000000000000000000")
+
+      token =
+        insert(:token,
+          type: "ERC-8056",
+          ui_multiplier: two,
+          new_ui_multiplier: two,
+          ui_multiplier_effective_at: ~U[2026-05-01 00:00:00.000000Z]
+        )
+
+      block_before = insert(:block, number: 149, timestamp: ~U[2026-04-30 00:00:00.000000Z])
+      block = insert(:block, number: 150, timestamp: ~U[2026-05-01 00:00:00.000000Z])
+
+      transaction = :transaction |> insert() |> with_block(block, status: :ok)
+
+      from_address = insert(:address)
+      to_address = insert(:address)
+
+      token_transfer =
+        insert(:token_transfer,
+          transaction: transaction,
+          block: block,
+          block_number: block.number,
+          token_contract_address: token.contract_address,
+          from_address: from_address,
+          to_address: to_address,
+          amount: Decimal.new(100),
+          token_ids: nil
+        )
+
+      # announced by the same transaction, but after the transfer the balances
+      # were derived from, and effective right away
+      insert(:token_ui_multiplier_change,
+        token: token,
+        block: block,
+        block_number: block.number,
+        log_index: token_transfer.log_index + 1,
+        transaction_hash: transaction.hash,
+        old_multiplier: one,
+        new_multiplier: two,
+        effective_at: ~U[2026-05-01 00:00:00.000000Z]
+      )
+
+      for address <- [transaction.from_address, transaction.to_address, block.miner] do
+        insert(:address_coin_balance,
+          address: address,
+          address_hash: address.hash,
+          block_number: block_before.number,
+          value: %Wei{value: Decimal.new(1000)}
+        )
+      end
+
+      for {address, value} <- [{from_address, Decimal.new(1000)}, {to_address, Decimal.new(0)}] do
+        insert(:address_current_token_balance,
+          address: address,
+          address_hash: address.hash,
+          token_contract_address_hash: token.contract_address_hash,
+          block_number: block_before.number,
+          value: value
+        )
+      end
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/state-changes")
+
+      assert response = json_response(request, 200)
+
+      assert [_ | _] = token_state_changes = Enum.filter(response["items"], &(&1["type"] == "token"))
+
+      for state_change <- token_state_changes do
+        assert state_change["ui_multiplier"] == "2000000000000000000"
+      end
     end
 
     test "return state changes with scam token reputation properly set", %{conn: conn} do
@@ -2640,6 +3024,39 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
   defp check_total(_, _, _), do: true
 
+  # An ERC-8056 token that doubled on 2026-06-01, and a transaction that moved
+  # it a month before, while the multiplier was still 1.0.
+  defp insert_erc_8056_transfer_before_split do
+    token =
+      insert(:token,
+        type: "ERC-8056",
+        ui_multiplier: Decimal.new("2000000000000000000"),
+        new_ui_multiplier: Decimal.new("2000000000000000000"),
+        ui_multiplier_effective_at: ~U[2026-06-01 00:00:00.000000Z]
+      )
+
+    insert(:token_ui_multiplier_change,
+      token: token,
+      block_number: 100,
+      log_index: 0,
+      old_multiplier: Decimal.new("1000000000000000000"),
+      new_multiplier: Decimal.new("2000000000000000000"),
+      effective_at: ~U[2026-06-01 00:00:00.000000Z]
+    )
+
+    block = insert(:block, number: 150, timestamp: ~U[2026-05-01 00:00:00.000000Z])
+    transaction = :transaction |> insert() |> with_block(block)
+
+    insert(:token_transfer,
+      transaction: transaction,
+      block: block,
+      block_number: block.number,
+      token_contract_address: token.contract_address
+    )
+
+    transaction
+  end
+
   describe "/transactions/{transaction_hash}/summary?just_request_body=true" do
     setup do
       original_config =
@@ -3008,7 +3425,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       log_from_api = Enum.at(response["logs_data"]["items"], 0)
       assert not is_nil(log_from_api["decoded"])
 
-      assert log_from_api["decoded"] == %{
+      assert Map.drop(log_from_api["decoded"], ["abi"]) == %{
                "method_call" =>
                  "OptionSettled(uint256 indexed accountId, address option, uint256 subId, int256 amount, int256 value)",
                "method_id" => "d20a68b2",
@@ -3045,6 +3462,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
                  }
                ]
              }
+
+      assert log_from_api["decoded"]["abi"]["name"] == "OptionSettled"
+      assert log_from_api["decoded"]["abi"]["type"] == "event"
     end
 
     test "test corner case, when preload functions face absent smart contract", %{conn: conn} do
@@ -3203,6 +3623,34 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       address_json = Enum.at(response["data"]["summaries"], 0)["summary_template_variables"]["rnd_address"]["value"]
       assert Map.has_key?(address_json, "ens_domain_name")
       assert address_json["hash"] == to_string(address.hash)
+
+      Bypass.down(bypass)
+    end
+
+    test "returns an error when the interpreter response can't be decoded", %{conn: conn} do
+      bypass = Bypass.open()
+
+      Application.put_env(:block_scout_web, BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        enabled: true,
+        service_url: "http://localhost:#{bypass.port}"
+      )
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(status: :ok)
+
+      Bypass.expect_once(bypass, "GET", "/cache/#{to_string(transaction.hash)}", fn conn ->
+        Plug.Conn.resp(conn, 404, "Not Found")
+      end)
+
+      Bypass.expect_once(bypass, "POST", "/transactions/summary", fn conn ->
+        Plug.Conn.resp(conn, 200, "{not a json")
+      end)
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/summary")
+
+      assert json_response(request, 500) == %{"error" => "Error while transaction interpreter response decoding"}
 
       Bypass.down(bypass)
     end
@@ -3682,6 +4130,40 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         assert %{"errors" => [_]} = json_response(request, 422)
       end
     end
+
+    # The confirmation of a transaction is the confirmation of its rollup block.
+    # It comes from the table of confirmations: the row with the lowest `top` not
+    # below the block.
+    describe "/transactions/{transaction_hash} with Arbitrum confirmations" do
+      test "shows the confirmation transaction of a transaction in a confirmed block", %{conn: conn} do
+        transaction = :transaction |> insert() |> with_block()
+        confirmation = insert(:arbitrum_lifecycle_transaction)
+        insert(:arbitrum_rollup_block_confirmation, top: transaction.block_number, confirmation_id: confirmation.id)
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+        assert response = json_response(request, 200)
+        assert response["arbitrum"]["confirmation_transaction"]["hash"] == to_string(confirmation.hash)
+        assert response["arbitrum"]["status"] == "Confirmed on base"
+      end
+
+      test "shows no confirmation transaction for a transaction above the highest confirmed block", %{conn: conn} do
+        transaction = :transaction |> insert() |> with_block()
+        insert(:arbitrum_rollup_block_confirmation, top: transaction.block_number - 1)
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+        assert response = json_response(request, 200)
+        assert is_nil(response["arbitrum"]["confirmation_transaction"]["hash"])
+      end
+
+      test "shows no confirmation transaction for a pending transaction", %{conn: conn} do
+        transaction = insert(:transaction)
+        insert(:arbitrum_rollup_block_confirmation, top: 1_000_000)
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+        assert response = json_response(request, 200)
+        assert is_nil(response["arbitrum"]["confirmation_transaction"]["hash"])
+      end
+    end
   end
 
   describe "/transactions/{transaction_hash}/preview" do
@@ -3787,6 +4269,40 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/preview")
 
       assert %{"from" => %{"ens_domain_name" => nil}} = json_response(request, 200)
+    end
+  end
+
+  if @chain_type == :suave do
+    # Inserts a Suave transaction sent to a bid contract, which is registered in
+    # the `suave_bid_contracts` setting for the test. The wrapped transaction
+    # fields required by the API schema are filled.
+    defp insert_suave_bid_transaction do
+      bid_contract = insert(:address)
+
+      old_env = Application.get_env(:explorer, Transaction, [])
+
+      Application.put_env(
+        :explorer,
+        Transaction,
+        Keyword.merge(old_env, suave_bid_contracts: to_string(bid_contract.hash))
+      )
+
+      on_exit(fn ->
+        Application.put_env(:explorer, Transaction, old_env)
+      end)
+
+      transaction =
+        insert(:transaction,
+          to_address_hash: bid_contract.hash,
+          to_address: bid_contract,
+          execution_node_hash: bid_contract.hash,
+          wrapped_type: 0,
+          wrapped_to_address_hash: bid_contract.hash,
+          wrapped_input: "0x",
+          wrapped_hash: transaction_hash()
+        )
+
+      {bid_contract, transaction}
     end
   end
 end

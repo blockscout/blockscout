@@ -154,9 +154,10 @@ defmodule Explorer.Chain.Transaction.Schema do
                                 references: :block_number
                               )
 
-                              has_one(:arbitrum_confirmation_transaction,
-                                through: [:arbitrum_batch_block, :confirmation_transaction]
-                              )
+                              # The parent chain transaction that confirms the block of the
+                              # transaction. The API controller reads it from
+                              # `Explorer.Chain.Arbitrum.RollupBlockConfirmation` after the main query.
+                              field(:arbitrum_confirmation_transaction, :any, virtual: true)
 
                               has_one(:arbitrum_message_to_l2, ArbitrumMessage,
                                 foreign_key: :completion_transaction_hash,
@@ -244,7 +245,7 @@ defmodule Explorer.Chain.Transaction.Schema do
         field(:type, :integer)
         field(:has_error_in_internal_transactions, :boolean)
         field(:fhe_operations_count, :integer)
-        field(:has_token_transfers, :boolean, virtual: true)
+        field(:has_token_transfers, :boolean)
         field(:internal_transactions, {:array, :map}, virtual: true)
 
         # stability virtual fields
@@ -326,7 +327,7 @@ defmodule Explorer.Chain.Transaction do
   alias Ecto.Changeset
   alias EthereumJSONRPC
   alias EthereumJSONRPC.Transaction, as: EthereumJSONRPCTransaction
-  alias Explorer.{Chain, Helper, PagingOptions, QueryHelper, Repo, SortingHelper}
+  alias Explorer.{Chain, Helper, PagingOptions, Repo, SortingHelper}
 
   alias Explorer.Chain.{
     Address,
@@ -338,6 +339,7 @@ defmodule Explorer.Chain.Transaction do
     Hash,
     InternalTransaction,
     MethodIdentifier,
+    SmartContract,
     SmartContract.Proxy,
     TokenTransfer,
     Wei
@@ -429,28 +431,7 @@ defmodule Explorer.Chain.Transaction do
   """
   @type wei_per_gas :: Wei.t()
 
-  @derive {Poison.Encoder,
-           only: [
-             :block_number,
-             :block_timestamp,
-             :cumulative_gas_used,
-             :error,
-             :gas,
-             :gas_price,
-             :gas_used,
-             :index,
-             :created_contract_code_indexed_at,
-             :input,
-             :nonce,
-             :r,
-             :s,
-             :v,
-             :status,
-             :value,
-             :revert_reason
-           ]}
-
-  @derive {Jason.Encoder,
+  @derive {JSON.Encoder,
            only: [
              :block_number,
              :block_timestamp,
@@ -784,7 +765,7 @@ defmodule Explorer.Chain.Transaction do
     }
   ]
 
-  defp process_hex_revert_reason(hex_revert_reason, %__MODULE__{to_address: smart_contract, hash: hash}, options) do
+  defp process_hex_revert_reason(hex_revert_reason, %__MODULE__{to_address: to_address, hash: hash}, options) do
     case Base.decode16(hex_revert_reason, case: :mixed) do
       {:ok, binary_revert_reason} ->
         case find_and_decode(@default_error_abi, binary_revert_reason, hash) do
@@ -797,7 +778,7 @@ defmodule Explorer.Chain.Transaction do
           _ ->
             decoded_input_data(
               %__MODULE__{
-                to_address: smart_contract,
+                to_address: revert_reason_to_address(to_address),
                 hash: hash,
                 input: %Data{bytes: binary_revert_reason}
               },
@@ -809,6 +790,15 @@ defmodule Explorer.Chain.Transaction do
         hex_revert_reason
     end
   end
+
+  # A revert reason always comes from executed contract code, so the input
+  # decoding guards that skip transactions without a contract callee do not
+  # apply here: a contract creation (`to_address` is `nil`) or a callee whose
+  # bytecode is not stored yet are reduced to the "not loaded" case, which
+  # looks the error selector up among the `contract_methods` candidates.
+  defp revert_reason_to_address(nil), do: %NotLoaded{}
+  defp revert_reason_to_address(%Address{contract_code: nil}), do: %NotLoaded{}
+  defp revert_reason_to_address(to_address), do: to_address
 
   # Because there is no contract association, we know the contract was not verified
   @spec decoded_input_data(
@@ -903,97 +893,37 @@ defmodule Explorer.Chain.Transaction do
     )
   end
 
-  # if to_address's smart_contract is nil reduce to the case when to_address is not loaded
+  # if to_address's smart_contract is nil, decode without contract ABI
   def decoded_input_data(
-        %__MODULE__{
-          to_address: %{smart_contract: nil},
-          input: input,
-          hash: hash
-        },
-        skip_sig_provider?,
-        options,
-        methods_map,
-        smart_contract_full_abi_map
-      ) do
-    decoded_input_data(
-      %__MODULE__{
-        to_address: %NotLoaded{},
-        input: input,
-        hash: hash
-      },
-      skip_sig_provider?,
-      options,
-      methods_map,
-      smart_contract_full_abi_map
-    )
-  end
-
-  # if to_address's smart_contract is not loaded reduce to the case when to_address is not loaded
-  def decoded_input_data(
-        %__MODULE__{
-          to_address: %{smart_contract: %NotLoaded{}},
-          input: input,
-          hash: hash
-        },
-        skip_sig_provider?,
-        options,
-        methods_map,
-        smart_contract_full_abi_map
-      ) do
-    decoded_input_data(
-      %__MODULE__{
-        to_address: %NotLoaded{},
-        input: input,
-        hash: hash
-      },
-      skip_sig_provider?,
-      options,
-      methods_map,
-      smart_contract_full_abi_map
-    )
-  end
-
-  # if to_address is not loaded try decoding by method candidates in the DB
-  def decoded_input_data(
-        %__MODULE__{
-          to_address: %NotLoaded{},
-          input: %{bytes: <<method_id::binary-size(4), _::binary>> = data} = input,
-          hash: hash
-        },
+        %__MODULE__{to_address: %{smart_contract: nil}, input: input, hash: hash},
         skip_sig_provider?,
         options,
         methods_map,
         _smart_contract_full_abi_map
       ) do
-    {:ok, method_id} = MethodIdentifier.cast(method_id)
-    methods = check_methods_cache(method_id, methods_map, options)
-
-    candidates =
-      methods
-      |> Enum.flat_map(fn candidate ->
-        case do_decoded_input_data(
-               data,
-               [candidate.abi],
-               hash
-             ) do
-          {:ok, _, _, _} = decoded -> [decoded]
-          _ -> []
-        end
-      end)
-
-    {:error, :contract_not_verified,
-     if(candidates == [], do: decode_function_call_via_sig_provider(input, hash, skip_sig_provider?), else: candidates)}
+    decode_without_contract_abi(input, hash, skip_sig_provider?, options, methods_map)
   end
 
-  # if to_address is not loaded and input is not a method call return error
+  # if to_address's smart_contract is not loaded, decode without contract ABI
   def decoded_input_data(
-        %__MODULE__{to_address: %NotLoaded{}},
-        _,
-        _,
-        _,
-        _
+        %__MODULE__{to_address: %{smart_contract: %NotLoaded{}}, input: input, hash: hash},
+        skip_sig_provider?,
+        options,
+        methods_map,
+        _smart_contract_full_abi_map
       ) do
-    {:error, :contract_not_verified, []}
+    decode_without_contract_abi(input, hash, skip_sig_provider?, options, methods_map)
+  end
+
+  # if to_address is not loaded, decode without contract ABI
+  def decoded_input_data(
+        %__MODULE__{to_address: %NotLoaded{}, input: input, hash: hash},
+        skip_sig_provider?,
+        options,
+        methods_map,
+        _smart_contract_full_abi_map
+      ) do
+    decode_without_contract_abi(input, hash, skip_sig_provider?, options, methods_map)
   end
 
   def decoded_input_data(
@@ -1083,6 +1013,30 @@ defmodule Explorer.Chain.Transaction do
         {:error, :contract_verified, result}
     end
   end
+
+  defp decode_without_contract_abi(
+         %{bytes: <<method_id::binary-size(4), _::binary>> = data} = input,
+         hash,
+         skip_sig_provider?,
+         options,
+         methods_map
+       ) do
+    {:ok, method_id} = MethodIdentifier.cast(method_id)
+    methods = check_methods_cache(method_id, methods_map, options)
+
+    candidates =
+      Enum.flat_map(methods, fn candidate ->
+        case do_decoded_input_data(data, [candidate.abi], hash) do
+          {:ok, _, _, _} = decoded -> [decoded]
+          _ -> []
+        end
+      end)
+
+    {:error, :contract_not_verified,
+     if(candidates == [], do: decode_function_call_via_sig_provider(input, hash, skip_sig_provider?), else: candidates)}
+  end
+
+  defp decode_without_contract_abi(_, _, _, _, _), do: {:error, :contract_not_verified, []}
 
   defp do_decoded_input_data(data, full_abi, hash) do
     with {:ok, {selector, values}} <- find_and_decode(full_abi, data, hash),
@@ -1518,13 +1472,31 @@ defmodule Explorer.Chain.Transaction do
   end
 
   @doc """
-  Builds an `Ecto.Query` to fetch transaction by {block_number, index} pairs
+  Builds an `Ecto.Query` to fetch transactions by `{block_number, index}` pairs.
+
+  The pairs are passed as two arrays and joined through `unnest`, so the query
+  text doesn't depend on the number of pairs and each pair is one index lookup.
+  A row-value `IN` list (`Explorer.QueryHelper.tuple_in/2`) becomes an `OR` with
+  a branch per pair, which PostgreSQL may check against every row it reads.
+
+  Duplicate pairs are dropped, so each transaction is returned once.
   """
   @spec by_block_number_index_query([{non_neg_integer(), non_neg_integer()}]) :: Ecto.Query.t()
   def by_block_number_index_query(block_number_index_pairs) do
+    {block_numbers, indexes} =
+      block_number_index_pairs
+      |> Enum.uniq()
+      |> Enum.unzip()
+
     from(
       t in __MODULE__,
-      where: ^QueryHelper.tuple_in([:block_number, :index], block_number_index_pairs)
+      join:
+        pair in fragment(
+          "SELECT * FROM unnest(?::integer[], ?::integer[]) AS pair(block_number, index)",
+          ^block_numbers,
+          ^indexes
+        ),
+      on: t.block_number == pair.block_number and t.index == pair.index
     )
   end
 
@@ -2213,8 +2185,8 @@ defmodule Explorer.Chain.Transaction do
         } = transaction
       ) do
     gas_used = gas_used || gas
-    operator_fee_scalar = Map.get(transaction, :operator_fee_scalar) || Decimal.new(0)
-    operator_fee_constant = Map.get(transaction, :operator_fee_constant) || Decimal.new(0)
+    operator_fee_scalar = Helper.chain_type_field(transaction, :operator_fee_scalar) || Decimal.new(0)
+    operator_fee_constant = Helper.chain_type_field(transaction, :operator_fee_constant) || Decimal.new(0)
 
     jovian_timestamp = op_jovian_timestamp()
 
@@ -2397,6 +2369,39 @@ defmodule Explorer.Chain.Transaction do
     )
   end
 
+  # EIP-7702 set code transaction type: the only type carrying an authorization list.
+  @set_code_transaction_type 4
+
+  @doc """
+  Preloads `signed_authorizations` for a transaction, but only when it can have
+  any: EIP-7702 set code transactions (type #{@set_code_transaction_type}).
+
+  Every other transaction type gets an empty list without touching the DB,
+  which saves one query per transaction on the single-transaction endpoints.
+  A transaction whose `signed_authorizations` are already loaded is returned
+  as is.
+
+  ## Parameters
+  - `transaction`: The transaction to preload.
+  - `options`: Keyword list with `api?` used to pick the replica repo.
+
+  ## Returns
+  - The transaction with `signed_authorizations` loaded (or set to `[]`).
+  """
+  @spec preload_signed_authorizations(t(), Keyword.t()) :: t()
+  def preload_signed_authorizations(%__MODULE__{signed_authorizations: signed_authorizations} = transaction, _options)
+      when is_list(signed_authorizations) do
+    transaction
+  end
+
+  def preload_signed_authorizations(%__MODULE__{type: @set_code_transaction_type} = transaction, options) do
+    Chain.select_repo(options).preload(transaction, :signed_authorizations)
+  end
+
+  def preload_signed_authorizations(%__MODULE__{} = transaction, _options) do
+    %{transaction | signed_authorizations: []}
+  end
+
   @doc """
   Receives as input list of transactions and returns decoded_input_data
   Where
@@ -2429,12 +2434,18 @@ defmodule Explorer.Chain.Transaction do
       end)
       |> Enum.zip(transactions)
 
-    # assemble a new methods map from methods in non-decoded transactions
+    # assemble a new methods map from methods in non-decoded transactions;
+    # ids are cast to `MethodIdentifier.t()` so that the cache keys match the
+    # `identifier` of the fetched `ContractMethod.t()` records
     methods_map =
       decoded_transactions
       |> Enum.flat_map(fn
-        {nil, %{input: %{bytes: <<method_id::binary-size(4), _::binary>>}}} -> [method_id]
-        _ -> []
+        {nil, %{input: %{bytes: <<method_id::binary-size(4), _::binary>>}}} ->
+          {:ok, method_id} = MethodIdentifier.cast(method_id)
+          [method_id]
+
+        _ ->
+          []
       end)
       |> Enum.uniq()
       |> ContractMethodsCache.find_contract_methods(opts)
@@ -2485,51 +2496,111 @@ defmodule Explorer.Chain.Transaction do
 
   defp decode_remaining_transaction({decoded, _}, _, _, _, _), do: decoded
 
+  # Builds %{target address hash => combined proxy + implementations ABI} for the
+  # to_address / created_contract_address of every transaction.
+  #
+  # Associations already present on the address structs (`smart_contract` with
+  # its `abi`, `proxy_implementations`, and the implementations'
+  # `smart_contracts`) are reused, so a fully preloaded target address costs no
+  # query at all. Whatever is missing is fetched in at most two queries: one for
+  # proxy implementations, one for all outstanding ABIs.
   defp combine_smart_contract_full_abi_map(transactions, opts) do
-    # parse unique address hashes of smart-contracts from to_address and created_contract_address properties of the transactions list
-    unique_to_address_hashes =
+    # unique target addresses of the transactions list: to_address, or
+    # created_contract_address for contract creations
+    target_addresses =
       transactions
       |> Enum.flat_map(fn
-        %__MODULE__{to_address: %Address{hash: hash}} -> [hash]
-        %__MODULE__{created_contract_address: %Address{hash: hash}} -> [hash]
+        %__MODULE__{to_address: %Address{} = address} -> [address]
+        %__MODULE__{created_contract_address: %Address{} = address} -> [address]
         _ -> []
       end)
-      |> Enum.uniq()
+      |> Enum.uniq_by(& &1.hash)
 
-    # query from the DB proxy implementation objects for those address hashes
-    multiple_proxy_implementations =
-      Implementation.get_proxy_implementations_for_multiple_proxies(unique_to_address_hashes, opts)
+    # %{target address hash => implementation address hashes}
+    implementation_hashes_map = implementation_hashes_by_target_address(target_addresses, opts)
 
-    # query from the DB address objects with smart_contract preload for all found above proxy and implementation addresses
-    addresses_with_smart_contracts =
-      multiple_proxy_implementations
-      |> Enum.flat_map(fn proxy_implementations -> proxy_implementations.address_hashes end)
-      |> Enum.concat(unique_to_address_hashes)
-      |> Chain.hashes_to_addresses(
-        Keyword.merge(Keyword.take(opts, [:api?]), necessity_by_association: %{smart_contract: :optional})
-      )
-      |> Enum.into(%{}, &{&1.hash, &1})
+    # %{address hash => abi} for every target address and its implementations
+    abis_map = abis_by_address_hash(target_addresses, implementation_hashes_map, opts)
 
-    # combine map %{proxy_address_hash => implementation address hashes}
-    proxy_implementations_map =
-      multiple_proxy_implementations
-      |> Enum.into(%{}, &{&1.proxy_address_hash, &1.address_hashes})
-
-    # combine map %{proxy_address_hash => combined proxy abi}
-    unique_to_address_hashes
-    |> Enum.into(%{}, fn to_address_hash ->
+    Map.new(target_addresses, fn %Address{hash: target_hash} ->
       full_abi =
-        [to_address_hash | Map.get(proxy_implementations_map, to_address_hash, [])]
-        |> Enum.map(&Map.get(addresses_with_smart_contracts, &1))
-        |> Enum.flat_map(fn
-          %{smart_contract: %{abi: abi}} when is_list(abi) -> abi
-          _ -> []
-        end)
-        |> Enum.filter(&(!is_nil(&1)))
+        [target_hash | Map.get(implementation_hashes_map, target_hash, [])]
+        |> Enum.flat_map(&abi_from_map(abis_map, &1))
+        |> Enum.reject(&is_nil/1)
 
-      {to_address_hash, full_abi}
+      {target_hash, full_abi}
     end)
   end
+
+  defp abi_from_map(abis_map, address_hash) do
+    case Map.get(abis_map, address_hash) do
+      abi when is_list(abi) -> abi
+      _ -> []
+    end
+  end
+
+  # Takes implementation address hashes from the preloaded `proxy_implementations`
+  # association where present and queries them in one go for the rest.
+  defp implementation_hashes_by_target_address(target_addresses, opts) do
+    {preloaded_map, not_loaded_hashes} =
+      Enum.reduce(target_addresses, {%{}, []}, fn
+        %Address{hash: hash, proxy_implementations: %Implementation{address_hashes: address_hashes}},
+        {preloaded_map, not_loaded_hashes} ->
+          {Map.put(preloaded_map, hash, address_hashes), not_loaded_hashes}
+
+        # a loaded `has_one` without a row: the address is not a proxy
+        %Address{proxy_implementations: nil}, acc ->
+          acc
+
+        %Address{hash: hash}, {preloaded_map, not_loaded_hashes} ->
+          {preloaded_map, [hash | not_loaded_hashes]}
+      end)
+
+    not_loaded_hashes
+    |> Implementation.get_proxy_implementations_for_multiple_proxies(opts)
+    |> Enum.reduce(preloaded_map, &Map.put(&2, &1.proxy_address_hash, &1.address_hashes))
+  end
+
+  # Takes ABIs from the preloaded `smart_contract` and
+  # `proxy_implementations.smart_contracts` associations where present and
+  # fetches the outstanding ones in a single query.
+  defp abis_by_address_hash(target_addresses, implementation_hashes_map, opts) do
+    preloaded_abis_map =
+      Enum.reduce(target_addresses, %{}, fn %Address{hash: hash} = address, acc ->
+        acc
+        |> put_preloaded_abi(hash, address.smart_contract)
+        |> put_preloaded_implementation_abis(address.proxy_implementations)
+      end)
+
+    target_addresses
+    |> Enum.flat_map(fn %Address{hash: hash} -> [hash | Map.get(implementation_hashes_map, hash, [])] end)
+    |> Enum.uniq()
+    |> Enum.reject(&Map.has_key?(preloaded_abis_map, &1))
+    |> SmartContract.abis_by_address_hashes(opts)
+    |> Map.merge(preloaded_abis_map)
+  end
+
+  # a loaded `has_one` without a row: the address is not a verified contract
+  defp put_preloaded_abi(acc, hash, nil), do: Map.put(acc, hash, [])
+
+  # `abi` is a list only when the smart contract was loaded with its ABI; the
+  # ABI-less preload (`SmartContract.association_without_abi/0`) leaves it `nil`
+  # and falls through to the fetch below
+  defp put_preloaded_abi(acc, hash, %SmartContract{abi: abi}) when is_list(abi), do: Map.put(acc, hash, abi)
+
+  defp put_preloaded_abi(acc, _hash, _not_loaded_or_without_abi), do: acc
+
+  defp put_preloaded_implementation_abis(
+         acc,
+         %Implementation{address_hashes: address_hashes, smart_contracts: smart_contracts}
+       )
+       when is_list(smart_contracts) do
+    smart_contracts_map = Map.new(smart_contracts, &{&1.address_hash, &1})
+
+    Enum.reduce(address_hashes, acc, &put_preloaded_abi(&2, &1, Map.get(smart_contracts_map, &1)))
+  end
+
+  defp put_preloaded_implementation_abis(acc, _not_loaded), do: acc
 
   @doc """
   Receives as input result of decoded_input_data/5, returns either nil or decoded input in format: {:ok, _identifier, _text, _mapping}
@@ -2912,7 +2983,11 @@ defmodule Explorer.Chain.Transaction do
             required(:hash) => Hash.t()
           }
         ]) :: {integer(), nil | [term()]}
-  def find_and_update_replaced_transactions(transactions, timeout \\ :infinity) do
+  def find_and_update_replaced_transactions(transactions, timeout \\ :infinity)
+
+  def find_and_update_replaced_transactions([], _timeout), do: {0, []}
+
+  def find_and_update_replaced_transactions(transactions, timeout) do
     query =
       transactions
       |> Enum.reduce(
@@ -3024,6 +3099,29 @@ defmodule Explorer.Chain.Transaction do
   end
 
   @doc """
+  Streams pending transactions that have already been replaced, i.e. pending transactions for which a mined
+  transaction with the same `from_address_hash` and `nonce` exists, but which have not been marked as
+  `dropped/replaced` yet.
+
+  Unlike `stream_pending_transactions/4` the result is not limited by the fetcher init limit: the result set only
+  contains transactions that need to be updated, so it stays small.
+  """
+  @spec stream_replaced_pending_transactions(
+          fields :: [:block_hash | :from_address_hash | :hash | :nonce],
+          initial :: accumulator,
+          reducer :: (entry :: term(), accumulator -> accumulator)
+        ) :: {:ok, accumulator}
+        when accumulator: term()
+  def stream_replaced_pending_transactions(fields, initial, reducer) when is_function(reducer, 2) do
+    query =
+      __MODULE__
+      |> replaced_pending_transactions_query()
+      |> select(^fields)
+
+    Repo.stream_reduce(query, initial, reducer)
+  end
+
+  @doc """
   Query to return all pending transactions
   """
   @spec pending_transactions_query(Ecto.Queryable.t()) :: Ecto.Queryable.t()
@@ -3034,14 +3132,74 @@ defmodule Explorer.Chain.Transaction do
   end
 
   @doc """
-  Returns pending transactions list from the DB
+  Query to return pending transactions (see `pending_transactions_query/1`) for which a mined transaction with the same
+  `from_address_hash` and `nonce` already exists. Such transactions should be marked as `dropped/replaced`.
   """
-  @spec pending_transactions_list(non_neg_integer()) :: Ecto.Schema.t() | term()
-  def pending_transactions_list(window_size \\ 86_400_000) do
+  @spec replaced_pending_transactions_query(Ecto.Queryable.t()) :: Ecto.Queryable.t()
+  def replaced_pending_transactions_query(query) do
+    mined_duplicate_query =
+      from(mined in __MODULE__,
+        where:
+          mined.nonce == parent_as(:pending).nonce and
+            mined.from_address_hash == parent_as(:pending).from_address_hash and
+            not is_nil(mined.block_hash),
+        select: 1
+      )
+
+    from(transaction in query,
+      as: :pending,
+      where: is_nil(transaction.block_hash) and (is_nil(transaction.error) or transaction.error != "dropped/replaced"),
+      where: exists(mined_duplicate_query)
+    )
+  end
+
+  @doc """
+  Returns a page of pending transactions (see `pending_transactions_query/1`) inserted
+  before `inserted_before`.
+
+  The transactions are ordered by `{inserted_at, hash}`, the columns of the
+  `pending_txs_index` partial index, so every page is a short index range scan.
+
+  ## Parameters
+  - `inserted_before`: only the transactions inserted before this time are returned;
+    pass the same value for every page, so that the walk over the pages ends
+  - `page_size`: the maximum number of transactions to return
+  - `last_key`: `{inserted_at, hash}` of the last transaction of the previous
+    page, or `nil` for the first page
+
+  ## Returns
+  - A list of maps with the `hash` and `inserted_at` of the transactions
+  """
+  @spec stale_pending_transactions_page(
+          DateTime.t(),
+          pos_integer(),
+          {DateTime.t(), Hash.Full.t()} | nil
+        ) :: [%{hash: Hash.Full.t(), inserted_at: DateTime.t()}]
+  def stale_pending_transactions_page(inserted_before, page_size, last_key) do
     __MODULE__
     |> pending_transactions_query()
-    |> where([t], t.inserted_at < ago(^window_size, "millisecond"))
-    |> Repo.all(timeout: :infinity)
+    |> where([transaction], transaction.inserted_at < ^inserted_before)
+    |> where_after_pending_key(last_key)
+    |> order_by([transaction], asc: transaction.inserted_at, asc: transaction.hash)
+    |> limit(^page_size)
+    |> select([transaction], map(transaction, [:hash, :inserted_at]))
+    |> Repo.all()
+  end
+
+  defp where_after_pending_key(query, nil), do: query
+
+  defp where_after_pending_key(query, {inserted_at, hash}) do
+    where(
+      query,
+      [transaction],
+      fragment(
+        "(?, ?) > (?, ?)",
+        transaction.inserted_at,
+        transaction.hash,
+        type(^inserted_at, :utc_datetime_usec),
+        type(^hash, Hash.Full)
+      )
+    )
   end
 
   @doc """

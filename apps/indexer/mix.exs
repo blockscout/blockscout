@@ -15,9 +15,9 @@ defmodule Indexer.MixProject do
       elixirc_paths: elixirc_paths(Mix.env()),
       lockfile: "../../mix.lock",
       start_permanent: Mix.env() == :prod,
-      version: "11.3.0",
-      xref: [
-        exclude: [
+      version: "12.1.0",
+      elixirc_options: [
+        no_warn_undefined: [
           Explorer.Chain.Optimism.Deposit,
           Explorer.Chain.Optimism.FrameSequence,
           Explorer.Chain.Optimism.OutputRoot,
@@ -52,7 +52,7 @@ defmodule Indexer.MixProject do
       {:decorator, "~> 1.4"},
       # JSONRPC access to Nethermind for `Explorer.Indexer`
       {:ethereum_jsonrpc, in_umbrella: true},
-      {:ex_eth_bls, "~> 0.1.0"},
+      {:ex_eth_bls, git: "https://github.com/blockscout/ex_eth_bls.git", tag: "v0.1.1"},
       # Brotli compression/decompression
       {:ex_brotli, "~> 0.5.0"},
       {:ex_keccak, "~> 0.7.5"},
@@ -63,10 +63,10 @@ defmodule Indexer.MixProject do
       # ex_secp256k1 crypto functions
       {:ex_secp256k1, "~> 0.8.0"},
       # Log errors and application output to separate files
-      {:logger_file_backend, "~> 0.0.10"},
+      {:logger_file_backend, "~> 0.1.1"},
       {:logger_json, "~> 7.0"},
       # Mocking `EthereumJSONRPC.Transport`, so we avoid hitting real chains for local testing
-      {:mox, "~> 1.1.0"},
+      {:mox, "~> 1.3.2"},
       {:prometheus_ex, "~> 5.1.0", override: true},
       # Tracing
       {:spandex, "~> 3.0"},

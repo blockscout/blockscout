@@ -5,7 +5,7 @@ defmodule NFTMediaHandler.MixProject do
   def project do
     [
       app: :nft_media_handler,
-      version: "11.3.0",
+      version: "12.1.0",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
       deps_path: "../../deps",
@@ -26,12 +26,11 @@ defmodule NFTMediaHandler.MixProject do
     [
       {:ex_aws, "~> 2.0"},
       {:ex_aws_s3, "~> 2.0"},
-      {:jason, "~> 1.3"},
-      {:hackney, "~> 1.9"},
+      {:hackney, "~> 4.0"},
       {:sweet_xml, "~> 0.7"},
       {:image, "~> 0.54"},
-      {:httpoison, "~> 2.0"},
-      {:evision, "~> 0.2"},
+      {:httpoison, "~> 3.0"},
+      {:xav, "~> 0.10"},
       {:mime, "~> 2.0"},
       {:utils, in_umbrella: true}
     ]

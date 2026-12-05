@@ -12,7 +12,8 @@ defmodule BlockScoutWeb.Tokens.TransferController do
   alias Indexer.Fetcher.OnDemand.TokenTotalSupply, as: TokenTotalSupplyOnDemand
   alias Phoenix.View
 
-  import BlockScoutWeb.Chain, only: [split_list_by_page: 1, paging_options: 1, next_page_params: 3]
+  import BlockScoutWeb.Chain, only: [paging_options: 1]
+  import BlockScoutWeb.LegacyPagingHelper, only: [next_page_params: 3, split_list_by_page: 1]
   import Explorer.Chain.SmartContract, only: [burn_address_hash_string: 0]
   import Explorer.Chain.SmartContract.Proxy.Models.Implementation, only: [proxy_implementations_association: 0]
 
@@ -92,13 +93,14 @@ defmodule BlockScoutWeb.Tokens.TransferController do
     with {:ok, address_hash} <- Chain.string_to_address_hash(address_hash_string),
          {:ok, token} <- Chain.token_from_address_hash(address_hash, options),
          {:ok, false} <- AccessHelper.restricted_access?(address_hash_string, params) do
+      TokenTotalSupplyOnDemand.trigger_fetch(ip, token)
+
       render(
         conn,
         "index.html",
         counters_path: token_path(conn, :token_counters, %{"id" => Address.checksum(address_hash)}),
         current_path: Controller.current_full_path(conn),
         token: token,
-        token_total_supply_status: TokenTotalSupplyOnDemand.trigger_fetch(ip, address_hash),
         tags: get_address_tags(address_hash, current_user(conn))
       )
     else

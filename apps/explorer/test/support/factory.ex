@@ -31,10 +31,13 @@ defmodule Explorer.Factory do
   alias Explorer.Chain.Arbitrum.L1Batch, as: ArbitrumL1Batch
   alias Explorer.Chain.Arbitrum.LifecycleTransaction, as: ArbitrumLifecycleTransaction
   alias Explorer.Chain.Arbitrum.Message, as: ArbitrumMessage
+  alias Explorer.Chain.Arbitrum.RollupBlockConfirmation, as: ArbitrumRollupBlockConfirmation
   alias Explorer.Chain.Scroll.Batch, as: ScrollBatch
   alias Explorer.Chain.Scroll.BatchBundle, as: ScrollBatchBundle
   alias Explorer.Chain.Scroll.Bridge, as: ScrollBridge
   alias Explorer.Chain.Stability.Validator, as: ValidatorStability
+  alias Explorer.Chain.ZkSync.LifecycleTransaction, as: ZkSyncLifecycleTransaction
+  alias Explorer.Chain.ZkSync.TransactionBatch, as: ZkSyncTransactionBatch
 
   alias Explorer.Chain.{
     Address,
@@ -60,6 +63,7 @@ defmodule Explorer.Factory do
     Token,
     TokenTransfer,
     Token.Instance,
+    Token.UIMultiplierChange,
     Transaction,
     TransactionError,
     Wei,
@@ -88,6 +92,7 @@ defmodule Explorer.Factory do
     AddressIdToAddressHash,
     EventNotification,
     InternalTransactionsAddressPlaceholder,
+    LogFirstTopic,
     MassiveBlock,
     MissingBalanceOfToken,
     MissingBlockRange
@@ -876,7 +881,13 @@ defmodule Explorer.Factory do
 
     all_attrs =
       attrs
-      |> adjust_internal_transaction_addresses_attrs([:from_address, :created_contract_address], contract_code)
+      |> then(fn attrs ->
+        Map.put(attrs, :to_address, Map.get(attrs, :to_address) || Map.get(attrs, :created_contract_address))
+      end)
+      |> adjust_internal_transaction_addresses_attrs(
+        [:from_address, :created_contract_address, :to_address],
+        contract_code
+      )
       |> adjust_internal_transaction_error_attr()
 
     %InternalTransaction{
@@ -920,21 +931,88 @@ defmodule Explorer.Factory do
     }
   end
 
-  def log_factory do
+  def log_factory(attrs) do
     block = build(:block)
+    transaction = build(:transaction)
+    data = data(:log_data)
+
+    all_attrs =
+      attrs
+      |> adjust_log_address_attrs()
+      |> adjust_log_transaction_attrs()
+      |> adjust_log_first_topic_attrs()
 
     %Log{
-      address: build(:address),
       block: block,
       block_number: block.number,
-      data: data(:log_data),
+      data: data,
+      compressed_data: data,
       first_topic: nil,
       fourth_topic: nil,
       index: sequence("log_index", & &1),
       second_topic: nil,
       third_topic: nil,
-      transaction: build(:transaction)
+      transaction: transaction,
+      transaction_index: transaction_index()
     }
+    |> merge_attributes(all_attrs)
+    |> evaluate_lazy_attributes()
+  end
+
+  defp adjust_log_address_attrs(attrs) do
+    {address_related_attrs, other_attrs} = Map.split(attrs, [:address, :address_hash])
+
+    address =
+      case Map.get(address_related_attrs, :address, false) do
+        nil ->
+          nil
+
+        false ->
+          address_params = if hash = Map.get(address_related_attrs, :address_hash), do: %{hash: hash}, else: %{}
+
+          case Map.get(address_params, :hash) && Repo.get_by(Address, hash: address_params.hash) do
+            nil ->
+              built_address = build(:address, address_params)
+              insert(built_address)
+              built_address
+
+            _ ->
+              build(:address, address_params)
+          end
+
+        address ->
+          address
+      end
+
+    address_attrs = %{
+      address: address,
+      address_hash: address && address.hash,
+      address_mapping: address && AddressIdToAddressHash.find_or_create(address.hash)
+    }
+
+    address_attrs
+    |> Map.merge(address_related_attrs)
+    |> Map.merge(other_attrs)
+  end
+
+  defp adjust_log_transaction_attrs(attrs) do
+    transaction_attrs =
+      case Map.get(attrs, :transaction) do
+        %{index: index} when not is_nil(index) -> %{transaction_index: index}
+        _ -> %{}
+      end
+
+    Map.merge(attrs, transaction_attrs)
+  end
+
+  defp adjust_log_first_topic_attrs(attrs) do
+    first_topic_attrs =
+      case Map.get(attrs, :first_topic) do
+        nil -> %{}
+        first_topic -> %{first_topic_id: LogFirstTopic.find_or_create(first_topic).id}
+      end
+
+    Map.merge(attrs, first_topic_attrs)
   end
 
   def token_factory do
@@ -949,6 +1027,20 @@ defmodule Explorer.Factory do
       icon_url: sequence("https://example.com/icon"),
       fiat_value: 10.1,
       is_verified_via_admin_panel: false
+    }
+  end
+
+  def token_ui_multiplier_change_factory do
+    block = build(:block)
+
+    %UIMultiplierChange{
+      token: build(:token),
+      block: block,
+      block_number: block.number,
+      log_index: sequence("token_ui_multiplier_change_log_index", & &1),
+      old_multiplier: Decimal.new("1000000000000000000"),
+      new_multiplier: Decimal.new("2000000000000000000"),
+      effective_at: DateTime.utc_now()
     }
   end
 
@@ -990,7 +1082,8 @@ defmodule Explorer.Factory do
       address_hash: token_address.hash,
       address: token_address,
       data: "0x0000000000000000000000000000000000000000000000000de0b6b3a7640000",
-      transaction: transaction
+      transaction: transaction,
+      transaction_index: transaction_index()
     }
 
     build(:log, log_params)
@@ -1208,6 +1301,10 @@ defmodule Explorer.Factory do
     transaction_hash
   end
 
+  def transaction_index do
+    sequence("transaction_index", & &1)
+  end
+
   def transaction_input do
     data(:transaction_input)
   end
@@ -1276,7 +1373,7 @@ defmodule Explorer.Factory do
         "key" => sequence("value"),
         "image_url" => sequence("image_url"),
         "animation_url" => sequence("image_url"),
-        "external_url" => sequence("external_url")
+        "external_url" => sequence("https://example.com/external_url")
       },
       error: nil,
       owner_address_hash: insert(:address).hash
@@ -1510,9 +1607,9 @@ defmodule Explorer.Factory do
     }
   end
 
-  def withdrawal_factory do
-    block = build(:block)
-    address = build(:address)
+  def withdrawal_factory(attrs) do
+    block = Map.get_lazy(attrs, :block, fn -> build(:block) end)
+    address = Map.get_lazy(attrs, :address, fn -> build(:address) end)
 
     %Withdrawal{
       index: withdrawal_index(),
@@ -1523,6 +1620,14 @@ defmodule Explorer.Factory do
       address: address,
       address_hash: address.hash
     }
+    |> struct!(withdrawal_factory_chain_type_fields(block))
+    |> merge_attributes(attrs)
+  end
+
+  if @chain_type == :bera do
+    defp withdrawal_factory_chain_type_fields(block), do: %{block_number: block.number}
+  else
+    defp withdrawal_factory_chain_type_fields(_block), do: %{}
   end
 
   def withdrawal_index do
@@ -1751,7 +1856,7 @@ defmodule Explorer.Factory do
        }) do
     data = "0x" <> (Integer.to_string(amount, 16) |> String.downcase() |> String.pad_leading(64, "0"))
 
-    %Log{
+    log_params = %{
       address: token_contract_address,
       address_hash: token_contract_address.hash,
       block: block,
@@ -1762,8 +1867,11 @@ defmodule Explorer.Factory do
       third_topic: nil,
       fourth_topic: nil,
       index: sequence("log_index", & &1),
-      transaction: transaction
+      transaction: transaction,
+      transaction_index: transaction.index
     }
+
+    build(:log, log_params)
   end
 
   def event_notification_factory do
@@ -1863,7 +1971,8 @@ defmodule Explorer.Factory do
           second_topic: nil,
           third_topic: nil,
           fourth_topic: nil,
-          data: %Data{bytes: data_raw}
+          data: %Data{bytes: data_raw},
+          compressed_data: %Data{bytes: data_raw}
         },
         attrs
         |> Map.drop([
@@ -1945,14 +2054,24 @@ defmodule Explorer.Factory do
     }
   end
 
+  # The identifier of this table is a plain integer, and no database sequence gives
+  # it. The indexer takes the highest identifier of the table and adds one. The counter
+  # of the factory does not count the rows which the indexer wrote. Thus this counter
+  # gives an identifier which a row holds already. Therefore the factory uses the rule
+  # of the indexer. A test which seeds a lifecycle transaction after a run of the
+  # indexer needs this rule.
   def arbitrum_lifecycle_transaction_factory do
     %ArbitrumLifecycleTransaction{
-      id: sequence("arbitrum_lifecycle_tx_id", & &1, start_at: 1),
+      id: next_arbitrum_lifecycle_transaction_id(),
       hash: transaction_hash(),
       block_number: block_number(),
       timestamp: DateTime.utc_now(),
       status: :finalized
     }
+  end
+
+  defp next_arbitrum_lifecycle_transaction_id do
+    Kernel.+(Repo.aggregate(ArbitrumLifecycleTransaction, :max, :id) || 0, 1)
   end
 
   def arbitrum_l1_batch_factory do
@@ -1967,6 +2086,30 @@ defmodule Explorer.Factory do
       before_acc: block_hash(),
       after_acc: block_hash(),
       commitment_id: lifecycle_tx.id
+    }
+  end
+
+  def zksync_lifecycle_transaction_factory do
+    %ZkSyncLifecycleTransaction{
+      id: sequence("zksync_lifecycle_tx_id", & &1, start_at: 1),
+      hash: transaction_hash(),
+      timestamp: DateTime.utc_now()
+    }
+  end
+
+  def zksync_transaction_batch_factory do
+    start_block = Enum.random(1..100_000)
+
+    %ZkSyncTransactionBatch{
+      number: sequence("zksync_transaction_batch_number", & &1),
+      timestamp: DateTime.utc_now(),
+      l1_transaction_count: Enum.random(0..50),
+      l2_transaction_count: Enum.random(0..100),
+      root_hash: block_hash(),
+      l1_gas_price: %Wei{value: Decimal.new(Enum.random(1..1_000_000_000))},
+      l2_fair_gas_price: %Wei{value: Decimal.new(Enum.random(1..1_000_000_000))},
+      start_block: start_block,
+      end_block: Kernel.+(start_block, 10)
     }
   end
 
@@ -1997,5 +2140,16 @@ defmodule Explorer.Factory do
   # without overrides will raise.
   def arbitrum_batch_transaction_factory do
     %ArbitrumBatchTransaction{}
+  end
+
+  # A confirmation of the rollup blocks up to `top`. Callers must supply `:top`.
+  # The factory always inserts a lifecycle transaction for the confirmation,
+  # because ExMachina runs the factory body before it applies the overrides. An
+  # override `:confirmation_id` replaces the inserted id, and the inserted
+  # transaction stays in the database unused.
+  def arbitrum_rollup_block_confirmation_factory do
+    %ArbitrumRollupBlockConfirmation{
+      confirmation_id: insert(:arbitrum_lifecycle_transaction).id
+    }
   end
 end

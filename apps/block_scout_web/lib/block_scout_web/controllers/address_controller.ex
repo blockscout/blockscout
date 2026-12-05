@@ -5,7 +5,8 @@ defmodule BlockScoutWeb.AddressController do
 
   import BlockScoutWeb.Account.AuthController, only: [current_user: 1]
 
-  import BlockScoutWeb.Chain, only: [paging_options: 1, next_page_params: 3, split_list_by_page: 1]
+  import BlockScoutWeb.Chain, only: [paging_options: 1]
+  import BlockScoutWeb.LegacyPagingHelper, only: [next_page_params: 3, split_list_by_page: 1]
 
   import BlockScoutWeb.Models.GetAddressTags, only: [get_address_tags: 2]
 
@@ -19,7 +20,7 @@ defmodule BlockScoutWeb.AddressController do
   alias Explorer.{Chain, Market}
   alias Explorer.Chain.{Address, Wei}
   alias Explorer.Chain.Address.Counters
-  alias Explorer.Chain.Cache.Counters.{AddressCounters, AddressesCount}
+  alias Explorer.Chain.Cache.Counters.{AddressCounters, AddressesAggregates}
   alias Indexer.Fetcher.OnDemand.CoinBalance, as: CoinBalanceOnDemand
   alias Indexer.Fetcher.OnDemand.ContractCode, as: ContractCodeOnDemand
   alias Phoenix.View
@@ -64,16 +65,6 @@ defmodule BlockScoutWeb.AddressController do
     exchange_rate = Market.get_coin_exchange_rate()
     total_supply = Chain.total_supply()
 
-    items_count_str = Map.get(params, "items_count")
-
-    items_count =
-      if items_count_str do
-        {items_count, _} = Integer.parse(items_count_str)
-        items_count
-      else
-        0
-      end
-
     items =
       addresses_page
       |> Enum.with_index(1)
@@ -82,7 +73,7 @@ defmodule BlockScoutWeb.AddressController do
           AddressView,
           "_tile.html",
           address: address,
-          index: items_count + index,
+          index: index,
           exchange_rate: exchange_rate,
           total_supply: total_supply,
           transaction_count: address.transactions_count
@@ -103,7 +94,7 @@ defmodule BlockScoutWeb.AddressController do
 
     render(conn, "index.html",
       current_path: Controller.current_full_path(conn),
-      address_count: AddressesCount.fetch(),
+      address_count: AddressesAggregates.get_addresses_count(),
       total_supply: total_supply
     )
   end

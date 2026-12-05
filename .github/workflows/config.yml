@@ -19,8 +19,8 @@ on:
 
 env:
   MIX_ENV: test
-  OTP_VERSION: '27.3.4.6'
-  ELIXIR_VERSION: '1.19.4'
+  OTP_VERSION: '29.1.2'
+  ELIXIR_VERSION: '1.20.5'
   ACCOUNT_AUTH0_DOMAIN: "blockscoutcom.us.auth0.com"
 
 jobs:
@@ -41,6 +41,7 @@ jobs:
               "default",
               "arbitrum",
               "arc",
+              "bera",
               "blackfort",
               "eden",
               "ethereum",
@@ -49,7 +50,6 @@ jobs:
               "optimism-celo",
               "rsk",
               "scroll",
-              "shibarium",
               "stability",
               "zetachain",
               "zilliqa",
@@ -126,6 +126,11 @@ jobs:
           key: ${{ runner.os }}-${{ env.ELIXIR_VERSION }}-${{ env.OTP_VERSION }}-${{ env.MIX_ENV }}-deps-mixlockhash-${{ hashFiles('mix.lock') }}
           restore-keys: |
             ${{ runner.os }}-${{ env.ELIXIR_VERSION }}-${{ env.OTP_VERSION }}-${{ env.MIX_ENV }}-deps-mixlockhash-
+
+      - name: Install FFmpeg development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavdevice-dev
 
       - name: Conditionally build Mix deps cache
         if: steps.deps-cache.outputs.cache-hit != 'true'

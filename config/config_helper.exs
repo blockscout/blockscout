@@ -12,6 +12,7 @@ defmodule ConfigHelper do
     chain_identity_repos =
       %{
         {:arbitrum, nil} => [Explorer.Repo.Arbitrum],
+        {:bera, nil} => [Explorer.Repo.Bera],
         {:blackfort, nil} => [Explorer.Repo.Blackfort],
         {:eden, nil} => [Explorer.Repo.Eden],
         {:ethereum, nil} => [Explorer.Repo.Beacon],
@@ -35,7 +36,6 @@ defmodule ConfigHelper do
     ext_repos =
       [
         {parse_bool_env_var("BRIDGED_TOKENS_ENABLED"), Explorer.Repo.BridgedTokens},
-        {parse_bool_env_var("MUD_INDEXER_ENABLED"), Explorer.Repo.Mud},
         {parse_bool_env_var("SHRINK_INTERNAL_TRANSACTIONS_ENABLED"), Explorer.Repo.ShrunkInternalTransactions},
         {mode() in [:indexer, :api], Explorer.Repo.EventNotifications}
       ]
@@ -158,19 +158,31 @@ defmodule ConfigHelper do
     end
   end
 
+  @doc """
+  Parses a non-negative integer from the env var. Returns `nil` when the env var is unset,
+  blank, negative, or not a fully-formed integer (e.g. has trailing text).
+  Surrounding whitespace is ignored.
+  """
   @spec parse_integer_or_nil_env_var(String.t()) :: non_neg_integer() | nil
   def parse_integer_or_nil_env_var(env_var) do
     env_var
     |> System.get_env("")
+    |> String.trim()
     |> Integer.parse()
     |> case do
-      {integer, _} -> integer
+      {integer, ""} when integer >= 0 -> integer
       _ -> nil
     end
   end
 
-  @spec parse_time_env_var(String.t(), String.t() | nil) :: non_neg_integer() | nil
-  def parse_time_env_var(env_var, default_value \\ nil) do
+  @doc """
+  Parses a time value (e.g. `10s`, `5m`, `1h`) from the env var into milliseconds.
+
+  Options:
+    * `:min` - the minimum allowed value in milliseconds; a smaller value (e.g. a negative duration) raises at startup.
+  """
+  @spec parse_time_env_var(String.t(), String.t() | nil, keyword()) :: integer() | nil
+  def parse_time_env_var(env_var, default_value \\ nil, opts \\ []) do
     case safe_get_env(env_var, default_value) do
       "" ->
         nil
@@ -181,10 +193,18 @@ defmodule ConfigHelper do
             raise "Invalid time format in environment variable #{env_var}: #{value}"
 
           time ->
-            time
+            validate_min(env_var, time, value, Keyword.get(opts, :min))
         end
     end
   end
+
+  defp validate_min(_env_var, time, _raw_value, nil), do: time
+
+  defp validate_min(env_var, time, raw_value, min) when time < min do
+    raise "#{env_var} must be >= #{min} ms, got: #{raw_value}"
+  end
+
+  defp validate_min(_env_var, time, _raw_value, _min), do: time
 
   @doc """
   Parses value of env var through catalogued values list. If a value is not in the list, nil is returned.
@@ -264,9 +284,23 @@ defmodule ConfigHelper do
     if(disable_indexer?, do: :timer.seconds(1), else: false)
   end
 
-  @spec cache_global_ttl(boolean()) :: non_neg_integer()
+  @doc """
+  TTL of a cache that the indexer keeps up to date: `nil` (no expiration) while
+  the indexer runs, a fixed 5 seconds when it is disabled.
+  """
+  @spec cache_global_ttl(boolean()) :: non_neg_integer() | nil
   def cache_global_ttl(disable_indexer?) do
     if(disable_indexer?, do: :timer.seconds(5))
+  end
+
+  @doc """
+  Same as `cache_global_ttl/1`, but when the indexer is disabled the TTL is read
+  from the `env_var` environment variable (in the time format accepted by
+  `parse_time_env_var/2`), falling back to `default_value` when it is not set.
+  """
+  @spec cache_global_ttl(boolean(), String.t(), String.t()) :: non_neg_integer() | nil
+  def cache_global_ttl(disable_indexer?, env_var, default_value) do
+    if(disable_indexer?, do: parse_time_env_var(env_var, default_value))
   end
 
   @spec indexer_memory_limit() :: integer()
@@ -351,7 +385,7 @@ defmodule ConfigHelper do
   def parse_json_env_var(env_var, default_value \\ "{}") do
     env_var
     |> safe_get_env(default_value)
-    |> Jason.decode!()
+    |> JSON.decode!()
   rescue
     err -> raise "Invalid JSON in environment variable #{env_var}: #{inspect(err)}"
   end
@@ -360,7 +394,7 @@ defmodule ConfigHelper do
     with {:ok, map} <-
            env_var
            |> safe_get_env(default_value)
-           |> Jason.decode() do
+           |> JSON.decode() do
       for {key, value} <- map, into: %{}, do: {String.to_atom(key), value}
     else
       {:error, error} -> raise "Invalid JSON in environment variable #{env_var}: #{inspect(error)}"
@@ -385,6 +419,21 @@ defmodule ConfigHelper do
       formatted_addresses_list
     else
       []
+    end
+  end
+
+  @doc """
+  Parses a comma-separated list of address hashes, downcased, raising on an
+  entry that is not a `0x`-prefixed 20-byte hex string so that a typo fails at
+  boot instead of on the first query that uses the list.
+  """
+  @spec parse_address_list_env_var(String.t()) :: [String.t()]
+  def parse_address_list_env_var(env_var) do
+    addresses = env_var |> parse_list_env_var("") |> Enum.map(&String.trim/1)
+
+    case Enum.reject(addresses, &Regex.match?(~r/^0x[0-9a-f]{40}$/, &1)) do
+      [] -> addresses
+      invalid -> raise "Invalid address hash(es) in #{env_var}: #{Enum.join(invalid, ", ")}"
     end
   end
 
@@ -422,6 +471,7 @@ defmodule ConfigHelper do
     "default" => :default,
     "arbitrum" => :arbitrum,
     "arc" => :arc,
+    "bera" => :bera,
     "blackfort" => :blackfort,
     "eden" => :eden,
     "ethereum" => :ethereum,
