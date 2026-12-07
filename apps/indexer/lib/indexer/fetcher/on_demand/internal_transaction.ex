@@ -136,14 +136,19 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
           end)
 
         _ ->
+          index_internal_transaction_desc_order = Keyword.get(options, :index_internal_transaction_desc_order, true)
+
           to_block_number =
             case {paging_options, to_block} do
-              {%PagingOptions{key: {block_number, _, _}}, _} -> min(block_number, BlockNumber.get_max())
-              {_, block_number} when is_integer(block_number) -> block_number
-              _ -> BlockNumber.get_max()
-            end
+              {%PagingOptions{key: {_, _, _} = key}, _} ->
+                min(paging_key_max_block_number(key, index_internal_transaction_desc_order), BlockNumber.get_max())
 
-          index_internal_transaction_desc_order = Keyword.get(options, :index_internal_transaction_desc_order, true)
+              {_, block_number} when is_integer(block_number) ->
+                block_number
+
+              _ ->
+                BlockNumber.get_max()
+            end
 
           to_block_number
           |> fetch_enough(
@@ -391,9 +396,11 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
 
       address_id = AddressIdToAddressHash.hash_to_id(address_hash, options)
 
+      index_internal_transaction_desc_order = Keyword.get(options, :index_internal_transaction_desc_order, true)
+
       block_number_from_paging_options =
         case paging_options do
-          %{key: {block_number, _, _}} -> block_number
+          %{key: {_, _, _} = key} -> paging_key_max_block_number(key, index_internal_transaction_desc_order)
           _ -> nil
         end
 
@@ -413,8 +420,6 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
         end
 
       sort_direction = if Keyword.get(options, :sort_direction) == :asc, do: :asc, else: :desc
-
-      index_internal_transaction_desc_order = Keyword.get(options, :index_internal_transaction_desc_order, true)
 
       select_matching = fn internal_transactions_params ->
         internal_transactions_params
@@ -930,6 +935,14 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
   defp internal_transactions_fetching_disabled? do
     Application.get_env(:indexer, __MODULE__, [])[:disabled?] == true
   end
+
+  # The highest block that can have internal transactions after the paging key in descending order. With the
+  # descending index order, the key `{block_number, 0, 0}` leaves out the whole block (see
+  # `page_internal_transaction/3`). The API goes on with an incomplete scan with such a key, the block after the one
+  # to go on with, so that block is not traced again: with one block traced per request, the scan would never get
+  # past it.
+  defp paging_key_max_block_number({block_number, 0, 0}, true), do: block_number - 1
+  defp paging_key_max_block_number({block_number, _transaction_index, _index}, _index_desc_order), do: block_number
 
   defp page_internal_transaction(_, _, _ \\ %{index_internal_transaction_desc_order: false})
 

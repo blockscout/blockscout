@@ -171,6 +171,23 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
                )
     end
 
+    test "doesn't trace the block of the paging key that leaves it out", %{
+      address: address,
+      address_hash_str: address_hash_str,
+      address_id: address_id
+    } do
+      insert_to_placeholders(address_id, %{3 => 1, 2 => 1})
+
+      # the previous page went on with block 2
+      mock_block_traces(1, %{"0x2" => block_traces_with_calls_to(address_hash_str, 2, 1)})
+
+      assert {:ok, [%{block_number: 2}]} =
+               InternalTransactionOnDemand.fetch_by_address(address.hash,
+                 direction: :to,
+                 paging_options: %PagingOptions{key: {3, 0, 0}, page_size: 1}
+               )
+    end
+
     test "goes on past the blocks without matching internal transactions", %{
       address: address,
       address_hash_str: address_hash_str,
