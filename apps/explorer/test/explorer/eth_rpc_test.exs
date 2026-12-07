@@ -304,17 +304,21 @@ defmodule Explorer.EthRPCTest do
         metadata: nil,
         payer_type: :self,
         payer: nil,
-        sender_auth: nil,
+        sender_auth: %Data{bytes: <<1, 2>>},
         payer_auth: nil,
         account_changes: nil
       )
 
       assert {:ok, rendered_transaction} = EthRPC.eth_get_transaction_by_hash(to_string(transaction.hash))
 
-      for key <- ~w(sender metadata payer senderAuth payerAuth accountChanges) do
+      # `sender_auth` is not in the list, because the database does not accept
+      # `NULL` in this column.
+      for key <- ~w(sender metadata payer payerAuth accountChanges) do
         assert Map.has_key?(rendered_transaction, key)
         assert rendered_transaction[key] == nil
       end
+
+      assert to_string(rendered_transaction["senderAuth"]) == "0x0102"
 
       assert rendered_transaction["nonceKey"] == "0x0"
     end
