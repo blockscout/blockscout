@@ -21,7 +21,7 @@ defmodule EthereumJSONRPC.MixProject do
       lockfile: "../../mix.lock",
       package: package(),
       start_permanent: Mix.env() == :prod,
-      version: "12.1.0"
+      version: "12.2.0"
     ]
   end
 

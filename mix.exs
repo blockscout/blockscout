@@ -9,7 +9,7 @@ defmodule BlockScout.Mixfile do
       # app: :block_scout,
       # aliases: aliases(config_env()),
       aliases: [depscheck: ["depscheck", &depscheck_strict/1]],
-      version: "12.1.0",
+      version: "12.2.0",
       apps_path: "apps",
       deps: deps(),
       dialyzer: dialyzer(),

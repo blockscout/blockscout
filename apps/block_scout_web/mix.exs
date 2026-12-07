@@ -20,7 +20,7 @@ defmodule BlockScoutWeb.Mixfile do
       lockfile: "../../mix.lock",
       package: package(),
       start_permanent: Mix.env() == :prod,
-      version: "12.1.0",
+      version: "12.2.0",
       elixirc_options: [
         no_warn_undefined: [
           Explorer.Chain.Beacon.Reader,
