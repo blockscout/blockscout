@@ -122,7 +122,7 @@ defmodule Explorer.Chain.Import.Runner.TransactionsTest do
       assert Decimal.eq?(pending_transaction.max_fee_per_gas.value, max_fee_per_gas.value)
     end
 
-    test "recollated EIP-8430 transactions lose the receipt values of the discarded block" do
+    test "EIP-8430 transactions of a discarded block lose the receipt values" do
       reorg = insert(:block)
       reorg_transaction = :transaction |> insert(type: 0x79, to_address: nil) |> with_block(reorg)
       transaction = :transaction |> insert() |> with_block(reorg)

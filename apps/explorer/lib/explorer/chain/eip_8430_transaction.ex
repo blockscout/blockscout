@@ -44,10 +44,12 @@ defmodule Explorer.Chain.EIP8430Transaction do
     * `account_changes` - the account changes in the form that the node returns.
     * `resolved_payer_address_hash` - the address of the resolved payer from the receipt: the account that pays the fee.
       `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
-      changed to pending.
+      changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its new
+      block finishes.
     * `committed_phases_count` - the number of call phases that committed, from the receipt.
       `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
-      changed to pending.
+      changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its new
+      block finishes.
   """
   @type to_import :: %{
           transaction_hash: binary(),
@@ -79,10 +81,12 @@ defmodule Explorer.Chain.EIP8430Transaction do
     * `account_changes` - the account changes in the form that the node returns.
     * `resolved_payer_address_hash` - the address of the resolved payer from the receipt: the account that pays the fee.
       `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
-      changed to pending.
+      changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its new
+      block finishes.
     * `committed_phases_count` - the number of call phases that committed, from the receipt.
       `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
-      changed to pending.
+      changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its new
+      block finishes.
     * `inserted_at` - timestamp indicating when the row was created.
     * `updated_at` - timestamp indicating when the row was last updated.
     * `transaction` - an instance of `Explorer.Chain.Transaction` referenced by `transaction_hash`.
@@ -161,6 +165,11 @@ defmodule Explorer.Chain.EIP8430Transaction do
     two writes, the second write puts the receipt values of the lost block into the row after
     the reorg cleared it. The row keeps these values until a new block contains the
     transaction.
+
+    The function helps only while the transaction is pending. It does not cover the case in
+    which the import of the new block writes its receipt values before the late write of the
+    lost block. The late write then replaces them, and the row of the mined transaction keeps
+    the receipt values of the lost block.
 
     Each code that reads the receipt values from a row must call this function. The function
     does not change the table.

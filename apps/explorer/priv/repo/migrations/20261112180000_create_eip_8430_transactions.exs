@@ -24,7 +24,8 @@ defmodule Explorer.Repo.Migrations.CreateEip8430Transactions do
       add(:sender_auth, :bytea, null: false)
       add(:payer_auth, :bytea, null: true)
       add(:account_changes, :jsonb, null: true)
-      # The two receipt values are empty for a transaction that was imported as pending.
+      # The two receipt values are empty for a transaction that was imported as pending, and after a
+      # reorg until the import of a new block of the transaction finishes.
       add(:resolved_payer_address_hash, :bytea, null: true)
       add(:committed_phases_count, :integer, null: true)
 
