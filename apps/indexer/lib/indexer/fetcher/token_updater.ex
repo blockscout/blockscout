@@ -106,7 +106,7 @@ defmodule Indexer.Fetcher.TokenUpdater do
     metadata_with_metadata_updated_at =
       metadata
       |> Map.put(:metadata_updated_at, DateTime.utc_now())
-      |> then(&if(erc404_recheck?, do: Map.put(&1, :cataloged, false), else: &1))
+      |> then(&if(erc404_recheck?, do: &1 |> Map.put(:cataloged, false) |> Map.delete(:decimals), else: &1))
 
     Token.update(token, metadata_with_metadata_updated_at, false, :metadata_update)
   end
@@ -117,7 +117,9 @@ defmodule Indexer.Fetcher.TokenUpdater do
   # the node failed that call is marked as uncataloged once its decimals are read
   # here, so that `Indexer.Fetcher.Token`, which streams the uncataloged tokens
   # whenever its queue drains, catalogs it again and asks the ERC-404 getters.
-  # This happens once: the decimals are stored by then.
+  # The decimals are not stored here: the token fetcher stores them once the
+  # getters gave a definitive answer. Until then the token is handed back on
+  # every metadata update, which is the backoff of the retries.
   defp erc404_recheck?(%Token{type: "ERC-721", decimals: nil}, %{decimals: decimals}) when not is_nil(decimals),
     do: true
 

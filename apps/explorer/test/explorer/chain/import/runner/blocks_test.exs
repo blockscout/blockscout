@@ -13,6 +13,7 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
   alias Explorer.Chain.Import.Runner.{Blocks, Transactions}
   alias Explorer.Chain.InternalTransaction.DeleteQueue, as: InternalTransactionDeleteQueue
   alias Explorer.Chain.{Address, Block, SmartContract, Token, TokenTransfer, Transaction, Wei}
+  alias Explorer.Chain.TokenTransfer.PoisoningAttack
   alias Explorer.Chain.Cache.BlockNumber
   alias Explorer.{Chain, Repo}
   alias Explorer.Utility.{CountersRefetchBlock, MissingBlockRange}
@@ -26,6 +27,58 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
       options = %{timestamps: %{inserted_at: timestamp, updated_at: timestamp}}
 
       %{consensus_block: block, options: options}
+    end
+
+    test "delete_token_transfer_poisoning_attacks removes the verdicts of a block that lost consensus", %{
+      consensus_block: %{number: block_number} = block,
+      options: options
+    } do
+      # the block at this height that the import is about to replace
+      reorged_block = insert(:block, number: block_number, consensus: true)
+      transaction = :transaction |> insert() |> with_block(reorged_block)
+
+      token_transfer =
+        insert(:token_transfer, transaction: transaction, block: reorged_block, block_number: block_number)
+
+      insert(:token_transfer_poisoning_attack, token_transfer: token_transfer)
+      untouched = insert(:token_transfer_poisoning_attack)
+
+      assert count(PoisoningAttack) == 2
+
+      assert {:ok, %{delete_token_transfer_poisoning_attacks: 1}} = run_block_consensus_change(block, true, options)
+
+      assert [%PoisoningAttack{block_number: untouched_number}] = Repo.all(PoisoningAttack)
+      assert untouched_number == untouched.block_number
+    end
+
+    test "delete_token_transfer_poisoning_attacks keeps the verdicts when only a fork block of that number is touched",
+         %{consensus_block: %{number: block_number, hash: block_hash} = block, options: options} do
+      # the consensus block is imported again next to a fork block of the same number
+      consensus_block = insert(:block, number: block_number, hash: block_hash, consensus: true)
+      insert(:block, number: block_number, consensus: false)
+      transaction = :transaction |> insert() |> with_block(consensus_block)
+
+      token_transfer =
+        insert(:token_transfer, transaction: transaction, block: consensus_block, block_number: block_number)
+
+      insert(:token_transfer_poisoning_attack, token_transfer: token_transfer)
+
+      assert {:ok, %{delete_token_transfer_poisoning_attacks: 0}} = run_block_consensus_change(block, true, options)
+      assert count(PoisoningAttack) == 1
+    end
+
+    test "delete_token_transfer_poisoning_attacks removes the verdicts of a block imported again as non-consensus",
+         %{consensus_block: %{number: block_number, hash: block_hash} = block, options: options} do
+      consensus_block = insert(:block, number: block_number, hash: block_hash, consensus: true)
+      transaction = :transaction |> insert() |> with_block(consensus_block)
+
+      token_transfer =
+        insert(:token_transfer, transaction: transaction, block: consensus_block, block_number: block_number)
+
+      insert(:token_transfer_poisoning_attack, token_transfer: token_transfer)
+
+      assert {:ok, %{delete_token_transfer_poisoning_attacks: 1}} = run_block_consensus_change(block, false, options)
+      assert count(PoisoningAttack) == 0
     end
 
     test "derive_transaction_forks replaces hash on conflicting (uncle_hash, index)", %{

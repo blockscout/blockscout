@@ -63,6 +63,17 @@ defmodule Explorer.Chain.Token.Erc404 do
   # the longest pause of the token imports per wait, and the pause between waits
   @retype_lock_timeout "500ms"
   @retype_wait_interval 2_000
+  # how many times the lock is waited for before the conversion gives up
+  @retype_wait_attempts 30
+
+  defmodule LockTimeoutError do
+    @moduledoc """
+    Raised by `Explorer.Chain.Token.Erc404.convert/2` when the token imports left
+    no gap to retype the token in. Nothing is converted then; the conversion is
+    to be run again.
+    """
+    defexception message: "the token imports left no gap to retype a token to ERC-404"
+  end
 
   @doc """
   Returns the first topics of the events only ERC-404 tokens emit.
@@ -86,10 +97,17 @@ defmodule Explorer.Chain.Token.Erc404 do
   transfers are retyped right before the transfers themselves.
 
   Returns the number of converted token transfers.
+
+  Raises `LockTimeoutError` when the token could not be retyped because the
+  imports kept the advisory lock busy, see `retype_token/1`. Nothing is swept
+  in that case, so that the caller is not held forever and runs the conversion
+  again later.
   """
   @spec convert(Hash.Address.t(), pos_integer()) :: non_neg_integer()
   def convert(contract_address_hash, rows_batch_size \\ @default_rows_batch_size) do
-    retype_token(contract_address_hash)
+    with {:error, :locked} <- retype_token(contract_address_hash) do
+      raise LockTimeoutError
+    end
 
     converted_count = convert_token_transfers(contract_address_hash, nil, rows_batch_size, 0)
 
@@ -268,9 +286,11 @@ defmodule Explorer.Chain.Token.Erc404 do
   end
 
   # The exclusive advisory lock waits for the imports which might have read the
-  # old token type, see `legacy_erc404_token_hashes/2`. It is taken only when
-  # there is a legacy type to change: the imports of a token already stored as
-  # ERC-404 one read the right type.
+  # old token type, see `legacy_erc404_token_hashes/2`. It is taken even when
+  # the token is already stored as an ERC-404 one: the token import retypes a
+  # token whose dedicated event it meets without this lock, so an import which
+  # read the legacy type before that can still be in flight, and would commit
+  # its legacy rows after the conversion swept the token.
   #
   # A waiting exclusive request holds back every new shared one, so a blocking
   # request would pause the token imports of the whole chain until the slowest
@@ -278,12 +298,13 @@ defmodule Explorer.Chain.Token.Erc404 do
   # waiting first, which never holds anything back. Only when the imports never
   # leave a gap, it is requested with a short `lock_timeout`, which bounds each
   # pause, and requested again after a pause long enough to let the queued
-  # imports through.
+  # imports through, `@retype_wait_attempts` times at most: a conversion that
+  # never gets the lock must not keep its caller forever.
   defp retype_token(contract_address_hash) do
     legacy_token_query =
       from(t in Token, where: t.contract_address_hash == ^contract_address_hash and t.type in ^@legacy_types)
 
-    if Repo.exists?(legacy_token_query), do: retype_token(legacy_token_query, 1)
+    retype_token(legacy_token_query, 1)
   end
 
   defp retype_token(legacy_token_query, attempt) do
@@ -304,21 +325,44 @@ defmodule Explorer.Chain.Token.Erc404 do
         :ok
 
       {:error, :locked} ->
-        if attempt == @retype_try_attempts do
+        retry_retype_token(legacy_token_query, attempt, retype_try_attempts())
+    end
+  end
+
+  defp retry_retype_token(legacy_token_query, attempt, try_attempts) do
+    cond do
+      attempt >= try_attempts + retype_wait_attempts() - 1 ->
+        {:error, :locked}
+
+      attempt < try_attempts ->
+        Process.sleep(@retype_try_interval)
+        retype_token(legacy_token_query, attempt + 1)
+
+      true ->
+        if attempt == try_attempts do
           Logger.warning("The token imports leave no gap to retype a token to ERC-404, waiting for the lock")
         end
 
-        Process.sleep(if attempt < @retype_try_attempts, do: @retype_try_interval, else: @retype_wait_interval)
+        Process.sleep(@retype_wait_interval)
         retype_token(legacy_token_query, attempt + 1)
     end
   end
 
-  defp lock_for_retype(attempt) when attempt < @retype_try_attempts do
+  defp retype_try_attempts, do: Application.get_env(:explorer, __MODULE__)[:retype_try_attempts] || @retype_try_attempts
+
+  defp retype_wait_attempts,
+    do: Application.get_env(:explorer, __MODULE__)[:retype_wait_attempts] || @retype_wait_attempts
+
+  defp lock_for_retype(attempt) do
+    if attempt < retype_try_attempts(), do: try_lock_for_retype(), else: wait_lock_for_retype()
+  end
+
+  defp try_lock_for_retype do
     %{rows: [[locked?]]} = Repo.query!("SELECT pg_try_advisory_xact_lock($1)", [@retype_advisory_lock_key])
     locked?
   end
 
-  defp lock_for_retype(_attempt) do
+  defp wait_lock_for_retype do
     Repo.query!("SET LOCAL lock_timeout = '#{@retype_lock_timeout}'")
 
     case Repo.query("SELECT pg_advisory_xact_lock($1)", [@retype_advisory_lock_key]) do

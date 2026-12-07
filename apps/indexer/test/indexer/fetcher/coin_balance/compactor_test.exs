@@ -20,8 +20,15 @@ defmodule Indexer.Fetcher.CoinBalance.CompactorTest do
     def init(settled_block_number), do: {:ok, settled_block_number}
 
     @impl GenServer
-    def handle_call(:settled_block_number, _from, settled_block_number) do
-      {:reply, settled_block_number, settled_block_number}
+    def handle_call(:settled_block_range, _from, settled_block_number) do
+      reply =
+        case settled_block_number do
+          nil -> nil
+          {_first_scanned_block_number, _settled_block_number} = range -> range
+          settled_block_number -> {0, settled_block_number}
+        end
+
+      {:reply, reply, settled_block_number}
     end
 
     @impl GenServer
@@ -80,6 +87,19 @@ defmodule Indexer.Fetcher.CoinBalance.CompactorTest do
       # the blocks within the head offset are left alone
       assert Compactor.compact_next_batch() == :idle
       assert stored_block_numbers(address_hash) == [1, 26, 30]
+    end
+
+    test "keeps the rows whose previous row is below the first scanned block", %{address_hash: address_hash} do
+      insert(:block, number: 30)
+      settle_blocks_up_to({5, 29})
+
+      for block_number <- [1, 6, 8, 30] do
+        insert(:fetched_balance, address_hash: address_hash, block_number: block_number, value: 100)
+      end
+
+      # nothing is known about the blocks between 1 and 5, so the row of the block 6 stays
+      assert Compactor.compact_next_batch() == {:ok, {0, 9, 1}}
+      assert stored_block_numbers(address_hash) == [1, 6, 30]
     end
 
     test "continues once the chain head moves on", %{address_hash: address_hash} do

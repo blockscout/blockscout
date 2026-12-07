@@ -14,13 +14,15 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
   `Explorer.Chain.Address.CoinBalance.delete_unchanged/3`. It never goes above
   any of these boundaries:
 
-    * `Indexer.Block.Catchup.MissingRangesCollector.settled_block_number/0`:
-      every block at or below it is either imported or recorded in
-      `missing_block_ranges`. A block above it that failed to import is not
-      recorded anywhere yet, so nothing tells that its rows are still to come.
-      Without this boundary (the collector is not running, has not scanned the
-      whole chain yet, or is configured with specific block ranges) nothing is
-      processed.
+    * `Indexer.Block.Catchup.MissingRangesCollector.settled_block_range/0`:
+      every block at or below its upper bound, down to the first scanned block,
+      is either imported or recorded in `missing_block_ranges`. A block above it
+      that failed to import is not recorded anywhere yet, so nothing tells that
+      its rows are still to come. Without this boundary (the collector is not
+      running, has not scanned the whole chain yet, or is configured with
+      specific block ranges) nothing is processed. The blocks below the first
+      scanned one are not accounted for at all, so a row whose previous row is
+      below it is left in place.
     * the first block that does not have the coin balance of its miner
       (`Explorer.Chain.Address.CoinBalance.min_block_number_without_miner_coin_balance/2`).
       The collector counts a block as imported as soon as the block itself is
@@ -141,12 +143,17 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
           | :idle
   def compact_next_batch do
     from_block_number = last_block_number() + 1
-    max_block_number = max_block_number()
 
-    if not is_nil(max_block_number) and from_block_number <= max_block_number do
-      compact_up_to(from_block_number, min(from_block_number + batch_size() - 1, max_block_number))
-    else
-      :idle
+    case settled_block_range() do
+      {first_scanned_block_number, max_block_number} when from_block_number <= max_block_number ->
+        compact_up_to(
+          from_block_number,
+          min(from_block_number + batch_size() - 1, max_block_number),
+          first_scanned_block_number
+        )
+
+      _ ->
+        :idle
     end
   end
 
@@ -154,29 +161,32 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
   # process. A row is left in place by `CoinBalance.delete_unchanged/3` when a
   # block below it has such an operation, so the batch ends at the lowest of those
   # blocks, and nothing is processed while that block is below the batch.
-  defp compact_up_to(from_block_number, to_block_number) do
+  defp compact_up_to(from_block_number, to_block_number, first_scanned_block_number) do
     case PendingTransactionOperation.min_block_number() do
       pending_block_number when is_integer(pending_block_number) and pending_block_number < from_block_number ->
         {:waiting_for_internal_transactions, from_block_number}
 
       pending_block_number when is_integer(pending_block_number) ->
-        compact_imported(from_block_number, min(to_block_number, pending_block_number))
+        compact_imported(from_block_number, min(to_block_number, pending_block_number), first_scanned_block_number)
 
       nil ->
-        compact_imported(from_block_number, to_block_number)
+        compact_imported(from_block_number, to_block_number, first_scanned_block_number)
     end
   end
 
-  defp compact_imported(from_block_number, to_block_number) do
+  defp compact_imported(from_block_number, to_block_number, first_scanned_block_number) do
     case CoinBalance.min_block_number_without_miner_coin_balance(from_block_number, to_block_number) do
-      nil -> compact(from_block_number, to_block_number)
+      nil -> compact(from_block_number, to_block_number, first_scanned_block_number)
       ^from_block_number -> {:waiting, from_block_number}
-      block_number -> compact(from_block_number, block_number - 1)
+      block_number -> compact(from_block_number, block_number - 1, first_scanned_block_number)
     end
   end
 
-  defp compact(from_block_number, to_block_number) do
-    deleted_count = CoinBalance.delete_unchanged(from_block_number, to_block_number)
+  defp compact(from_block_number, to_block_number, first_scanned_block_number) do
+    deleted_count =
+      CoinBalance.delete_unchanged(from_block_number, to_block_number,
+        min_previous_block_number: first_scanned_block_number
+      )
 
     {:ok, _} = LastFetchedCounter.upsert(%{counter_type: @counter_type, value: to_block_number})
 
@@ -185,12 +195,15 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
     {:ok, {from_block_number, to_block_number, deleted_count}}
   end
 
-  # The highest block number that can be processed, or `nil` when it is not known
-  # which blocks are settled.
-  defp max_block_number do
-    case MissingRangesCollector.settled_block_number() do
-      nil -> nil
-      settled_block_number -> min(settled_block_number, BlockNumber.get_max() - head_offset())
+  # The first scanned block and the highest block number that can be processed,
+  # or `nil` when it is not known which blocks are settled.
+  defp settled_block_range do
+    case MissingRangesCollector.settled_block_range() do
+      nil ->
+        nil
+
+      {first_scanned_block_number, settled_block_number} ->
+        {first_scanned_block_number, min(settled_block_number, BlockNumber.get_max() - head_offset())}
     end
   end
 
