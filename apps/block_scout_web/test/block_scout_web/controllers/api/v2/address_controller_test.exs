@@ -2634,25 +2634,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       test "goes on with the block that fails to be traced on the next page when the storage is disabled", %{
         conn: conn
       } do
-        initial_config = Application.get_env(:explorer, InternalTransaction)
-        initial_geth_config = Application.get_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth)
-
-        Application.put_env(
-          :explorer,
-          InternalTransaction,
-          Keyword.merge(initial_config || [], storage_disabled?: true)
-        )
-
-        Application.put_env(
-          :ethereum_jsonrpc,
-          EthereumJSONRPC.Geth,
-          Keyword.merge(initial_geth_config || [], tracer: "call_tracer", block_traceable?: true)
-        )
-
-        on_exit(fn ->
-          Application.put_env(:explorer, InternalTransaction, initial_config)
-          Application.put_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth, initial_geth_config)
-        end)
+        put_internal_transactions_storage_disabled()
 
         address = insert(:address)
         address_hash_str = to_string(address.hash)
@@ -2729,6 +2711,30 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
         request = get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions", next_page_params)
 
         assert %{"items" => [%{"block_number" => 1}], "next_page_params" => nil} = json_response(request, 200)
+      end
+
+      test "returns an error when no block is traced when the storage is disabled", %{conn: conn} do
+        put_internal_transactions_storage_disabled()
+
+        address = insert(:address)
+        %{address_id: address_id} = insert(:address_id_to_address_hash, address: address)
+        insert(:block, number: 1)
+
+        insert(:deleted_internal_transactions_address_placeholder,
+          address_id: address_id,
+          block_number: 1,
+          count_tos: 1,
+          count_froms: 0
+        )
+
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, params: ["0x1", _]}], _ ->
+          {:ok, [%{id: id, error: %{code: -32_000, message: "tracing failed"}}]}
+        end)
+
+        request = get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions")
+
+        assert %{"message" => "Failed to fetch internal transactions of block 1 from the node"} =
+                 json_response(request, 500)
       end
     end
   end
@@ -6448,6 +6454,25 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
   defp pending_head_tolerance do
     Application.get_env(:explorer, PendingOperationsHelper)[:internal_transactions_pending_head_tolerance]
+  end
+
+  # The internal transactions are traced on the node by blocks
+  defp put_internal_transactions_storage_disabled do
+    initial_config = Application.get_env(:explorer, InternalTransaction)
+    initial_geth_config = Application.get_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth)
+
+    Application.put_env(:explorer, InternalTransaction, Keyword.merge(initial_config || [], storage_disabled?: true))
+
+    Application.put_env(
+      :ethereum_jsonrpc,
+      EthereumJSONRPC.Geth,
+      Keyword.merge(initial_geth_config || [], tracer: "call_tracer", block_traceable?: true)
+    )
+
+    on_exit(fn ->
+      Application.put_env(:explorer, InternalTransaction, initial_config)
+      Application.put_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth, initial_geth_config)
+    end)
   end
 
   defp insert_address_internal_transaction(address, block) do

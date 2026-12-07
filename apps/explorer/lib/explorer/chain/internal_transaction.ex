@@ -749,10 +749,10 @@ defmodule Explorer.Chain.InternalTransaction do
 
   Traces are still fetched and processed in this mode: they update the transactions (status, error, created
   contract), the created contracts' code, the coin balances to fetch and the self-destructed contracts. Only the
-  internal transactions creating contracts are stored, since they are the source of the creator and of the
-  creation bytecode of contracts deployed by other contracts. The rest is fetched on demand from the node (see
-  `present_in_db?/2`), and `Explorer.Utility.InternalTransactionsAddressPlaceholder` keeps the blocks to trace
-  for an address.
+  internal transactions creating contracts are stored: the nested ones are the source of the creator and of the
+  creation bytecode of contracts deployed by other contracts, and the first traces of contract creation transactions
+  are listed for their addresses. The rest is fetched on demand from the node (see `present_in_db?/2`), and
+  `Explorer.Utility.InternalTransactionsAddressPlaceholder` keeps the blocks to trace for an address.
 
   Turning the storage back on doesn't restore the internal transactions of the blocks indexed without it: these
   blocks are read from the DB again, where only their contract creations are stored. They have to be refetched,

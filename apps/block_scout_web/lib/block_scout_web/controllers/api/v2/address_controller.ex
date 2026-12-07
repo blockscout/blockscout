@@ -639,7 +639,8 @@ defmodule BlockScoutWeb.API.V2.AddressController do
            }
          )},
       unprocessable_entity: JsonErrorResponse.response(),
-      forbidden: ForbiddenResponse.response()
+      forbidden: ForbiddenResponse.response(),
+      internal_server_error: Schemas.ErrorResponses.InternalServerErrorResponse.response()
     ]
 
   @doc """
@@ -654,9 +655,15 @@ defmodule BlockScoutWeb.API.V2.AddressController do
 
     - `{:format, :error}` if provided address_hash is invalid.
     - `{:restricted_access, true}` if access is restricted.
+    - `{:error, {:internal_transactions_trace_failed, block_number}}` if the node fails to trace a block, and no
+      internal transactions are found before it.
     - `Plug.Conn.t()` if the request is successful.
   """
-  @spec internal_transactions(Plug.Conn.t(), map()) :: {:format, :error} | {:restricted_access, true} | Plug.Conn.t()
+  @spec internal_transactions(Plug.Conn.t(), map()) ::
+          {:format, :error}
+          | {:restricted_access, true}
+          | {:error, {:internal_transactions_trace_failed, non_neg_integer()}}
+          | Plug.Conn.t()
   def internal_transactions(conn, %{address_hash_param: address_hash_string} = params) do
     with {:ok, address_hash} <- validate_address_hash(address_hash_string, params) do
       case Address.check_address_exists(address_hash, @api_true) do
@@ -674,32 +681,9 @@ defmodule BlockScoutWeb.API.V2.AddressController do
             |> Keyword.merge(@api_true)
             |> Keyword.put(:include_zero_value, Map.get(params, :include_zero_value, true))
 
-          {internal_transactions, next_page_params} =
-            address_hash
-            |> address_to_internal_transactions(full_options)
-            |> paginate_internal_transactions(params, full_options[:paging_options])
-
-          pending_status? =
-            InternalTransactionsPendingStatusHelper.address_internal_transactions_pending?(
-              internal_transactions,
-              full_options[:paging_options]
-            )
-
-          conn
-          |> put_status(200)
-          |> put_view(TransactionView)
-          |> render(:internal_transactions, %{
-            internal_transactions:
-              internal_transactions
-              |> Chain.preload_address_participants(
-                @internal_transaction_address_fields,
-                @internal_transaction_participant_necessity_by_association,
-                @api_true
-              )
-              |> maybe_preload_ens_and_metadata(),
-            next_page_params: next_page_params,
-            pending_status?: pending_status?
-          })
+          address_hash
+          |> address_to_internal_transactions(full_options)
+          |> render_internal_transactions(conn, params, full_options)
 
         _ ->
           pending_status? = InternalTransactionsPendingStatusHelper.address_internal_transactions_pending?([], nil)
@@ -714,6 +698,35 @@ defmodule BlockScoutWeb.API.V2.AddressController do
           })
       end
     end
+  end
+
+  defp render_internal_transactions({:error, _reason} = error, _conn, _params, _full_options), do: error
+
+  defp render_internal_transactions(result, conn, params, full_options) do
+    {internal_transactions, next_page_params} =
+      paginate_internal_transactions(result, params, full_options[:paging_options])
+
+    pending_status? =
+      InternalTransactionsPendingStatusHelper.address_internal_transactions_pending?(
+        internal_transactions,
+        full_options[:paging_options]
+      )
+
+    conn
+    |> put_status(200)
+    |> put_view(TransactionView)
+    |> render(:internal_transactions, %{
+      internal_transactions:
+        internal_transactions
+        |> Chain.preload_address_participants(
+          @internal_transaction_address_fields,
+          @internal_transaction_participant_necessity_by_association,
+          @api_true
+        )
+        |> maybe_preload_ens_and_metadata(),
+      next_page_params: next_page_params,
+      pending_status?: pending_status?
+    })
   end
 
   defp paginate_internal_transactions({:ok, results_plus_one}, params, paging_options),

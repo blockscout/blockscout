@@ -7,7 +7,9 @@ defmodule Explorer.Utility.InternalTransactionsAddressPlaceholder do
 
   use Explorer.Schema
 
-  alias Explorer.Repo
+  alias Explorer.{Chain, Repo}
+  alias Explorer.Chain.Hash
+  alias Explorer.Utility.AddressIdToAddressHash
 
   @primary_key false
   typed_schema "deleted_internal_transactions_address_placeholders" do
@@ -76,6 +78,29 @@ defmodule Explorer.Utility.InternalTransactionsAddressPlaceholder do
       {inserted_count, _} = repo.insert_all(__MODULE__, batch, insert_options)
       count + inserted_count
     end)
+  end
+
+  @doc """
+  Estimates the number of the internal transactions of the address that are not stored, up to `limit`, by the counts
+  of its placeholders. The estimate can be higher: a call of the address to itself is counted in both directions, and
+  a block processed again adds its counts once more (see `insert_for_internal_transactions/3`).
+  """
+  @spec limited_count(Hash.Address.t(), non_neg_integer(), Keyword.t()) :: non_neg_integer()
+  def limited_count(address_hash, limit, options \\ []) do
+    case AddressIdToAddressHash.hash_to_id(address_hash, options) do
+      nil ->
+        0
+
+      # each placeholder counts at least one internal transaction, so the first `limit` of them are enough
+      address_id ->
+        __MODULE__
+        |> where([placeholder], placeholder.address_id == ^address_id)
+        |> select([placeholder], fragment("?::integer + ?", placeholder.count_tos, placeholder.count_froms))
+        |> limit(^limit)
+        |> Chain.select_repo(options).all()
+        |> Enum.sum()
+        |> min(limit)
+    end
   end
 
   # The sum is computed as integer: `smallint + smallint` raises on overflow instead of reaching `LEAST`

@@ -255,7 +255,7 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
 
       # block 1 is traced, but it is left out with the failed block 2, not to leave a gap, and the caller can retry
       # with block 2
-      assert {:incomplete, [%InternalTransaction{block_number: 3}], 2} =
+      assert {:failed, [%InternalTransaction{block_number: 3}], 2} =
                InternalTransactionOnDemand.fetch_by_address(address.hash,
                  direction: :to,
                  paging_options: %PagingOptions{page_size: 3}
@@ -300,7 +300,7 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
         block_traceable?: false
       )
 
-      assert {:incomplete, [%InternalTransaction{block_number: 3}], 2} =
+      assert {:failed, [%InternalTransaction{block_number: 3}], 2} =
                InternalTransactionOnDemand.fetch_by_address(address.hash,
                  direction: :to,
                  paging_options: %PagingOptions{page_size: 3}
@@ -310,10 +310,7 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
 
   test "etherscan_fetch_latest/1 traces the blocks up from the lower boundary in ascending order" do
     address_hash_str = to_string(insert(:address).hash)
-
-    for block_number <- 1..3 do
-      insert(:block, number: block_number)
-    end
+    insert_blocks_with_transactions(1..3)
 
     mock_block_traces(2, %{
       "0x1" => block_traces_with_calls_to(address_hash_str, 1, 1),
@@ -331,14 +328,18 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
   end
 
   test "etherscan_fetch_latest/1 reports the block to go on with when the page is not filled within the request" do
-    # empty blocks, so the page is never filled
-    expect(EthereumJSONRPC.Mox, :json_rpc, 100, fn [%{id: id, params: [_block_quantity, _]}], _ ->
+    put_latest_blocks_limit(3)
+    insert_blocks_with_transactions(1..5)
+
+    # blocks without internal transactions, so the page is never filled
+    expect(EthereumJSONRPC.Mox, :json_rpc, 3, fn [%{id: id, params: [_block_quantity, _]}], _ ->
       {:ok, [%{id: id, result: []}]}
     end)
 
     put_block_traceable_geth_config()
 
-    assert {:incomplete, [], 101} =
+    # blocks 1 up to 3 are traced
+    assert {:incomplete, [], 4} =
              InternalTransactionOnDemand.etherscan_fetch_latest(%{
                order_by_direction: :asc,
                startblock: 1,
@@ -349,23 +350,26 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
 
   describe "fetch_latest/1" do
     test "stops after tracing the maximum number of blocks" do
-      # empty blocks, so the page is never filled
-      expect(EthereumJSONRPC.Mox, :json_rpc, 100, fn [%{id: id, params: [_block_quantity, _]}], _ ->
+      put_latest_blocks_limit(3)
+      insert_blocks_with_transactions(1..5)
+
+      # blocks without internal transactions, so the page is never filled
+      expect(EthereumJSONRPC.Mox, :json_rpc, 3, fn [%{id: id, params: [_block_quantity, _]}], _ ->
         {:ok, [%{id: id, result: []}]}
       end)
 
       put_block_traceable_geth_config()
 
-      # blocks 1000 down to 901 are traced
-      assert {:incomplete, [], 900} =
-               InternalTransactionOnDemand.fetch_latest(
-                 to_block: 1_000,
-                 paging_options: %PagingOptions{page_size: 1}
-               )
+      # blocks 5 down to 3 are traced
+      assert {:incomplete, [], 2} =
+               InternalTransactionOnDemand.fetch_latest(to_block: 5, paging_options: %PagingOptions{page_size: 1})
     end
 
     test "fetches a range of the maximum number of blocks completely" do
-      expect(EthereumJSONRPC.Mox, :json_rpc, 100, fn [%{id: id, params: [_block_quantity, _]}], _ ->
+      put_latest_blocks_limit(3)
+      insert_blocks_with_transactions(1..3)
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, 3, fn [%{id: id, params: [_block_quantity, _]}], _ ->
         {:ok, [%{id: id, result: []}]}
       end)
 
@@ -373,18 +377,37 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
 
       assert {:ok, []} =
                InternalTransactionOnDemand.fetch_latest(
-                 from_block: 901,
-                 to_block: 1_000,
+                 from_block: 1,
+                 to_block: 3,
                  paging_options: %PagingOptions{page_size: 1}
                )
     end
 
-    test "stops at a block that fails to be traced" do
+    test "traces only the blocks with transactions" do
+      put_latest_blocks_limit(3)
       address_hash_str = to_string(insert(:address).hash)
 
-      for block_number <- 1..3 do
+      # blocks 8, 6, 5, 3 and 1 have no transactions
+      for block_number <- [8, 6, 5, 3, 1] do
         insert(:block, number: block_number)
       end
+
+      insert_blocks_with_transactions([7, 4, 2])
+
+      # the limit counts the blocks with transactions only
+      mock_block_traces(3, %{
+        "0x7" => block_traces_with_calls_to(address_hash_str, 7, 1),
+        "0x4" => block_traces_with_calls_to(address_hash_str, 4, 1),
+        "0x2" => block_traces_with_calls_to(address_hash_str, 2, 1)
+      })
+
+      assert {:ok, [%{block_number: 7}, %{block_number: 4}, %{block_number: 2}]} =
+               InternalTransactionOnDemand.fetch_latest(to_block: 8, paging_options: %PagingOptions{page_size: 3})
+    end
+
+    test "stops at a block that fails to be traced" do
+      address_hash_str = to_string(insert(:address).hash)
+      insert_blocks_with_transactions(1..3)
 
       expect(EthereumJSONRPC.Mox, :json_rpc, 2, fn [%{id: id, params: [block_quantity, _]}], _ ->
         case block_quantity do
@@ -396,7 +419,7 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
       put_block_traceable_geth_config()
 
       # block 1 is not traced, so that the failed block 2 doesn't leave a gap, and the caller can retry with block 2
-      assert {:incomplete, [%{block_number: 3}], 2} =
+      assert {:failed, [%{block_number: 3}], 2} =
                InternalTransactionOnDemand.fetch_latest(to_block: 3, paging_options: %PagingOptions{page_size: 3})
     end
   end
@@ -454,6 +477,22 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
     end)
 
     put_block_traceable_geth_config()
+  end
+
+  defp insert_blocks_with_transactions(block_numbers) do
+    for block_number <- block_numbers do
+      :transaction |> insert() |> with_block(insert(:block, number: block_number))
+    end
+  end
+
+  defp put_latest_blocks_limit(latest_blocks_limit) do
+    config = Application.get_env(:indexer, Indexer.Fetcher.OnDemand.InternalTransaction) || []
+
+    Application.put_env(
+      :indexer,
+      Indexer.Fetcher.OnDemand.InternalTransaction,
+      Keyword.put(config, :latest_blocks_limit, latest_blocks_limit)
+    )
   end
 
   defp put_block_traceable_geth_config do
@@ -1124,7 +1163,7 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
       } do
         put_geth_env(@block_traceable?)
 
-        assert {:incomplete, [], 1} = InternalTransactionOnDemand.fetch_by_address(address.hash, opts)
+        assert {:failed, [], 1} = InternalTransactionOnDemand.fetch_by_address(address.hash, opts)
       end
 
       test "raises with raise_on_fetch_error: true (block_traceable?: #{block_traceable?})", %{

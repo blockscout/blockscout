@@ -954,6 +954,47 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactionsTest do
       assert PendingBlockOperation |> Repo.get(transaction.block_hash) |> is_nil()
     end
 
+    test "run/3 stores the first traces creating contracts, but not the ones of calls" do
+      # the variant stores the first traces with the storage on
+      initial_json_rpc_named_arguments = Application.get_env(:indexer, :json_rpc_named_arguments)
+
+      Application.put_env(
+        :indexer,
+        :json_rpc_named_arguments,
+        Keyword.put(initial_json_rpc_named_arguments, :variant, EthereumJSONRPC.Geth)
+      )
+
+      on_exit(fn -> Application.put_env(:indexer, :json_rpc_named_arguments, initial_json_rpc_named_arguments) end)
+
+      block = insert(:block)
+      creation_transaction = insert(:transaction) |> with_block(block, status: :ok)
+      failed_creation_transaction = insert(:transaction) |> with_block(block, status: :error)
+      call_transaction = insert(:transaction) |> with_block(block, status: :ok)
+      insert(:pending_block_operation, block_hash: block.hash, block_number: block.number)
+
+      failed_creation_changes =
+        failed_creation_transaction
+        |> make_contract_creation_changes(0, nil)
+        |> Map.merge(%{error: "Reverted", created_contract_code: nil, gas_used: nil})
+
+      assert {:ok, _} =
+               run_internal_transactions([
+                 make_contract_creation_changes(creation_transaction, 0, insert(:address).hash),
+                 failed_creation_changes,
+                 make_internal_transaction_changes(call_transaction, 0, nil)
+               ])
+
+      # they are listed for their addresses like with the storage on
+      assert [%InternalTransaction{index: 0, type: :create}] = stored_internal_transactions(creation_transaction)
+
+      assert [%InternalTransaction{index: 0, type: :create, error_id: error_id}] =
+               stored_internal_transactions(failed_creation_transaction)
+
+      refute is_nil(error_id)
+
+      assert [] == stored_internal_transactions(call_transaction)
+    end
+
     test "run/3 still updates transactions from the traces" do
       block = insert(:block)
       reverted_transaction = insert(:transaction) |> with_block(block, status: :error)
@@ -970,7 +1011,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactionsTest do
         make_contract_creation_changes(contract_creation_transaction, 0, contract_address.hash)
       ]
 
-      assert {:ok, %{internal_transactions: []}} = run_internal_transactions(changes)
+      assert {:ok, _} = run_internal_transactions(changes)
 
       assert %Transaction{status: :error, error: "Reverted"} = Repo.get(Transaction, reverted_transaction.hash)
 
@@ -982,7 +1023,8 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactionsTest do
 
       assert created_contract_address_hash == contract_address.hash
 
-      for transaction <- [reverted_transaction, transaction_with_failed_call, contract_creation_transaction] do
+      # the first trace creating a contract is stored, see the test of the first traces below
+      for transaction <- [reverted_transaction, transaction_with_failed_call] do
         assert [] == stored_internal_transactions(transaction)
       end
 

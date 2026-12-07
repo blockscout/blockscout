@@ -874,6 +874,27 @@ defmodule BlockScoutWeb.Chain do
     {items, next_page_params}
   end
 
+  @typedoc """
+  Internal transactions fetched from the DB, and partly from the node (see
+  `t:Indexer.Fetcher.OnDemand.InternalTransaction.scan_result/1`):
+  - `{:incomplete, internal_transactions, next_block_number}` when the node is not queried for the blocks from
+    `next_block_number` on (in the scan direction) within the request: the next request goes on with that block;
+  - `{:error, {:internal_transactions_trace_failed, block_number}}` when the block fails to be traced, and nothing is
+    found before it, so going on with the next request would repeat the same request.
+  """
+  @type node_scan_result(item) ::
+          {:ok, [item]}
+          | {:incomplete, [item], next_block_number :: non_neg_integer()}
+          | {:error, {:internal_transactions_trace_failed, block_number :: non_neg_integer()}}
+
+  @doc """
+  Returns the message of a `{:error, {:internal_transactions_trace_failed, block_number}}` error, e.g. of
+  `t:node_scan_result/1`.
+  """
+  @spec internal_transactions_trace_failed_message(non_neg_integer()) :: String.t()
+  def internal_transactions_trace_failed_message(block_number),
+    do: "Failed to fetch internal transactions of block #{block_number} from the node"
+
   @doc """
   Returns the next page params of internal transactions (the latest ones or an address's) going on with the given
   block: the page ended before it, e.g. when the node was not queried for the internal transactions of that block
@@ -1292,11 +1313,10 @@ defmodule BlockScoutWeb.Chain do
       - `:transaction_hash` - filter by specific transaction option
 
     ## Returns
-    - `{:ok, internal_transactions}` with InternalTransaction structs
-    - `{:incomplete, internal_transactions, next_block_number}` when the node is not queried for the blocks from
-      `next_block_number` down within the request (see `Indexer.Fetcher.OnDemand.InternalTransaction.fetch_latest/1`)
+    - `t:node_scan_result/1` with InternalTransaction structs, see
+      `Indexer.Fetcher.OnDemand.InternalTransaction.fetch_latest/1` on the internal transactions fetched from the node
   """
-  @spec fetch_internal_transactions(Keyword.t()) :: InternalTransactionOnDemand.scan_result(InternalTransaction.t())
+  @spec fetch_internal_transactions(Keyword.t()) :: node_scan_result(InternalTransaction.t())
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def fetch_internal_transactions(options) do
     paging_options = Keyword.get(options, :paging_options, @default_paging_options)
@@ -1330,12 +1350,16 @@ defmodule BlockScoutWeb.Chain do
         end
 
       InternalTransaction.storage_disabled?() ->
-        InternalTransactionOnDemand.fetch_latest(options_with_necessity)
+        options_with_necessity
+        |> InternalTransactionOnDemand.fetch_latest()
+        |> settle_node_scan()
 
       match?(%PagingOptions{key: {_, _, _}}, paging_options) and
         include_zero_value? and
           not InternalTransaction.present_in_db?(elem(paging_options.key, 0)) ->
-        InternalTransactionOnDemand.fetch_latest(options_with_necessity)
+        options_with_necessity
+        |> InternalTransactionOnDemand.fetch_latest()
+        |> settle_node_scan()
 
       Application.get_env(:explorer, DeleteZeroValueInternalTransactions)[:enabled] ->
         from_db = InternalTransaction.fetch(options_with_necessity)
@@ -1433,12 +1457,12 @@ defmodule BlockScoutWeb.Chain do
       - `:include_zero_value` - whether to include zero-value calls (default: true)
 
     ## Returns
-    - `{:ok, internal_transactions}` with InternalTransaction structs for the given address
-    - `{:incomplete, internal_transactions, next_block_number}` when the node is not queried for the blocks from
-      `next_block_number` down within the request (see `Indexer.Fetcher.OnDemand.InternalTransaction.fetch_by_address/2`)
+    - `t:node_scan_result/1` with InternalTransaction structs for the given address, see
+      `Indexer.Fetcher.OnDemand.InternalTransaction.fetch_by_address/2` on the internal transactions fetched from the
+      node
   """
   @spec address_to_internal_transactions(Hash.Address.t(), Keyword.t()) ::
-          InternalTransactionOnDemand.scan_result(InternalTransaction.t())
+          node_scan_result(InternalTransaction.t())
   def address_to_internal_transactions(address_hash, options \\ []) do
     paging_options = Keyword.get(options, :paging_options, default_paging_options())
 
@@ -1477,14 +1501,16 @@ defmodule BlockScoutWeb.Chain do
     - `options`: Map of options
 
     ## Returns
-    - `{:ok, internal_transactions}` with InternalTransaction fields maps for the given param
-    - `{:incomplete, internal_transactions, next_block_number}` for an address or `:all` when the node is not
-      queried for the blocks from `next_block_number` on within the request (see
+    - `t:node_scan_result/1` with InternalTransaction fields maps for the given param, see
       `Indexer.Fetcher.OnDemand.InternalTransaction.etherscan_fetch_by_address/2` and
-      `Indexer.Fetcher.OnDemand.InternalTransaction.etherscan_fetch_latest/1`)
+      `Indexer.Fetcher.OnDemand.InternalTransaction.etherscan_fetch_latest/1` on the internal transactions fetched
+      from the node
+    - `{:error, :startblock_required}` for `:all` in ascending order without `startblock` when the node is traced for
+      the internal transactions (their storage is disabled, or the deleted zero-value calls are requested): it would be
+      traced from the genesis block
   """
   @spec list_internal_transactions(Hash.Full.t() | Hash.Address.t() | :all, map()) ::
-          InternalTransactionOnDemand.scan_result(map())
+          node_scan_result(map()) | {:error, :startblock_required}
   def list_internal_transactions(%Hash{byte_count: unquote(Hash.Full.byte_count())} = transaction_hash, raw_options) do
     options = Map.merge(Etherscan.default_options(), raw_options)
 
@@ -1518,13 +1544,13 @@ defmodule BlockScoutWeb.Chain do
 
     cond do
       InternalTransaction.storage_disabled?() ->
-        InternalTransactionOnDemand.etherscan_fetch_latest(options)
+        node_all_internal_transactions_page(options)
 
       not options.include_zero_value ->
         {:ok, Etherscan.list_internal_transactions(:all, options)}
 
       not is_nil(options[:endblock]) and not InternalTransaction.present_in_db?(options[:endblock]) ->
-        InternalTransactionOnDemand.etherscan_fetch_latest(options)
+        node_all_internal_transactions_page(options)
 
       Application.get_env(:explorer, DeleteZeroValueInternalTransactions)[:enabled] ->
         from_db = Etherscan.list_internal_transactions(:all, options)
@@ -1539,6 +1565,11 @@ defmodule BlockScoutWeb.Chain do
         {:ok, Etherscan.list_internal_transactions(:all, options)}
     end
   end
+
+  # In the ascending order, the node is scanned from `startblock`: without it, the scan would start at the genesis block,
+  # and the whole chain would be traced request by request
+  defp merge_all_internal_transactions_page(_page_from_db, %{order_by_direction: :asc, startblock: nil}),
+    do: {:error, :startblock_required}
 
   # The node scan can stop before the requested page (see `merge_with_node_scan/4`), so the page is cut out
   # of the merged items like in `merge_address_internal_transactions_page/3`
@@ -1556,7 +1587,21 @@ defmodule BlockScoutWeb.Chain do
       leading_options.page_size,
       options.order_by_direction
     )
-    |> InternalTransactionOnDemand.map_scan_result(&Enum.drop(&1, (page_number - 1) * page_size))
+    |> map_scan_items(&Enum.drop(&1, (page_number - 1) * page_size))
+  end
+
+  # The internal transactions are fetched from the node only, see `merge_all_internal_transactions_page/2` on the
+  # ascending order without `startblock`
+  defp node_all_internal_transactions_page(%{order_by_direction: :asc, startblock: nil}),
+    do: {:error, :startblock_required}
+
+  # The page is cut out of the leading items like in `merge_all_internal_transactions_page/2`: the scan result is
+  # settled on all of them
+  defp node_all_internal_transactions_page(%{page_number: page_number, page_size: page_size} = options) do
+    %{options | page_number: 1, page_size: page_number * page_size}
+    |> InternalTransactionOnDemand.etherscan_fetch_latest()
+    |> settle_node_scan()
+    |> map_scan_items(&Enum.drop(&1, (page_number - 1) * page_size))
   end
 
   # Merges the DB items with the ones of a node scan. When the scan stopped before `next_block_number`, the
@@ -1566,14 +1611,26 @@ defmodule BlockScoutWeb.Chain do
   defp merge_with_node_scan(from_db, {:ok, from_node}, limit, sort_direction),
     do: {:ok, merge_internal_transactions(from_db, from_node, limit, sort_direction)}
 
-  defp merge_with_node_scan(from_db, {:incomplete, from_node, next_block_number}, limit, sort_direction) do
+  defp merge_with_node_scan(from_db, {status, from_node, next_block_number}, limit, sort_direction)
+       when status in [:incomplete, :failed] do
     merged =
       from_db
       |> Enum.filter(&scanned_block_number?(&1.block_number, next_block_number, sort_direction))
       |> merge_internal_transactions(from_node, limit, sort_direction)
 
-    if Enum.count(merged) >= limit, do: {:ok, merged}, else: {:incomplete, merged, next_block_number}
+    if Enum.count(merged) >= limit, do: {:ok, merged}, else: settle_node_scan({status, merged, next_block_number})
   end
+
+  # A scan stopped at a block that fails to be traced goes on with that block in the next request. When nothing is
+  # found before it, the next request would be the same as this one, so the failure is reported instead.
+  defp settle_node_scan({:failed, [], failed_block_number}),
+    do: {:error, {:internal_transactions_trace_failed, failed_block_number}}
+
+  defp settle_node_scan({:failed, items, failed_block_number}), do: {:incomplete, items, failed_block_number}
+  defp settle_node_scan(result), do: result
+
+  defp map_scan_items({:error, _} = error, _fun), do: error
+  defp map_scan_items(result, fun), do: InternalTransactionOnDemand.map_scan_result(result, fun)
 
   defp scanned_block_number?(block_number, next_block_number, :asc), do: block_number < next_block_number
   defp scanned_block_number?(block_number, next_block_number, _desc), do: block_number > next_block_number
@@ -1598,7 +1655,7 @@ defmodule BlockScoutWeb.Chain do
       leading_options.page_size,
       options.order_by_direction
     )
-    |> InternalTransactionOnDemand.map_scan_result(&Enum.drop(&1, (page_number - 1) * page_size))
+    |> map_scan_items(&Enum.drop(&1, (page_number - 1) * page_size))
   end
 
   defp merge_internal_transactions(first_list, second_list, limit, sort_direction) do

@@ -607,10 +607,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
     end
   end
 
-  # With the storage disabled, only the internal transactions creating contracts are stored: they are the
-  # source of the creator and of the creation bytecode of contracts deployed by other contracts. The first
-  # trace (index 0) is skipped, since a contract creation transaction already holds the created contract
-  # address and the creation input.
+  # With the storage disabled, only the internal transactions creating contracts are stored
   defp maybe_keep_only_contract_creations(internal_transactions) do
     if InternalTransaction.storage_disabled?() do
       Enum.filter(internal_transactions, &contract_creation?/1)
@@ -619,11 +616,17 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
     end
   end
 
-  # `created_contract_address_id` is set only for successful creations: the changeset drops it for failed ones,
-  # and `Indexer.Fetcher.InternalTransaction` drops it when a parent call reverted.
+  # The nested contract creations are the source of the creator and of the creation bytecode of contracts deployed by
+  # other contracts. `created_contract_address_id` is set only for successful ones: the changeset drops it for failed
+  # ones, and `Indexer.Fetcher.InternalTransaction` drops it when a parent call reverted.
   defp contract_creation?(%{index: index, created_contract_address_id: created_contract_address_id})
        when is_integer(index) and index > 0 and not is_nil(created_contract_address_id),
        do: true
+
+  # The first trace of a contract creation transaction, successful or not, is listed for its addresses like the nested
+  # internal transactions (the first traces of calls are not: they are the transactions themselves), so it is stored
+  # as with the storage on. The variants not storing the first traces leave it out before.
+  defp contract_creation?(%{index: 0, type: type}), do: type in [:create, :create2, "create", "create2"]
 
   defp contract_creation?(_internal_transaction), do: false
 

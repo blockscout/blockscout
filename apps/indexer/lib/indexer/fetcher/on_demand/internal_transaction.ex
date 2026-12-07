@@ -28,15 +28,20 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
   # Limits the rounds of tracing the blocks of an address in one request, see `do_fetch_for_address/4`
   @max_address_fetch_rounds 5
 
-  # Limits the blocks traced one by one for the latest internal transactions in one request, see `fetch_enough/4`
-  @max_latest_fetch_blocks 100
+  # Limits the blocks traced one by one for the latest internal transactions in one request, see `fetch_enough/3`.
+  # Configured with `INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_LATEST_BLOCKS_LIMIT`.
+  @default_latest_blocks_limit 100
 
   @typedoc """
-  The result of a scan of blocks: `fetch_latest/1`, `fetch_by_address/2` and their Etherscan versions. With
-  `:incomplete`, the scan stopped within the request (it is limited, or a block fails to be traced), and the
-  internal transactions of the blocks from `next_block_number` on (in the scan direction) are not fetched.
+  The result of a scan of blocks: `fetch_latest/1`, `fetch_by_address/2` and their Etherscan versions. The
+  internal transactions of the blocks from `next_block_number` on (in the scan direction) are not fetched:
+  - with `:incomplete`, the work of the request is over (its blocks or rounds are limited);
+  - with `:failed`, the block fails to be traced.
   """
-  @type scan_result(item) :: {:ok, [item]} | {:incomplete, [item], next_block_number :: non_neg_integer()}
+  @type scan_result(item) ::
+          {:ok, [item]}
+          | {:incomplete, [item], next_block_number :: non_neg_integer()}
+          | {:failed, [item], failed_block_number :: non_neg_integer()}
 
   @doc """
     Determines whether internal transactions should be fetched on-demand based on DB records and limit.
@@ -91,14 +96,15 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
       - `:from_block` - lower boundary for block number
       - `:to_block` - upper boundary for block number
 
-    The blocks are traced one by one, at most `#{@max_latest_fetch_blocks}` of them, until the page is filled. The
-    search also stops at a block that fails to be traced, not to leave a gap. In both cases the result is
-    incomplete: the internal transactions found so far and the block to go on with.
+    The blocks with transactions are traced one by one, until the page is filled, at most
+    `INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_LATEST_BLOCKS_LIMIT` (#{@default_latest_blocks_limit} by default) of them.
+    The search also stops at a block that fails to be traced, not to leave a gap.
 
     ## Returns
     - `{:ok, internal_transactions}` with the latest InternalTransaction structs
-    - `{:incomplete, internal_transactions, next_block_number}` when the blocks from `next_block_number` on (in the
-      scan direction) are not traced
+    - `{:incomplete, internal_transactions, next_block_number}` when the blocks are over before the page is filled,
+      and the ones from `next_block_number` on (in the scan direction) are not traced
+    - `{:failed, internal_transactions, failed_block_number}` when the search stops at a block that fails to be traced
   """
   @spec fetch_latest(Keyword.t()) :: scan_result(InternalTransaction.t())
   def fetch_latest(options) do
@@ -119,7 +125,7 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
               last_block_number: to_block || BlockNumber.get_max(),
               direction: :asc,
               count: paging_options.page_size,
-              blocks_left: @max_latest_fetch_blocks
+              blocks_left: latest_blocks_limit()
             },
             options
           )
@@ -145,7 +151,7 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
               last_block_number: from_block || 0,
               direction: :desc,
               count: paging_options.page_size,
-              blocks_left: @max_latest_fetch_blocks
+              blocks_left: latest_blocks_limit()
             },
             options
           )
@@ -168,8 +174,8 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
         when item: term(), result_item: term()
   def map_scan_result({:ok, internal_transactions}, fun), do: {:ok, fun.(internal_transactions)}
 
-  def map_scan_result({:incomplete, internal_transactions, next_block_number}, fun),
-    do: {:incomplete, fun.(internal_transactions), next_block_number}
+  def map_scan_result({status, internal_transactions, block_number}, fun) when status in [:incomplete, :failed],
+    do: {status, fun.(internal_transactions), block_number}
 
   @doc """
     Fetches internal transactions for the given transaction from node.
@@ -278,6 +284,32 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
     end
   end
 
+  @doc """
+    Fetches all the internal transactions of the given block from node, e.g. to count the value they move in the state
+    changes of its transactions.
+
+    ## Returns
+    - `{:ok, internal_transactions}` with all the InternalTransaction structs of the block, but the first traces of
+      calls (they are the transactions themselves)
+    - `:error` when the block fails to be traced completely, or the internal transactions fetching is disabled
+  """
+  @spec fetch_all_by_block(non_neg_integer(), Keyword.t()) :: {:ok, [InternalTransaction.t()]} | :error
+  def fetch_all_by_block(block_number, options \\ []) do
+    if internal_transactions_fetching_disabled?() do
+      :error
+    else
+      options =
+        options
+        |> Keyword.take([:api?])
+        |> Keyword.merge(unlimited: true, include_zero_value: true)
+
+      case block_internal_transactions(%Block{number: block_number, hash: nil}, options) do
+        {:ok, internal_transactions} -> {:ok, internal_transactions}
+        {:error, _traced_internal_transactions} -> :error
+      end
+    end
+  end
+
   # Returns `{:error, internal_transactions}` with the traced part of the internal transactions when the block fails
   # to be traced completely
   defp block_internal_transactions(block, options) do
@@ -340,8 +372,9 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
 
     ## Returns
     - `{:ok, internal_transactions}` with InternalTransaction structs for the given address
-    - `{:incomplete, internal_transactions, next_block_number}` when the blocks from `next_block_number` on (in the
-      scan direction) are not traced
+    - `{:incomplete, internal_transactions, next_block_number}` when the rounds are over, and the blocks from
+      `next_block_number` on (in the scan direction) are not traced
+    - `{:failed, internal_transactions, failed_block_number}` when the search stops at a block that fails to be traced
   """
   @spec fetch_by_address(Hash.Address.t(), Keyword.t()) :: scan_result(InternalTransaction.t())
   def fetch_by_address(address_hash, options) do
@@ -428,8 +461,8 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
   # the placeholders of the addresses that are not in it anymore. So the blocks are traced in rounds,
   # each one going on past the last traced block with the internal transactions still missing, until they are found
   # or the placeholders are over. The result is incomplete when the rounds are over with blocks left to trace,
-  # since `@max_address_fetch_rounds` limits the work of a request, or when blocks fail to be traced: the part
-  # traced before the first failed block (in the scan order) is kept, and the caller can retry from that block.
+  # since `@max_address_fetch_rounds` limits the work of a request. It is failed when blocks fail to be traced: the
+  # part traced before the first failed block (in the scan order) is kept, and the caller can retry from that block.
   defp do_fetch_for_address(address_id, params, options, acc \\ [])
 
   defp do_fetch_for_address(_address_id, %{limit: limit}, _options, acc) when limit <= 0, do: {:ok, acc}
@@ -480,7 +513,7 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
               |> params.select_matching.()
               |> Enum.filter(&scanned_before?(&1.block_number, first_failed_block_number, params.sort_direction))
 
-            {:incomplete, acc ++ matching_internal_transactions, first_failed_block_number}
+            {:failed, acc ++ matching_internal_transactions, first_failed_block_number}
         end
     end
   end
@@ -525,8 +558,9 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
 
     ## Returns
     - `{:ok, internal_transactions}` with the requested page of internal transactions serialized in Etherscan format
-    - `{:incomplete, internal_transactions, next_block_number}` when the blocks from `next_block_number` on are not
-      traced, see `fetch_by_address/2`
+    - `{:incomplete, internal_transactions, next_block_number}` or
+      `{:failed, internal_transactions, failed_block_number}` when the blocks from that one on are not traced, see
+      `fetch_by_address/2`
   """
   @spec etherscan_fetch_by_address(Hash.Address.t(), map()) :: scan_result(map())
   def etherscan_fetch_by_address(address_hash, raw_options) do
@@ -569,8 +603,9 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
 
     ## Returns
     - `{:ok, internal_transactions}` with the requested page of internal transactions serialized in Etherscan format
-    - `{:incomplete, internal_transactions, next_block_number}` when the blocks from `next_block_number` on are not
-      traced, see `fetch_latest/1`
+    - `{:incomplete, internal_transactions, next_block_number}` or
+      `{:failed, internal_transactions, failed_block_number}` when the blocks from that one on are not traced, see
+      `fetch_latest/1`
   """
   @spec etherscan_fetch_latest(map()) :: scan_result(map())
   def etherscan_fetch_latest(raw_options) do
@@ -598,56 +633,83 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
   end
 
   # Traces the blocks one by one, from `block_number` towards `last_block_number`, until `count` internal
-  # transactions are found. On a chain with few internal transactions (empty blocks, `include_zero_value: false`)
-  # one request could trace thousands of blocks this way, so it stops after `blocks_left` blocks. It also stops at a
-  # block that fails to be traced, not to leave a gap in the results. In both cases, the result is incomplete with
-  # the block to go on with.
-  defp fetch_enough(block_number, params, options, acc \\ [])
+  # transactions are found. Only the blocks with transactions are traced: the other ones have no internal
+  # transactions. On a chain with few internal transactions (`include_zero_value: false`, rare calls) one request
+  # could still trace thousands of blocks, so it traces at most `blocks_left` of them, and the result is incomplete
+  # with the block to go on with. It also stops at a block that fails to be traced, not to leave a gap in the
+  # results: the result is failed with that block.
+  defp fetch_enough(
+         block_number,
+         %{direction: direction, last_block_number: last_block_number, blocks_left: blocks_left} = params,
+         options
+       ) do
+    block_numbers = block_numbers_with_transactions(block_number, params, options)
 
-  defp fetch_enough(block_number, %{direction: :desc, last_block_number: last_block_number}, _options, acc)
-       when block_number < last_block_number,
-       do: {:ok, acc}
+    case trace_until_enough(block_numbers, params, options, []) do
+      {:traced, internal_transactions} ->
+        last_traced_block_number = List.last(block_numbers)
 
-  defp fetch_enough(block_number, %{direction: :asc, last_block_number: last_block_number}, _options, acc)
-       when block_number > last_block_number,
-       do: {:ok, acc}
+        # the blocks with transactions are over within the request: the next ones are left for the next request
+        if Enum.count(block_numbers) < blocks_left or last_traced_block_number == last_block_number,
+          do: {:ok, internal_transactions},
+          else: {:incomplete, internal_transactions, neighbor_block_number(last_traced_block_number, direction)}
 
-  defp fetch_enough(block_number, %{blocks_left: 0}, _options, acc), do: {:incomplete, acc, block_number}
-
-  defp fetch_enough(block_number, %{direction: direction, count: count} = params, options, acc) do
-    case block_internal_transactions(%Block{number: block_number, hash: nil}, Keyword.put(options, :unlimited, true)) do
-      {:ok, internal_transactions} ->
-        fetched_count =
-          case direction do
-            :desc ->
-              paging_options = Keyword.get(options, :paging_options, @default_paging_options)
-
-              internal_transactions
-              |> page_internal_transaction(paging_options, %{index_internal_transaction_desc_order: true})
-              |> Enum.count()
-
-            :asc ->
-              Enum.count(internal_transactions)
-          end
-
-        result = Enum.concat(acc, internal_transactions)
-
-        if fetched_count >= count or (direction == :desc and block_number == 0) do
-          {:ok, result}
-        else
-          block_number
-          |> neighbor_block_number(direction)
-          |> fetch_enough(
-            %{params | count: count - fetched_count, blocks_left: params.blocks_left - 1},
-            options,
-            result
-          )
-        end
-
-      {:error, _traced_internal_transactions} ->
-        {:incomplete, acc, block_number}
+      result ->
+        result
     end
   end
+
+  # The blocks with transactions from `block_number` towards `last_block_number`, both included, at most
+  # `blocks_left` of them
+  defp block_numbers_with_transactions(
+         block_number,
+         %{direction: direction, last_block_number: last_block_number, blocks_left: blocks_left},
+         options
+       ) do
+    {lower_block_number, upper_block_number} =
+      if direction == :desc,
+        do: {last_block_number, block_number},
+        else: {block_number, last_block_number}
+
+    Transaction
+    |> where(
+      [transaction],
+      transaction.block_number >= ^lower_block_number and transaction.block_number <= ^upper_block_number
+    )
+    |> select([transaction], transaction.block_number)
+    |> distinct(true)
+    |> order_by([transaction], [{^direction, transaction.block_number}])
+    |> limit(^blocks_left)
+    |> Chain.select_repo(options).all()
+  end
+
+  defp trace_until_enough([], _params, _options, acc), do: {:traced, acc}
+
+  defp trace_until_enough([block_number | block_numbers], %{direction: direction, count: count} = params, options, acc) do
+    case block_internal_transactions(%Block{number: block_number, hash: nil}, Keyword.put(options, :unlimited, true)) do
+      {:ok, internal_transactions} ->
+        fetched_count = count_fetched(internal_transactions, direction, options)
+        result = Enum.concat(acc, internal_transactions)
+
+        if fetched_count >= count,
+          do: {:ok, result},
+          else: trace_until_enough(block_numbers, %{params | count: count - fetched_count}, options, result)
+
+      {:error, _traced_internal_transactions} ->
+        {:failed, acc, block_number}
+    end
+  end
+
+  # In descending order, the paging key leaves out the internal transactions of its block that are given already
+  defp count_fetched(internal_transactions, :desc, options) do
+    paging_options = Keyword.get(options, :paging_options, @default_paging_options)
+
+    internal_transactions
+    |> page_internal_transaction(paging_options, %{index_internal_transaction_desc_order: true})
+    |> Enum.count()
+  end
+
+  defp count_fetched(internal_transactions, :asc, _options), do: Enum.count(internal_transactions)
 
   defp neighbor_block_number(block_number, :desc), do: BlockNumberHelper.previous_block_number(block_number)
   defp neighbor_block_number(block_number, :asc), do: BlockNumberHelper.next_block_number(block_number)
@@ -855,6 +917,10 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
 
   defp blocks_batch_size do
     Application.get_env(:indexer, __MODULE__, [])[:blocks_batch_size] || @default_blocks_batch_size
+  end
+
+  defp latest_blocks_limit do
+    Application.get_env(:indexer, __MODULE__, [])[:latest_blocks_limit] || @default_latest_blocks_limit
   end
 
   defp transactions_batch_size do

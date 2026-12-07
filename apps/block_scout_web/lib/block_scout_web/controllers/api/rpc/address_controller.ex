@@ -185,6 +185,8 @@ defmodule BlockScoutWeb.API.RPC.AddressController do
 
   @block_range_not_yet_processed_message "Some internal transactions within this block range have not yet been processed"
 
+  @startblock_required_message "startblock is required for sort=asc when internal transactions are traced on the node"
+
   def txlistinternal(conn, params, address_param, :address) do
     with {:params, {:ok, options}} <- {:params, optional_params(params)},
          {:format, {:ok, address_hash}} <- to_address_hash(address_param),
@@ -217,6 +219,21 @@ defmodule BlockScoutWeb.API.RPC.AddressController do
 
   defp render_listed_internal_transactions(conn, {:error, :not_found}, options),
     do: render_internal_transactions(conn, [], options[:startblock], options[:endblock])
+
+  # the node fails to trace the block, and no internal transactions are found before it
+  defp render_listed_internal_transactions(
+         conn,
+         {:error, {:internal_transactions_trace_failed, block_number}},
+         _options
+       ),
+       do:
+         render(conn, :error,
+           error: BlockScoutWebChain.internal_transactions_trace_failed_message(block_number),
+           data: nil
+         )
+
+  defp render_listed_internal_transactions(conn, {:error, :startblock_required}, _options),
+    do: render(conn, :error, error: @startblock_required_message, data: nil)
 
   # the internal transactions are fetched from the node, and the request stopped before `next_block_number`
   defp render_listed_internal_transactions(conn, {:incomplete, internal_transactions, next_block_number}, options) do

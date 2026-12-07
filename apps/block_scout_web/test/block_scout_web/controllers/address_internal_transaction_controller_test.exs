@@ -615,7 +615,19 @@ defmodule BlockScoutWeb.AddressInternalTransactionControllerTest do
            end)}
         end)
 
-        conn = get(conn, next_page_path <> "&type=JSON")
+        # the page path of a checksummed address is not redirected
+        next_page_params = next_page_path |> URI.parse() |> Map.fetch!(:query) |> URI.decode_query()
+
+        conn =
+          get(
+            conn,
+            address_internal_transaction_path(
+              conn,
+              :index,
+              Address.checksum(address),
+              Map.put(next_page_params, "type", "JSON")
+            )
+          )
 
         assert %{"items" => node_tiles, "next_page_path" => nil} = json_response(conn, 200)
         assert length(node_tiles) == length(node_transactions)
@@ -623,6 +635,31 @@ defmodule BlockScoutWeb.AddressInternalTransactionControllerTest do
         for {tile, transaction} <- Enum.zip(node_tiles, node_transactions) do
           assert tile =~ to_string(transaction.hash)
         end
+      end
+
+      test "returns an error when no block is traced", %{conn: conn} do
+        address = insert(:address)
+        %{address_id: address_id} = insert(:address_id_to_address_hash, address: address)
+
+        insert(:deleted_internal_transactions_address_placeholder,
+          address_id: address_id,
+          block_number: 1,
+          count_tos: 1,
+          count_froms: 0
+        )
+
+        :transaction |> insert() |> with_block(insert(:block, number: 1))
+
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn requests, _ ->
+          {:ok, Enum.map(requests, &%{id: &1.id, error: %{code: -32_000, message: "tracing failed"}})}
+        end)
+
+        conn =
+          get(conn, address_internal_transaction_path(conn, :index, Address.checksum(address), %{"type" => "JSON"}))
+
+        assert json_response(conn, 500) == %{
+                 "error" => "Failed to fetch internal transactions of block 1 from the node"
+               }
       end
     end
   end

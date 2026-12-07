@@ -358,8 +358,9 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionControllerTest do
       } do
         put_explorer_config(InternalTransaction, storage_disabled?: true)
 
+        # the blocks without transactions are not traced
         for block_number <- 0..3 do
-          insert(:block, number: block_number)
+          :transaction |> insert() |> with_block(insert(:block, number: block_number))
         end
 
         expect(EthereumJSONRPC.Mox, :json_rpc, 2, fn [%{id: id, params: [block_quantity, _]}], _ ->
@@ -390,6 +391,32 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionControllerTest do
                  json_response(request, 200)
       end
 
+      test "returns an error instead of the same next page when the block fails to be traced again", %{conn: conn} do
+        put_explorer_config(InternalTransaction, storage_disabled?: true)
+
+        for block_number <- 0..3 do
+          :transaction |> insert() |> with_block(insert(:block, number: block_number))
+        end
+
+        # block 3 is traced on both pages, since the next page starts after its first internal transaction
+        expect(EthereumJSONRPC.Mox, :json_rpc, 4, fn [%{id: id, params: [block_quantity, _]}], _ ->
+          case block_quantity do
+            "0x3" -> {:ok, [%{id: id, result: block_traces_with_value_call(3)}]}
+            "0x2" -> {:ok, [%{id: id, error: %{code: -32_000, message: "tracing failed"}}]}
+          end
+        end)
+
+        request = get(conn, "/api/v2/internal-transactions")
+
+        assert %{"items" => [%{"block_number" => 3}], "next_page_params" => next_page_params} =
+                 json_response(request, 200)
+
+        request = get(conn, "/api/v2/internal-transactions", next_page_params)
+
+        assert %{"message" => "Failed to fetch internal transactions of block 2 from the node"} =
+                 json_response(request, 500)
+      end
+
       test "leaves the DB items of the blocks not traced by the node for the next page", %{conn: conn} do
         # zero-value calls of all the blocks are deleted
         put_explorer_config(Explorer.Migrator.DeleteZeroValueInternalTransactions, enabled: true, storage_period: 0)
@@ -413,6 +440,8 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionControllerTest do
 
         %{address_id: address_id} = insert(:address_id_to_address_hash, address: insert(:address))
         insert(:deleted_internal_transactions_address_placeholder, address_id: address_id, block_number: 2)
+        # the blocks without transactions are not traced
+        :transaction |> insert() |> with_block(blocks[2])
 
         expect(EthereumJSONRPC.Mox, :json_rpc, 2, fn [%{id: id, params: [block_quantity, _]}], _ ->
           case block_quantity do

@@ -13,7 +13,8 @@ defmodule BlockScoutWeb.AddressInternalTransactionController do
       current_filter: 1,
       paging_options: 1,
       address_to_internal_transactions: 2,
-      internal_transactions_next_page_params_from_block: 2
+      internal_transactions_next_page_params_from_block: 2,
+      internal_transactions_trace_failed_message: 1
     ]
 
   import BlockScoutWeb.LegacyPagingHelper, only: [next_page_params: 3, split_list_by_page: 1]
@@ -41,29 +42,9 @@ defmodule BlockScoutWeb.AddressInternalTransactionController do
          {:ok, false} <- AccessHelper.restricted_access?(address_hash_string, params) do
       full_options = Keyword.merge(paging_options(params), current_filter(params))
 
-      {internal_transactions, next_page_params} =
-        address_hash
-        |> address_to_internal_transactions(full_options)
-        |> paginate_internal_transactions(params)
-
-      next_page_path =
-        if next_page_params,
-          do: address_internal_transaction_path(conn, :index, address_hash, Map.delete(next_page_params, "type"))
-
-      # the addresses are loaded by hash: the internal transactions fetched from the node don't have them preloaded
-      internal_transactions_json =
-        internal_transactions
-        |> Chain.preload_address_participants(@address_fields, @address_necessity_by_association, [])
-        |> Enum.map(fn internal_transaction ->
-          View.render_to_string(
-            InternalTransactionView,
-            "_tile.html",
-            current_address: address,
-            internal_transaction: internal_transaction
-          )
-        end)
-
-      json(conn, %{items: internal_transactions_json, next_page_path: next_page_path})
+      address_hash
+      |> address_to_internal_transactions(full_options)
+      |> render_internal_transactions(conn, address, params)
     else
       {:restricted_access, _} ->
         not_found(conn)
@@ -134,6 +115,41 @@ defmodule BlockScoutWeb.AddressInternalTransactionController do
       :error ->
         not_found(conn)
     end
+  end
+
+  # the node fails to trace the block, and no internal transactions are found before it
+  defp render_internal_transactions(
+         {:error, {:internal_transactions_trace_failed, block_number}},
+         conn,
+         _address,
+         _params
+       ) do
+    conn
+    |> put_status(500)
+    |> json(%{error: internal_transactions_trace_failed_message(block_number)})
+  end
+
+  defp render_internal_transactions(result, conn, address, params) do
+    {internal_transactions, next_page_params} = paginate_internal_transactions(result, params)
+
+    next_page_path =
+      if next_page_params,
+        do: address_internal_transaction_path(conn, :index, address.hash, Map.delete(next_page_params, "type"))
+
+    # the addresses are loaded by hash: the internal transactions fetched from the node don't have them preloaded
+    internal_transactions_json =
+      internal_transactions
+      |> Chain.preload_address_participants(@address_fields, @address_necessity_by_association, [])
+      |> Enum.map(fn internal_transaction ->
+        View.render_to_string(
+          InternalTransactionView,
+          "_tile.html",
+          current_address: address,
+          internal_transaction: internal_transaction
+        )
+      end)
+
+    json(conn, %{items: internal_transactions_json, next_page_path: next_page_path})
   end
 
   defp paginate_internal_transactions({:ok, internal_transactions_plus_one}, params) do
