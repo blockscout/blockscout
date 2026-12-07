@@ -91,7 +91,7 @@ defmodule BlockScoutWeb.Mixfile do
       # To add (CORS)(https://www.w3.org/TR/cors/)
       {:cors_plug, "~> 3.0"},
       # For Absinthe to load data in batches
-      {:dataloader, "~> 2.0.0"},
+      {:dataloader, "~> 2.1.0"},
       {:dialyxir, "~> 1.1", only: [:dev, :test], runtime: false},
       # Need until https://github.com/absinthe-graphql/absinthe_relay/pull/125 is released, then can be removed
       # The current `absinthe_relay` is compatible though as shown from that PR
