@@ -2481,9 +2481,9 @@ defmodule Explorer.Chain.Transaction do
   resolved payer.
 
   A pending transaction always gets `nil` in the receipt values of the row:
-  `resolved_payer_address_hash` and `committed_phases_count`. The row of a
-  transaction that became pending after a reorg contains the values from the
-  block that lost consensus. See
+  `resolved_payer_address_hash` and `committed_phases_count`. A reorg sets
+  these values of the row to `NULL`, but a concurrent import of the lost block
+  can write them again. See
   `Explorer.Chain.EIP8430Transaction.clear_receipt_values_of_pending/2`.
 
   ## Parameters
@@ -2557,8 +2557,8 @@ defmodule Explorer.Chain.Transaction do
     %{transaction | eip_8430_transaction: nil, resolved_payer_address_hash: nil, resolved_payer_address: nil}
   end
 
-  # The row of a transaction that became pending after a reorg contains the receipt values
-  # from the block that lost consensus, so the function removes them for a pending transaction.
+  # A reorg sets the receipt values of the row to `NULL`, but a concurrent import of the lost
+  # block can write them again, so the function removes them for a pending transaction.
   defp put_eip_8430_transaction(
          %__MODULE__{block_hash: block_hash} = transaction,
          %EIP8430Transaction{} = eip_8430_transaction

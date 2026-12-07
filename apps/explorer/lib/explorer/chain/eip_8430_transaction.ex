@@ -43,9 +43,11 @@ defmodule Explorer.Chain.EIP8430Transaction do
     * `payer_auth` - the authorization bytes of the payer.
     * `account_changes` - the account changes in the form that the node returns.
     * `resolved_payer_address_hash` - the address of the resolved payer from the receipt: the account that pays the fee.
-      `nil` for a transaction that was imported as pending and is not mined.
+      `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
+      changed to pending.
     * `committed_phases_count` - the number of call phases that committed, from the receipt.
-      `nil` for a transaction that was imported as pending and is not mined.
+      `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
+      changed to pending.
   """
   @type to_import :: %{
           transaction_hash: binary(),
@@ -76,9 +78,11 @@ defmodule Explorer.Chain.EIP8430Transaction do
     * `payer_auth` - the authorization bytes of the payer.
     * `account_changes` - the account changes in the form that the node returns.
     * `resolved_payer_address_hash` - the address of the resolved payer from the receipt: the account that pays the fee.
-      `nil` for a transaction that was imported as pending and is not mined.
+      `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
+      changed to pending.
     * `committed_phases_count` - the number of call phases that committed, from the receipt.
-      `nil` for a transaction that was imported as pending and is not mined.
+      `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
+      changed to pending.
     * `inserted_at` - timestamp indicating when the row was created.
     * `updated_at` - timestamp indicating when the row was last updated.
     * `transaction` - an instance of `Explorer.Chain.Transaction` referenced by `transaction_hash`.
@@ -148,10 +152,15 @@ defmodule Explorer.Chain.EIP8430Transaction do
 
     The receipt values are `resolved_payer_address_hash` and `committed_phases_count`. They
     belong to the block of the transaction. A reorg changes the transactions of a lost block to
-    pending transactions, but it does not change their rows in `eip_8430_transactions`. Thus the
-    row of such a transaction contains the receipt values from the block that lost consensus.
-    The row of a pending transaction from the mempool has no receipt values. With this function,
-    the two kinds of pending transactions give the same data.
+    pending transactions, and
+    `Explorer.Chain.Import.Runner.EIP8430Transactions.clear_receipt_values/3` sets the receipt
+    values of their rows to `NULL` in the same database transaction.
+
+    This function is a second protection for one case. The block import writes a transaction
+    and its row in separate database transactions. If a reorg removes the block between these
+    two writes, the second write puts the receipt values of the lost block into the row after
+    the reorg cleared it. The row keeps these values until a new block contains the
+    transaction.
 
     Each code that reads the receipt values from a row must call this function. The function
     does not change the table.

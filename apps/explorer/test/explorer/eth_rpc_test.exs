@@ -403,8 +403,8 @@ defmodule Explorer.EthRPCTest do
     end
 
     test "returns null for an EIP-8430 transaction that became pending after a reorg" do
-      # A transaction that became pending after a reorg keeps the row that the
-      # import of the lost block wrote.
+      # A reorg sets the receipt values of the row to `NULL`, but a concurrent
+      # import of the lost block can write them again.
       transaction = insert(:transaction, type: 0x79, to_address: nil)
 
       insert(:eip_8430_transaction,

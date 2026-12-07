@@ -773,8 +773,8 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
     end
 
     test "returns null in the receipt fields of a transaction that became pending after a reorg", %{conn: conn} do
-      # A transaction that became pending after a reorg keeps the row that the
-      # import of the lost block wrote.
+      # A reorg sets the receipt values of the row to `NULL`, but a concurrent
+      # import of the lost block can write them again.
       transaction = insert(:transaction, type: 0x79, to_address: nil)
       insert(:eip_8430_transaction, transaction: transaction, nonce_key: 7, committed_phases_count: 2)
 

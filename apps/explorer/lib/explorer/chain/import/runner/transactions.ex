@@ -22,7 +22,7 @@ defmodule Explorer.Chain.Import.Runner.Transactions do
     Transaction
   }
 
-  alias Explorer.Chain.Import.Runner.TokenTransfers
+  alias Explorer.Chain.Import.Runner.{EIP8430Transactions, TokenTransfers}
   alias Explorer.Prometheus.Instrumenter
   alias Explorer.Utility.MissingBlockRange
 
@@ -867,6 +867,9 @@ defmodule Explorer.Chain.Import.Runner.Transactions do
             [set: transactions_replacements],
             timeout: timeout
           )
+
+        # The receipt values of an EIP-8430 transaction belong to the discarded block.
+        EIP8430Transactions.clear_receipt_values(repo, transaction_hashes, %{timeout: timeout, updated_at: updated_at})
 
         PendingOperationsHelper.delete_related_transaction_operations(transaction_hashes)
 

@@ -10,6 +10,11 @@ defmodule Explorer.Chain.Import.Runner.EIP8430Transactions do
   `Indexer.Fetcher.PendingTransaction` imports the rows of pending transactions with
   `on_conflict: :nothing`. Such a row has no receipt values, and it does not replace the row of
   a mined transaction.
+
+  A reorg changes the transactions of a lost block to pending transactions. The receipt values
+  of their rows belong to the lost block, so `clear_receipt_values/3` sets them to `NULL` in
+  the same database transaction. The next block import of such a transaction sets the values
+  again through the default `on_conflict`.
   """
 
   require Ecto.Query
@@ -17,7 +22,7 @@ defmodule Explorer.Chain.Import.Runner.EIP8430Transactions do
   import Ecto.Query, only: [from: 2]
 
   alias Ecto.{Changeset, Multi, Repo}
-  alias Explorer.Chain.{EIP8430Transaction, Import}
+  alias Explorer.Chain.{EIP8430Transaction, Hash, Import}
   alias Explorer.Prometheus.Instrumenter
 
   @behaviour Import.Runner
@@ -62,6 +67,59 @@ defmodule Explorer.Chain.Import.Runner.EIP8430Transactions do
 
   @impl Import.Runner
   def timeout, do: @timeout
+
+  @doc """
+    Sets the receipt values to `NULL` in the rows of the given transactions.
+
+    The receipt values are `resolved_payer_address_hash` and `committed_phases_count`. The
+    runners of blocks and transactions call this function for the transactions that a reorg
+    changed to pending transactions. The other columns of a row stay, because they come from
+    the signed transaction and not from the receipt.
+
+    The function locks the rows in the order of `transaction_hash`, the same order as `run/3`
+    uses. It changes only a row that has a receipt value, and it sends no query for an empty
+    list.
+
+    ## Parameters
+    - `repo`: The repo of the import. With the repo of an `Ecto.Multi` step, the update is in
+      the same database transaction as the update of `transactions`.
+    - `transaction_hashes`: The hashes of the transactions that became pending.
+    - `options`: The `timeout` of the query and the `updated_at` value for the changed rows.
+
+    ## Returns
+    - `{count, nil}`, where `count` is the number of the changed rows.
+  """
+  @spec clear_receipt_values(Repo.t(), [Hash.Full.t()], %{
+          required(:timeout) => timeout(),
+          required(:updated_at) => DateTime.t()
+        }) :: {non_neg_integer(), nil}
+  def clear_receipt_values(_repo, [], _options), do: {0, nil}
+
+  def clear_receipt_values(repo, transaction_hashes, %{timeout: timeout, updated_at: updated_at})
+      when is_list(transaction_hashes) do
+    rows_with_receipt_values =
+      from(
+        eip_8430_transaction in EIP8430Transaction,
+        where: eip_8430_transaction.transaction_hash in ^transaction_hashes,
+        where:
+          not is_nil(eip_8430_transaction.resolved_payer_address_hash) or
+            not is_nil(eip_8430_transaction.committed_phases_count),
+        select: %{transaction_hash: eip_8430_transaction.transaction_hash},
+        # Enforce EIP8430Transaction ShareLocks order (see docs: sharelocks.md)
+        order_by: [asc: eip_8430_transaction.transaction_hash],
+        lock: "FOR NO KEY UPDATE"
+      )
+
+    repo.update_all(
+      from(
+        eip_8430_transaction in EIP8430Transaction,
+        join: locked_row in subquery(rows_with_receipt_values),
+        on: eip_8430_transaction.transaction_hash == locked_row.transaction_hash
+      ),
+      [set: [resolved_payer_address_hash: nil, committed_phases_count: nil, updated_at: updated_at]],
+      timeout: timeout
+    )
+  end
 
   @spec insert(Repo.t(), [map()], %{
           optional(:on_conflict) => Import.Runner.on_conflict(),
