@@ -199,16 +199,39 @@ defmodule Explorer.Chain.Address.CoinBalance do
   Only the miner's row is taken as the evidence, not any row at the block
   number: a coin balance of another address can be written at any block by the
   on-demand fetcher, independently of the block import.
+
+  A block that was left without coin balances for good looks the same as a
+  block that is still being imported. With the `:updated_since` option only the
+  blocks written at or after that moment are looked at: an import of a block
+  moves its `updated_at` forward, unless it was written within the last hour
+  and nothing in it changes (see `Explorer.Chain.Import.Runner.Blocks`), so a
+  block that was not written for much longer than that is not being imported.
+
+  ## Parameters
+  - `from_block_number`: the lowest block number of the range, inclusive.
+  - `to_block_number`: the highest block number of the range, inclusive.
+  - `options`: `:updated_since` is the `t:DateTime.t/0` the blocks updated
+    before which are ignored. All the blocks are looked at by default.
+
+  ## Returns
+  - The lowest block number without the coin balance of its miner, or `nil`.
   """
-  @spec min_block_number_without_miner_coin_balance(Block.block_number(), Block.block_number()) ::
+  @spec min_block_number_without_miner_coin_balance(Block.block_number(), Block.block_number(), keyword()) ::
           Block.block_number() | nil
-  def min_block_number_without_miner_coin_balance(from_block_number, to_block_number)
+  def min_block_number_without_miner_coin_balance(from_block_number, to_block_number, options \\ [])
       when is_integer(from_block_number) and is_integer(to_block_number) do
+    updated_since_filter =
+      case Keyword.get(options, :updated_since) do
+        nil -> true
+        updated_since -> dynamic([block], block.updated_at >= ^updated_since)
+      end
+
     query =
       from(block in Block,
         as: :block,
         where: block.consensus == true,
         where: block.number >= ^from_block_number and block.number <= ^to_block_number,
+        where: ^updated_since_filter,
         where:
           not exists(
             from(cb in CoinBalance,
@@ -263,7 +286,7 @@ defmodule Explorer.Chain.Address.CoinBalance do
   imported concurrently and out of order, and a block that is still being
   imported has neither coin balances, nor a pending block operation, nor
   necessarily a missing block range yet. See
-  `min_block_number_without_miner_coin_balance/2` and
+  `min_block_number_without_miner_coin_balance/3` and
   `Indexer.Fetcher.CoinBalance.Compactor`.
 
   ## Parameters

@@ -747,6 +747,33 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
       assert {:ok, %{blocks: [%{hash: _block_hash, consensus: true}]}} = result
     end
 
+    test "re-import of an unchanged block that was last written long ago refreshes its updated_at",
+         %{consensus_block: block_params, options: options} do
+      two_days_ago = DateTime.add(DateTime.utc_now(), -2, :day)
+      old_options = %{timestamps: %{inserted_at: two_days_ago, updated_at: two_days_ago}}
+
+      assert {:ok, %{blocks: [_]}} = insert_block(block_params, old_options)
+      assert %Block{updated_at: ^two_days_ago} = Repo.get(Block, block_params.hash)
+
+      # the block is fetched again and nothing in it differs from what is stored
+      assert {:ok, %{blocks: [%{hash: hash}]}} = insert_block(block_params, options)
+      assert hash == block_params.hash
+
+      assert %Block{inserted_at: ^two_days_ago, updated_at: updated_at} = Repo.get(Block, block_params.hash)
+      assert updated_at == options.timestamps.updated_at
+    end
+
+    test "re-import of an unchanged block that was written recently does not write it again",
+         %{consensus_block: block_params, options: options} do
+      a_minute_ago = DateTime.add(options.timestamps.updated_at, -1, :minute)
+      recent_options = %{timestamps: %{inserted_at: a_minute_ago, updated_at: a_minute_ago}}
+
+      assert {:ok, %{blocks: [_]}} = insert_block(block_params, recent_options)
+      assert {:ok, %{blocks: []}} = insert_block(block_params, options)
+
+      assert %Block{updated_at: ^a_minute_ago} = Repo.get(Block, block_params.hash)
+    end
+
     test "inserts missing ranges if there are blocks that lost consensus",
          %{consensus_block: %{number: block_number} = block, options: options} do
       block1 = params_for(:block, consensus: true, miner_hash: insert(:address).hash)

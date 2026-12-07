@@ -4,6 +4,7 @@ defmodule Indexer.Fetcher.CoinBalance.CompactorTest do
   use Explorer.DataCase, async: false
 
   alias Explorer.Chain.Address.CoinBalance
+  alias Explorer.Chain.Block
   alias Explorer.Chain.Cache.Counters.LastFetchedCounter
   alias Indexer.Block.Catchup.MissingRangesCollector
   alias Indexer.Fetcher.CoinBalance.Compactor
@@ -173,9 +174,8 @@ defmodule Indexer.Fetcher.CoinBalance.CompactorTest do
       assert stored_block_numbers(address_hash) == [1, 50]
     end
 
-    test "waits at a block left without coin balances by an indexer that stopped between the import stages", %{
-      address_hash: address_hash
-    } do
+    test "does not wait at a block left without coin balances by an indexer that stopped between the import stages",
+         %{address_hash: address_hash} do
       insert(:block, number: 100)
       settle_blocks_up_to(90)
       block = insert(:block, number: 5)
@@ -186,15 +186,39 @@ defmodule Indexer.Fetcher.CoinBalance.CompactorTest do
 
       assert Compactor.compact_next_batch() == {:ok, {0, 4, 0}}
 
-      # nothing changes however long it takes
+      # the block could still be in the middle of its import
       for _ <- 1..3, do: assert(Compactor.compact_next_batch() == {:waiting, 5})
       assert stored_block_numbers(address_hash) == [1, 6, 7, 20]
 
-      # the block is imported again
-      insert(:fetched_balance, address_hash: block.miner_hash, block_number: 5, value: 0)
+      # no import takes that long: the coin balances of the block are not coming
+      two_days_ago = DateTime.add(DateTime.utc_now(), -2, :day)
+      Repo.update_all(from(b in Block, where: b.hash == ^block.hash), set: [updated_at: two_days_ago])
 
       assert Compactor.compact_next_batch() == {:ok, {5, 14, 2}}
+      assert last_block_number() == 14
       assert stored_block_numbers(address_hash) == [1, 20]
+    end
+
+    test "waits again at an old block without coin balances once it is fetched again", %{address_hash: address_hash} do
+      insert(:block, number: 100)
+      settle_blocks_up_to(90)
+      two_days_ago = DateTime.add(DateTime.utc_now(), -2, :day)
+      insert(:block, number: 3, updated_at: two_days_ago)
+      block = insert(:block, number: 5, inserted_at: two_days_ago)
+
+      for block_number <- [1, 6, 7, 20] do
+        insert(:fetched_balance, address_hash: address_hash, block_number: block_number, value: 100)
+      end
+
+      # block 3 is passed, block 5 was written again a moment ago
+      assert Compactor.compact_next_batch() == {:ok, {0, 4, 0}}
+      assert Compactor.compact_next_batch() == {:waiting, 5}
+
+      insert(:fetched_balance, address_hash: block.miner_hash, block_number: 5, value: 0)
+      insert(:fetched_balance, address_hash: address_hash, block_number: 5, value: 200)
+
+      assert Compactor.compact_next_batch() == {:ok, {5, 14, 1}}
+      assert stored_block_numbers(address_hash) == [1, 5, 6, 20]
     end
 
     test "is not misled by a coin balance written at a half-imported block independently of the import", %{

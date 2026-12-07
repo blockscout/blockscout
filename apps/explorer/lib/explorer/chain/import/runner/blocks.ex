@@ -660,6 +660,17 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
         )
       )
 
+    # `updated_at` tells when the block was last imported:
+    # `Explorer.Chain.Address.CoinBalance.min_block_number_without_miner_coin_balance/3`
+    # relies on it to find the blocks whose import is not finished. So a block
+    # whose fields are all the same is still written when it was last written
+    # more than an hour ago. Below that the write is skipped as before, so that
+    # the same head block imported twice in a row is not written twice.
+    stale_updated_at_condition =
+      dynamic([block], fragment("? < EXCLUDED.updated_at - interval '1 hour'", block.updated_at))
+
+    base_condition = dynamic(^base_condition or ^stale_updated_at_condition)
+
     case on_conflict_chain_type_extension(chain_type) do
       {chain_type_fields, chain_type_condition} ->
         base_with_chain_type_fields = Keyword.merge(base_fields, chain_type_fields)

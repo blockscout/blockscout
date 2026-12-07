@@ -22,13 +22,18 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
       whole chain yet, or is configured with specific block ranges) nothing is
       processed.
     * the first block that does not have the coin balance of its miner
-      (`Explorer.Chain.Address.CoinBalance.min_block_number_without_miner_coin_balance/2`).
-      The collector counts a block as imported as soon as the block itself is
-      stored, while its coin balances are written by a later stage of the same
-      import, in another transaction, and the one of the block miner is always
-      among them. A block without it is still being imported, or was left
-      half-imported by an indexer that stopped between the two stages. The
-      process waits at such a block and logs it once.
+      (`Explorer.Chain.Address.CoinBalance.min_block_number_without_miner_coin_balance/3`)
+      among the blocks written within the last 24 hours. The collector counts a
+      block as imported as soon as the block itself is stored, while its coin
+      balances are written by a later stage of the same import, in another
+      transaction, and the one of the block miner is always among them. A
+      recently written block without it is still being imported, so the
+      process waits at such a block and logs it once. A block that was not
+      written for 24 hours is not being imported: it was left without coin
+      balances for good, e.g. by an indexer that stopped between the two
+      stages, and nothing brings them unless the block is fetched again. The
+      process does not wait for such a block, otherwise it would never get
+      past it.
     * `head_offset` blocks below the chain head, as an extra distance from the
       blocks that are being imported.
     * the lowest block that has a transaction with a pending transaction
@@ -62,6 +67,11 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
   @interval :timer.seconds(1)
   @batch_size 100
   @head_offset 1000
+
+  # A block without the coin balance of its miner is taken as still being
+  # imported only for this long after it was last written. It is far above the
+  # time between the two stages of a block import.
+  @import_timeout :timer.hours(24)
 
   def child_spec([init_arguments]) do
     child_spec([init_arguments, []])
@@ -129,7 +139,8 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
 
   ## Returns
   - `{:ok, {from_block_number, to_block_number, deleted_count}}` for a processed batch.
-  - `{:waiting, block_number}` when the next block to process does not have the coin balance of its miner yet.
+  - `{:waiting, block_number}` when the next block to process was written recently and does not have the coin
+    balance of its miner yet.
   - `{:waiting_for_internal_transactions, block_number}` when a transaction of a block below the next block to
     process has a pending transaction operation.
   - `:idle` when there is nothing to process yet.
@@ -168,7 +179,11 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
   end
 
   defp compact_imported(from_block_number, to_block_number) do
-    case CoinBalance.min_block_number_without_miner_coin_balance(from_block_number, to_block_number) do
+    updated_since = DateTime.add(DateTime.utc_now(), -import_timeout(), :millisecond)
+
+    case CoinBalance.min_block_number_without_miner_coin_balance(from_block_number, to_block_number,
+           updated_since: updated_since
+         ) do
       nil -> compact(from_block_number, to_block_number)
       ^from_block_number -> {:waiting, from_block_number}
       block_number -> compact(from_block_number, block_number - 1)
@@ -208,6 +223,10 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
 
   defp interval do
     Application.get_env(:indexer, __MODULE__)[:interval] || @interval
+  end
+
+  defp import_timeout do
+    Application.get_env(:indexer, __MODULE__)[:import_timeout] || @import_timeout
   end
 
   defp head_offset do
