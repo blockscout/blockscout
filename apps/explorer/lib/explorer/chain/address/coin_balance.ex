@@ -202,9 +202,10 @@ defmodule Explorer.Chain.Address.CoinBalance do
 
   A block that was left without coin balances for good looks the same as a
   block that is still being imported. With the `:updated_since` option only the
-  blocks written at or after that moment are looked at: every import of a block
-  moves its `updated_at` forward, so a block that was not touched for longer
-  than an import can take is not being imported.
+  blocks written at or after that moment are looked at: an import of a block
+  moves its `updated_at` forward, unless it was written within the last hour
+  and nothing in it changes (see `Explorer.Chain.Import.Runner.Blocks`), so a
+  block that was not written for much longer than that is not being imported.
 
   ## Parameters
   - `from_block_number`: the lowest block number of the range, inclusive.
