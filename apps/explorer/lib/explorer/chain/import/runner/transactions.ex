@@ -77,6 +77,16 @@ defmodule Explorer.Chain.Import.Runner.Transactions do
         :transactions
       )
     end)
+    # This step is after `:transactions`, so the runner locks all rows of `transactions` before the rows of
+    # `eip_8430_transactions`.
+    |> Multi.run(:clear_eip_8430_receipt_values, fn repo, %{recollated_transactions: recollated_transactions} ->
+      Instrumenter.block_import_stage_runner(
+        fn -> clear_eip_8430_receipt_values(repo, recollated_transactions.transaction_hashes, insert_options) end,
+        :block_referencing,
+        :transactions,
+        :clear_eip_8430_receipt_values
+      )
+    end)
     |> Multi.run(:new_pending_operations, fn repo, %{transactions: transactions} ->
       Instrumenter.block_import_stage_runner(
         fn ->
@@ -822,7 +832,7 @@ defmodule Explorer.Chain.Import.Runner.Transactions do
       |> Enum.uniq()
 
     if Enum.empty?(block_hashes) do
-      {:ok, []}
+      {:ok, %{block_numbers: [], transaction_hashes: []}}
     else
       query =
         from(
@@ -868,18 +878,30 @@ defmodule Explorer.Chain.Import.Runner.Transactions do
             timeout: timeout
           )
 
-        # The receipt values of an EIP-8430 transaction belong to the discarded block.
-        EIP8430Transactions.clear_receipt_values(repo, transaction_hashes, %{timeout: timeout, updated_at: updated_at})
-
         PendingOperationsHelper.delete_related_transaction_operations(transaction_hashes)
 
         MissingBlockRange.add_ranges_by_block_numbers(result)
 
-        {:ok, result}
+        {:ok, %{block_numbers: result, transaction_hashes: transaction_hashes}}
       rescue
         postgrex_error in Postgrex.Error ->
           {:error, %{exception: postgrex_error, block_hashes: block_hashes}}
       end
     end
+  end
+
+  # Sets the receipt values of the EIP-8430 transactions of the discarded blocks to `NULL`. These values
+  # belong to the discarded block.
+  defp clear_eip_8430_receipt_values(repo, transaction_hashes, %{
+         timeout: timeout,
+         timestamps: %{updated_at: updated_at}
+       }) do
+    {count, nil} =
+      EIP8430Transactions.clear_receipt_values(repo, transaction_hashes, %{timeout: timeout, updated_at: updated_at})
+
+    {:ok, count}
+  rescue
+    postgrex_error in Postgrex.Error ->
+      {:error, %{exception: postgrex_error, transaction_hashes: transaction_hashes}}
   end
 end

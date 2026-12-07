@@ -43,13 +43,13 @@ defmodule Explorer.Chain.EIP8430Transaction do
     * `payer_auth` - the authorization bytes of the payer.
     * `account_changes` - the account changes in the form that the node returns.
     * `resolved_payer_address_hash` - the address of the resolved payer from the receipt: the account that pays the fee.
-      `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
-      changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its new
-      block finishes.
+      `nil` for a transaction that was imported as pending and is not mined. Usually `nil` for a transaction that
+      a reorg changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its
+      new block finishes. Each code that reads the value must call `clear_receipt_values_of_pending/2`.
     * `committed_phases_count` - the number of call phases that committed, from the receipt.
-      `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
-      changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its new
-      block finishes.
+      `nil` for a transaction that was imported as pending and is not mined. Usually `nil` for a transaction that
+      a reorg changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its
+      new block finishes. Each code that reads the value must call `clear_receipt_values_of_pending/2`.
   """
   @type to_import :: %{
           transaction_hash: binary(),
@@ -80,13 +80,13 @@ defmodule Explorer.Chain.EIP8430Transaction do
     * `payer_auth` - the authorization bytes of the payer.
     * `account_changes` - the account changes in the form that the node returns.
     * `resolved_payer_address_hash` - the address of the resolved payer from the receipt: the account that pays the fee.
-      `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
-      changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its new
-      block finishes.
+      `nil` for a transaction that was imported as pending and is not mined. Usually `nil` for a transaction that
+      a reorg changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its
+      new block finishes. Each code that reads the value must call `clear_receipt_values_of_pending/2`.
     * `committed_phases_count` - the number of call phases that committed, from the receipt.
-      `nil` for a pending transaction: one that was imported as pending and is not mined, or one that a reorg
-      changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its new
-      block finishes.
+      `nil` for a transaction that was imported as pending and is not mined. Usually `nil` for a transaction that
+      a reorg changed to pending. A mined transaction can also have `nil` after a reorg, until the import of its
+      new block finishes. Each code that reads the value must call `clear_receipt_values_of_pending/2`.
     * `inserted_at` - timestamp indicating when the row was created.
     * `updated_at` - timestamp indicating when the row was last updated.
     * `transaction` - an instance of `Explorer.Chain.Transaction` referenced by `transaction_hash`.
