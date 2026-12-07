@@ -24,7 +24,7 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
   alias Ecto.Multi
   alias Explorer.Chain.Address.CurrentTokenBalance
   alias Explorer.Chain.Cache.BlockNumber
-  alias Explorer.Chain.Cache.Counters.{TokenCounters, TokenCountersConsolidator}
+  alias Explorer.Chain.Cache.Counters.{Consolidation, TokenCounters, TokenCountersConsolidator}
   alias Explorer.Chain.{Import, Token}
   alias Explorer.Chain.Import.Runner.Address.CurrentTokenBalances
   alias Explorer.Chain.Import.Runner.Tokens
@@ -33,6 +33,7 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
   alias Explorer.Repo
 
   @migration_name "sanitize_erc_1155_current_token_balances_without_token_ids"
+  @recount_batch_size 50
 
   @impl FillingMigration
   def migration_name, do: @migration_name
@@ -89,12 +90,39 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
 
     # the consolidator could take the markers set in the transaction before the
     # commit, when the counters weren't reset yet, so they are set again
-    TokenCounters.mark_dirty(Enum.map(reset_token_hashes, &{&1, BlockNumber.get_max()}))
+    mark_tokens_dirty(reset_token_hashes)
     TokenCounters.invalidate(reset_token_hashes)
 
     # the scanned pages are the processed elements, so the timeout between
     # batches applies to the ranges without such balances as well
     to_page - from_page
+  end
+
+  # The markers of the tokens with reset counters are kept in memory only, so
+  # a restart loses them, and a token without new transfers or reads would keep
+  # its counters reset. Such tokens are recounted here: the migration isn't
+  # completed before it finishes, so after a restart it runs again.
+  @impl FillingMigration
+  def on_finish do
+    token_hashes =
+      Repo.all(
+        from(token in Token,
+          where: token.type == "ERC-1155" and is_nil(token.counters_updated_at),
+          select: token.contract_address_hash
+        ),
+        timeout: :infinity
+      )
+
+    case Consolidation.safe_block() do
+      # the tokens can't be consolidated yet, so they are left to the consolidator
+      nil ->
+        token_hashes |> Enum.map(& &1.bytes) |> mark_tokens_dirty()
+
+      safe_block ->
+        token_hashes
+        |> Enum.chunk_every(@recount_batch_size)
+        |> Enum.each(&TokenCountersConsolidator.consolidate_tokens(&1, safe_block))
+    end
   end
 
   @impl FillingMigration
@@ -176,6 +204,10 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
     token_hashes
     |> Map.new(&{&1.bytes, 0})
     |> TokenCountersConsolidator.reset_covered_watermarks(repo)
+  end
+
+  defp mark_tokens_dirty(token_hash_bytes) do
+    TokenCounters.mark_dirty(Enum.map(token_hash_bytes, &{&1, BlockNumber.get_max()}))
   end
 
   defp positive_balances(balances) do

@@ -6,6 +6,7 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
 
   alias Explorer.Chain.Address.CurrentTokenBalance
   alias Explorer.Chain.Cache.ChainId
+  alias Explorer.Chain.Cache.Counters.Consolidation
   alias Explorer.Chain.MultichainSearchDb.BalancesExportQueue
   alias Explorer.Chain.{Token, Wei}
   alias Explorer.MicroserviceInterfaces.MultichainSearch
@@ -25,6 +26,19 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
 
   setup do
     MigrationStatus.set_status(AddressCurrentTokenBalanceTokenType.migration_name(), "completed")
+
+    # a lag above any block number leaves no safe block, so the tokens with
+    # reset counters aren't recounted at the end unless a test sets the lag
+    initial_consolidation_config = Application.get_env(:explorer, Consolidation)
+
+    Application.put_env(
+      :explorer,
+      Consolidation,
+      Keyword.merge(initial_consolidation_config || [], safe_block_lag: 1_000_000_000)
+    )
+
+    on_exit(fn -> Application.put_env(:explorer, Consolidation, initial_consolidation_config) end)
+
     :ok
   end
 
@@ -149,6 +163,30 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
 
       assert %Token{counters_updated_at: nil} = Repo.get(Token, token.contract_address_hash)
       assert %Token{counters_updated_at: 10} = Repo.get(Token, not_holders_token.contract_address_hash)
+    end
+
+    test "recounts the tokens left with reset counters at the end" do
+      Application.put_env(
+        :explorer,
+        Consolidation,
+        Keyword.merge(Application.get_env(:explorer, Consolidation), safe_block_lag: 0)
+      )
+
+      insert(:block, number: 0)
+      insert(:block, number: 100)
+
+      # the holder count is off, as if a concurrent import missed a change
+      token = insert(:token, type: "ERC-1155", holder_count: 5, counters_updated_at: 10)
+      insert_balance(token, nil, 5)
+      address = insert(:address)
+      insert_balance(token, nil, 5, address)
+      insert_balance(token, 1, 5, address)
+
+      run_migration()
+
+      safe_block = Consolidation.safe_block()
+
+      assert %Token{holder_count: 1, counters_updated_at: ^safe_block} = Repo.get(Token, token.contract_address_hash)
     end
 
     test "zeroes the deleted positive balances in the Multichain Search export queue" do
