@@ -75,7 +75,7 @@ defmodule Explorer.Mixfile do
       {:briefly, "~> 0.4", github: "CargoSense/briefly"},
       {:comeonin, "~> 5.3"},
       # For Absinthe to load data in batches
-      {:dataloader, "~> 2.0.0"},
+      {:dataloader, "~> 2.1.0"},
       {:decimal, "~> 2.0"},
       {:dialyxir, "~> 1.1", only: [:dev, :test], runtime: false},
       # `override: true` for `ex_machina` compatibility
