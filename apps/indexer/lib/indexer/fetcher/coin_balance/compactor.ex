@@ -23,13 +23,13 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
       processed.
     * the first block that does not have the coin balance of its miner
       (`Explorer.Chain.Address.CoinBalance.min_block_number_without_miner_coin_balance/3`)
-      among the blocks written within the last hour. The collector counts a
+      among the blocks written within the last 24 hours. The collector counts a
       block as imported as soon as the block itself is stored, while its coin
       balances are written by a later stage of the same import, in another
       transaction, and the one of the block miner is always among them. A
       recently written block without it is still being imported, so the
       process waits at such a block and logs it once. A block that was not
-      written for an hour is not being imported: it was left without coin
+      written for 24 hours is not being imported: it was left without coin
       balances for good, e.g. by an indexer that stopped between the two
       stages, and nothing brings them unless the block is fetched again. The
       process does not wait for such a block, otherwise it would never get
@@ -71,7 +71,7 @@ defmodule Indexer.Fetcher.CoinBalance.Compactor do
   # A block without the coin balance of its miner is taken as still being
   # imported only for this long after it was last written. It is far above the
   # time between the two stages of a block import.
-  @import_timeout :timer.hours(1)
+  @import_timeout :timer.hours(24)
 
   def child_spec([init_arguments]) do
     child_spec([init_arguments, []])

@@ -191,8 +191,8 @@ defmodule Indexer.Fetcher.CoinBalance.CompactorTest do
       assert stored_block_numbers(address_hash) == [1, 6, 7, 20]
 
       # no import takes that long: the coin balances of the block are not coming
-      two_hours_ago = DateTime.add(DateTime.utc_now(), -2, :hour)
-      Repo.update_all(from(b in Block, where: b.hash == ^block.hash), set: [updated_at: two_hours_ago])
+      two_days_ago = DateTime.add(DateTime.utc_now(), -2, :day)
+      Repo.update_all(from(b in Block, where: b.hash == ^block.hash), set: [updated_at: two_days_ago])
 
       assert Compactor.compact_next_batch() == {:ok, {5, 14, 2}}
       assert last_block_number() == 14
@@ -202,9 +202,9 @@ defmodule Indexer.Fetcher.CoinBalance.CompactorTest do
     test "waits again at an old block without coin balances once it is fetched again", %{address_hash: address_hash} do
       insert(:block, number: 100)
       settle_blocks_up_to(90)
-      two_hours_ago = DateTime.add(DateTime.utc_now(), -2, :hour)
-      insert(:block, number: 3, updated_at: two_hours_ago)
-      block = insert(:block, number: 5, inserted_at: two_hours_ago)
+      two_days_ago = DateTime.add(DateTime.utc_now(), -2, :day)
+      insert(:block, number: 3, updated_at: two_days_ago)
+      block = insert(:block, number: 5, inserted_at: two_days_ago)
 
       for block_number <- [1, 6, 7, 20] do
         insert(:fetched_balance, address_hash: address_hash, block_number: block_number, value: 100)
