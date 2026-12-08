@@ -509,23 +509,10 @@ defmodule BlockScoutWeb.Chain do
     [paging_options: %{@default_paging_options | key: {index}}]
   end
 
-  defp do_paging_options(%{"nonce" => nonce_string}) when is_binary(nonce_string) do
-    case Integer.parse(nonce_string) do
-      {nonce, ""} ->
-        [paging_options: %{@default_paging_options | key: {nonce}}]
+  defp do_paging_options(%{"nonce" => nonce}) when is_binary(nonce) or is_integer(nonce),
+    do: nonce_paging_options(nonce)
 
-      _ ->
-        [paging_options: @default_paging_options]
-    end
-  end
-
-  defp do_paging_options(%{"nonce" => nonce}) when is_integer(nonce) do
-    [paging_options: %{@default_paging_options | key: {nonce}}]
-  end
-
-  defp do_paging_options(%{nonce: nonce}) do
-    [paging_options: %{@default_paging_options | key: {nonce}}]
-  end
+  defp do_paging_options(%{nonce: nonce}), do: nonce_paging_options(nonce)
 
   defp do_paging_options(%{"number" => number_string}) when is_binary(number_string) do
     case Integer.parse(number_string) do
@@ -743,6 +730,22 @@ defmodule BlockScoutWeb.Chain do
   end
 
   defp do_paging_options(_params), do: [paging_options: @default_paging_options]
+
+  # The cursor is converted to an integer because OP withdrawal nonces are
+  # uint256 (up to 78 digits), while a string would be cast to `Decimal` by
+  # Ecto and rejected beyond the 34 digits `Decimal.parse/1` accepts by default.
+  @spec nonce_paging_options(term()) :: [paging_options: PagingOptions.t()]
+  defp nonce_paging_options(nonce) when is_integer(nonce),
+    do: [paging_options: %{@default_paging_options | key: {nonce}}]
+
+  defp nonce_paging_options(nonce) when is_binary(nonce) do
+    case Integer.parse(nonce) do
+      {nonce, ""} -> [paging_options: %{@default_paging_options | key: {nonce}}]
+      _ -> [paging_options: @default_paging_options]
+    end
+  end
+
+  defp nonce_paging_options(_nonce), do: [paging_options: @default_paging_options]
 
   def hot_smart_contracts_paging_options(%{
         transactions_count: transactions_count,

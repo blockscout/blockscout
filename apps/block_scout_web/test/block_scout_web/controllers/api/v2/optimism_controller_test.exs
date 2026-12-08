@@ -7,6 +7,8 @@ defmodule BlockScoutWeb.API.V2.OptimismControllerTest do
 
   alias Explorer.Chain.Address, warn: false
   alias Explorer.Chain.Optimism.Deposit, warn: false
+  alias Explorer.Chain.Optimism.Withdrawal, warn: false
+  alias Explorer.Repo, warn: false
 
   setup :set_mox_global
 
@@ -43,6 +45,40 @@ defmodule BlockScoutWeb.API.V2.OptimismControllerTest do
         request = get(conn, "/api/v2/optimism/deposits/count")
         assert count = json_response(request, 200)
         assert is_integer(count)
+      end
+    end
+  end
+
+  describe "/optimism/withdrawals" do
+    if @chain_type == :optimism do
+      test "paginates by a message nonce exceeding 34 digits", %{conn: conn} do
+        # Version 1 nonces carry the version in the upper two bytes of uint256,
+        # so they are 73 digits long.
+        base_nonce = Bitwise.bsl(1, 240)
+
+        withdrawals =
+          for index <- 0..50 do
+            Repo.insert!(%Withdrawal{
+              msg_nonce: Decimal.new(base_nonce + index),
+              hash: transaction_hash(),
+              l2_transaction_hash: transaction_hash(),
+              l2_block_number: index
+            })
+          end
+
+        request = get(conn, "/api/v2/optimism/withdrawals")
+        assert response = json_response(request, 200)
+
+        assert Enum.count(response["items"]) == 50
+        assert %{"nonce" => nonce} = response["next_page_params"]
+        assert String.length(to_string(nonce)) > 34
+
+        request_2nd_page = get(conn, "/api/v2/optimism/withdrawals", response["next_page_params"])
+        assert response_2nd_page = json_response(request_2nd_page, 200)
+
+        assert [item] = response_2nd_page["items"]
+        assert response_2nd_page["next_page_params"] == nil
+        assert item["l2_transaction_hash"] == to_string(List.first(withdrawals).l2_transaction_hash)
       end
     end
   end
