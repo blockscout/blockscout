@@ -12,6 +12,7 @@
 
 ### 🐛 Bug Fixes
 
+- Prefer SystemConfig batcherHash over Superchain genesis batcher ([#15197](https://github.com/blockscout/blockscout/pull/15197))
 - Parse OP withdrawals nonce paging cursor as integer ([#15196](https://github.com/blockscout/blockscout/pull/15196))
 - Discover contract creation data on demand before eth-bytecode-db verification ([#14809](https://github.com/blockscout/blockscout/pull/14809))
 - Handle payload-less WebSocket ping and pong frames ([#15148](https://github.com/blockscout/blockscout/issues/15148))
