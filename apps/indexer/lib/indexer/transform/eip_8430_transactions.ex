@@ -105,9 +105,9 @@ defmodule Indexer.Transform.EIP8430Transactions do
   def resolved_payers(transactions_with_receipts) do
     Enum.flat_map(transactions_with_receipts, fn
       %{eip_8430_receipt_fields: %{payer: payer}, block_number: block_number} when is_integer(block_number) ->
-        case resolved_payer_address_hash(payer) do
-          nil -> []
-          address_hash -> [%{address_hash: address_hash, block_number: block_number}]
+        case address_bytes(payer) do
+          {:ok, _address_bytes} -> [%{address_hash: payer, block_number: block_number}]
+          :error -> []
         end
 
       _transaction ->
@@ -119,32 +119,23 @@ defmodule Indexer.Transform.EIP8430Transactions do
   # without a warning. A payer that is not an address string gives `nil` with a warning: the
   # import error for the row is the same in the two cases, so only the warning shows the value
   # of the node.
+  #
+  # The changeset of the row accepts more forms than an address string: an integer, and a
+  # binary of 20 bytes. With `nil` in place of such a value, the import rejects the row.
   @spec parse_resolved_payer(any(), EthereumJSONRPC.hash()) :: String.t() | nil
   defp parse_resolved_payer(nil, _transaction_hash), do: nil
 
   defp parse_resolved_payer(payer, transaction_hash) do
-    case resolved_payer_address_hash(payer) do
-      nil ->
+    case address_bytes(payer) do
+      {:ok, _address_bytes} ->
+        payer
+
+      :error ->
         Logger.warning(
           "Unexpected payer value #{inspect(payer)} in the receipt of EIP-8430 transaction #{transaction_hash}. The resolved payer is recorded as absent."
         )
 
         nil
-
-      address_hash ->
-        address_hash
-    end
-  end
-
-  # Returns the resolved payer of the receipt if it is an address string, and `nil` for every
-  # other term. `parse/1` and `resolved_payers/1` both use this function, so they have one
-  # rule for the payer. The changeset of the row accepts more forms: an integer, and a binary
-  # of 20 bytes. With `nil` in place of such a value, the import rejects the row.
-  @spec resolved_payer_address_hash(any()) :: String.t() | nil
-  defp resolved_payer_address_hash(payer) do
-    case address_bytes(payer) do
-      {:ok, _address_bytes} -> payer
-      :error -> nil
     end
   end
 
