@@ -32,7 +32,6 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
   @system_config_contract_key "optimism_l1_system_config_contract"
   @portal_contract_key "optimism_l1_portal_contract"
   @dispute_game_factory_contract_key "optimism_l1_dispute_game_factory_contract"
-  @batch_submitter_key "optimism_l1_batch_submitter"
   @batch_submitter_genesis_key "optimism_l1_batch_submitter_genesis"
   @batch_inbox_key "optimism_l1_batch_inbox"
   @batch_start_block_key "optimism_l1_batch_start_block"
@@ -103,10 +102,8 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
 
       # The TOML `batcherAddress` is the batcher at genesis, so it is stale for chains which rotated
       # their batcher later. It must not override the live `SystemConfig.batcherHash()` value, so it is
-      # stored under a separate key and used only when the getter is unavailable. The main key holds
-      # the explicit env override only (and is cleared when the env is unset).
-      set_address(@batch_submitter_key, nil, optimism_l1_batch_submitter_fallback())
-
+      # stored under a separate key and used only when the getter is unavailable. The explicit env
+      # override is read directly from the env (see `optimism_l1_batch_submitter/0`).
       set_address(
         @batch_submitter_genesis_key,
         toml_values[{"genesis.system_config", "batcherAddress"}],
@@ -179,12 +176,13 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
 
   @doc """
   Returns the explicitly configured batch submitter (`INDEXER_OPTIMISM_L1_BATCH_SUBMITTER`),
-  or `nil` when it is not set. The Superchain TOML `batcherAddress` is not returned here,
+  or `nil` when it is not set or invalid. The value is read from the env directly, not from the
+  `constants` table. The Superchain TOML `batcherAddress` is not returned here,
   see `optimism_l1_batch_submitter_genesis/0`.
   """
   @spec optimism_l1_batch_submitter() :: String.t() | nil
   def optimism_l1_batch_submitter do
-    get_address(@batch_submitter_key, optimism_l1_batch_submitter_fallback())
+    normalize_fallback_address(optimism_l1_batch_submitter_fallback())
   end
 
   @doc """

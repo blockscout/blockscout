@@ -92,14 +92,6 @@ defmodule Explorer.Chain.Optimism.SuperchainConfigTest do
       assert SuperchainConfig.optimism_l1_batch_submitter() == String.downcase(@env_batcher)
       assert SuperchainConfig.optimism_l1_batch_submitter_genesis() == String.downcase(@toml_batcher)
     end
-
-    test "clears a previously persisted TOML batcher from the configured submitter key" do
-      Explorer.Application.Constants.set_constant_value("optimism_l1_batch_submitter", String.downcase(@toml_batcher))
-      put_batch_env(submitter: nil)
-
-      assert :ok = SuperchainConfig.refresh()
-      assert is_nil(SuperchainConfig.optimism_l1_batch_submitter())
-    end
   end
 
   describe "local Superchain config file validation" do
