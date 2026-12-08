@@ -39,6 +39,7 @@ defmodule Indexer.Fetcher.Optimism.TransactionBatch do
   alias Explorer.Chain.Optimism.SuperchainConfig
   alias Explorer.Chain.Optimism.TransactionBatch, as: OptimismTransactionBatch
   alias Indexer.Fetcher.Optimism
+  alias Indexer.Fetcher.Optimism.SuperchainConfigUpdater
   alias Indexer.Fetcher.RollupL1ReorgMonitor
   alias Indexer.Helper
   alias Indexer.Prometheus.Instrumenter
@@ -84,6 +85,11 @@ defmodule Indexer.Fetcher.Optimism.TransactionBatch do
         :init_with_delay,
         %{json_rpc_named_arguments_l2: json_rpc_named_arguments_l2} = state
       ) do
+    # The SuperchainConfig values (e.g. the genesis batcher used as a fallback for `batcherHash()`)
+    # are persisted asynchronously on startup, so they must not be read before the refresh is finished.
+    # Otherwise, a transiently absent value would stop this fetcher.
+    SuperchainConfigUpdater.wait_for_refresh(__MODULE__)
+
     env = Application.get_all_env(:indexer)[__MODULE__]
     genesis_block_l2 = SuperchainConfig.optimism_l2_batch_genesis_block_number()
 
@@ -1561,38 +1567,48 @@ defmodule Indexer.Fetcher.Optimism.TransactionBatch do
     end)
   end
 
-  # Reads some public getters of SystemConfig contract and returns retrieved values.
-  # Gets the number of a start block (from which this fetcher should start),
-  # the inbox address, and the batcher (batch submitter) address.
-  #
-  # The configured values (INDEXER_OPTIMISM_L1_START_BLOCK, INDEXER_OPTIMISM_L1_BATCH_INBOX,
-  # INDEXER_OPTIMISM_L1_BATCH_SUBMITTER env variables, or the corresponding Superchain config values)
-  # always take precedence over the values read from the SystemConfig contract. This is needed when
-  # the on-chain SystemConfig `batchInbox` (or `batcherHash`) diverges from the address the batcher actually uses,
-  # e.g. during an inbox migration where the SystemConfig value is updated ahead of the batcher.
-  # The RPC call is skipped entirely when all three values are configured.
-  #
-  # Each getter is handled independently: only the values which are not configured are taken from the contract,
-  # and a getter which is unavailable (the call reverts or the whole request fails) leaves only its own value
-  # undefined. In particular, SystemConfig v4.0.0 (OP Stack Upgrade 20) removed the `batchInbox()` getter,
-  # so the inbox address must be configured for such chains, whereas `startBlock()` and `batcherHash()`
-  # are still readable.
-  #
-  # ## Parameters
-  # - `contract_address`: An address of SystemConfig contract.
-  # - `json_rpc_named_arguments`: Configuration parameters for the JSON RPC connection.
-  #
-  # ## Returns
-  # - A tuple: {start_block, inbox, submitter}.
-  # - `nil` in case of error.
+  @doc """
+  Reads some public getters of SystemConfig contract and returns retrieved values.
+  Gets the number of a start block (from which this fetcher should start),
+  the inbox address, and the batcher (batch submitter) address.
+
+  The configured values (INDEXER_OPTIMISM_L1_START_BLOCK, INDEXER_OPTIMISM_L1_BATCH_INBOX,
+  INDEXER_OPTIMISM_L1_BATCH_SUBMITTER env variables, and the Superchain config values for the start
+  block and the inbox) always take precedence over the values read from the SystemConfig contract.
+  This is needed when the on-chain SystemConfig `batchInbox` (or `batcherHash`) diverges from the address
+  the batcher actually uses, e.g. during an inbox migration where the SystemConfig value is updated ahead
+  of the batcher. The RPC call is skipped entirely when all three values are configured.
+
+  The batch submitter is resolved in the following order:
+  1. INDEXER_OPTIMISM_L1_BATCH_SUBMITTER env variable.
+  2. SystemConfig `batcherHash()` getter.
+  3. Superchain TOML `[genesis.system_config] batcherAddress`, only when the getter is unavailable.
+     This value is the batcher at genesis, so it is stale for chains which rotated their batcher later
+     and must not override the getter.
+
+  Each getter is handled independently: only the values which are not configured are taken from the contract,
+  and a getter which is unavailable (the call reverts or the whole request fails) leaves only its own value
+  undefined. In particular, SystemConfig v4.0.0 (OP Stack Upgrade 20) removed the `batchInbox()` getter,
+  so the inbox address must be configured for such chains, whereas `startBlock()` and `batcherHash()`
+  are still readable.
+
+  ## Parameters
+  - `contract_address`: An address of SystemConfig contract.
+  - `json_rpc_named_arguments`: Configuration parameters for the JSON RPC connection.
+
+  ## Returns
+  - A tuple: {start_block, inbox, submitter}.
+  - `nil` in case of error.
+  """
   @spec read_system_config(String.t(), EthereumJSONRPC.json_rpc_named_arguments()) ::
           {non_neg_integer(), String.t(), String.t()} | nil
-  defp read_system_config(contract_address, json_rpc_named_arguments) do
+  def read_system_config(contract_address, json_rpc_named_arguments) do
     start_block_request_id = 0
     batch_inbox_request_id = 1
     batch_submitter_request_id = 2
 
     # The SuperchainConfig getters already apply the env-over-TOML priority.
+    # The configured submitter is env-only: the TOML genesis batcher is a fallback applied below.
     configured_start_block = positive_integer_or_nil(SuperchainConfig.optimism_l1_batch_start_block())
     configured_inbox = SuperchainConfig.optimism_l1_batch_inbox()
     configured_submitter = SuperchainConfig.optimism_l1_batch_submitter()
@@ -1615,7 +1631,10 @@ defmodule Indexer.Fetcher.Optimism.TransactionBatch do
 
     start_block = configured_start_block || quantity_to_integer(result_by_id[start_block_request_id])
     batch_inbox = system_config_address(configured_inbox, result_by_id[batch_inbox_request_id])
-    batch_submitter = system_config_address(configured_submitter, result_by_id[batch_submitter_request_id])
+
+    batch_submitter =
+      system_config_address(configured_submitter, result_by_id[batch_submitter_request_id]) ||
+        SuperchainConfig.optimism_l1_batch_submitter_genesis()
 
     log_missing_batch_inbox(batch_inbox, Map.has_key?(result_by_id, batch_submitter_request_id))
 
