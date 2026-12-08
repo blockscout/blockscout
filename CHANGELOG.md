@@ -12,6 +12,7 @@
 
 ### 🐛 Bug Fixes
 
+- Discover contract creation data on demand before eth-bytecode-db verification ([#14809](https://github.com/blockscout/blockscout/pull/14809))
 - Handle payload-less WebSocket ping and pong frames ([#15148](https://github.com/blockscout/blockscout/issues/15148))
 - Skip post-merge PoS blocks in Clique block transformer ([#15150](https://github.com/blockscout/blockscout/issues/15150))
 - Mark contract creation transactions when address already has code ([#15173](https://github.com/blockscout/blockscout/issues/15173))
@@ -36,7 +37,7 @@
 - Serve sorted smart-contracts list from verified addresses indexes ([#15171](https://github.com/blockscout/blockscout/issues/15171))
 - Fetch nephew blocks without transactions in UnclesWithoutIndex ([#15153](https://github.com/blockscout/blockscout/issues/15153))
 - Serve /api/v2/tokens list from two partial tokens indexes ([#15146](https://github.com/blockscout/blockscout/issues/15146))
-- Compact unchanged coin balance rows ([#15065](https://github.com/blockscout/blockscout/issues/15065), [#15181](https://github.com/blockscout/blockscout/pull/15181))
+- Compact unchanged coin balance rows ([#15065](https://github.com/blockscout/blockscout/issues/15065), [#15181](https://github.com/blockscout/blockscout/pull/15181), [#15182](https://github.com/blockscout/blockscout/pull/15182))
 - Skip unchanged rows in address_coin_balances_daily upsert ([#15078](https://github.com/blockscout/blockscout/issues/15078))
 - Push down paging cursor in coin balance history query ([#15063](https://github.com/blockscout/blockscout/issues/15063))
 
