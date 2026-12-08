@@ -39,6 +39,7 @@ defmodule Indexer.Fetcher.Optimism.TransactionBatch do
   alias Explorer.Chain.Optimism.SuperchainConfig
   alias Explorer.Chain.Optimism.TransactionBatch, as: OptimismTransactionBatch
   alias Indexer.Fetcher.Optimism
+  alias Indexer.Fetcher.Optimism.SuperchainConfigUpdater
   alias Indexer.Fetcher.RollupL1ReorgMonitor
   alias Indexer.Helper
   alias Indexer.Prometheus.Instrumenter
@@ -84,6 +85,11 @@ defmodule Indexer.Fetcher.Optimism.TransactionBatch do
         :init_with_delay,
         %{json_rpc_named_arguments_l2: json_rpc_named_arguments_l2} = state
       ) do
+    # The SuperchainConfig values (e.g. the genesis batcher used as a fallback for `batcherHash()`)
+    # are persisted asynchronously on startup, so they must not be read before the refresh is finished.
+    # Otherwise, a transiently absent value would stop this fetcher.
+    SuperchainConfigUpdater.wait_for_refresh(__MODULE__)
+
     env = Application.get_all_env(:indexer)[__MODULE__]
     genesis_block_l2 = SuperchainConfig.optimism_l2_batch_genesis_block_number()
 
