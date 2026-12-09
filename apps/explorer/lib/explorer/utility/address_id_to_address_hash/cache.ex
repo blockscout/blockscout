@@ -16,12 +16,18 @@ defmodule Explorer.Utility.AddressIdToAddressHash.Cache do
       back, so only the mappings read or created outside of a transaction are
       cached, see `put/3`.
     * A failover to a lagging asynchronous replica, or a restore, loses the
-      latest committed mappings. The application reaches the new database only
-      through new connections, so the cache is invalidated whenever a connection
-      of `Explorer.Repo` or `Explorer.Repo.Replica1` connects, before the
-      connection serves any query, see `add_invalidation_on_connect/1`. A
-      reconnect after a client-side timeout invalidates the cache as well, which
-      costs only cache hits.
+      latest committed mappings, and so can a crash of a server that doesn't
+      flush its commits (`synchronous_commit = off`). The application reaches
+      the new database only through new connections, so every connection of
+      `Explorer.Repo` or `Explorer.Repo.Replica1` asks the server it has reached
+      for its identity, before it serves any query, and the cache is invalidated
+      whenever the identity is one that no connection has seen since the cache
+      started, see `add_invalidation_on_connect/1` and
+      `invalidate_on_new_server/1`. The identity changes whenever the server
+      process is started, a replica is promoted, the connection reaches another
+      server, or the database is created anew. A reconnect to a server that is
+      already known, after a client-side timeout for instance, keeps the cache:
+      connections are dropped all the time, and that server has lost nothing.
 
   An invalidation starts a new epoch rather than emptying the tables. Every entry
   keeps the epoch in which the read that it came from began, and lookups take
@@ -33,7 +39,8 @@ defmodule Explorer.Utility.AddressIdToAddressHash.Cache do
   A connection pooler (PgBouncer and the like) can keep the connections of the
   application open through a failover or a restore. The cache can't notice it
   then, so the instances have to be restarted after a failover to an
-  asynchronous replica, or a restore, unless the cache is disabled.
+  asynchronous replica, or a restore, unless the cache is disabled. The same
+  goes for mappings that are deleted or replaced in a running database by hand.
 
   Each direction is kept in its own table. A table holds at most `:cache_max_size`
   entries of the `Explorer.Utility.AddressIdToAddressHash` config
@@ -54,6 +61,19 @@ defmodule Explorer.Utility.AddressIdToAddressHash.Cache do
   @ids_table :address_hash_to_address_id_cache
   @hashes_table :address_id_to_address_hash_cache
   @epoch_table :address_id_to_address_hash_cache_epoch
+
+  # What tells the database a connection has reached from the ones that may hold
+  # other mappings: the start of the server process (a restart, a restore, another
+  # server), whether it is a replica (a promotion happens without a restart), its
+  # address (servers behind one host name), and the oid of the database (dropped
+  # and created anew).
+  @server_identity_query """
+  SELECT pg_postmaster_start_time(),
+         pg_is_in_recovery(),
+         inet_server_addr(),
+         inet_server_port(),
+         (SELECT oid FROM pg_database WHERE datname = current_database())
+  """
 
   @byte_count Hash.Address.byte_count()
 
@@ -88,10 +108,10 @@ defmodule Explorer.Utility.AddressIdToAddressHash.Cache do
   end
 
   @doc """
-  Makes the given repo options invalidate the cache whenever a connection of the
-  repo pool connects, before the connection serves any query: DBConnection gives
-  a connection to its clients only once its `:after_connect` callback returns. A
-  callback the options already have runs after the invalidation.
+  Makes the given repo options run `invalidate_on_new_server/1` whenever a
+  connection of the repo pool connects, before the connection serves any query:
+  DBConnection gives a connection to its clients only once its `:after_connect`
+  callback returns. A callback the options already have runs after it.
 
   The options are returned as they are while the cache is disabled.
   """
@@ -105,13 +125,36 @@ defmodule Explorer.Utility.AddressIdToAddressHash.Cache do
   end
 
   @doc """
-  Invalidates every cached mapping by starting a new epoch, see the moduledoc.
+  Invalidates the cache unless the database server that `connection` has reached
+  is one that a connection has reached before, see the moduledoc. The cache is
+  invalidated as well if the server doesn't tell its identity.
 
   It is the `:after_connect` callback of the repo pools, so it never raises: a
   callback that raises makes the connection reconnect over and over.
   """
-  @spec invalidate(term()) :: :ok
-  def invalidate(_connection \\ nil) do
+  @spec invalidate_on_new_server(DBConnection.conn()) :: :ok
+  def invalidate_on_new_server(connection) do
+    case server_identity(connection) do
+      {:ok, identity} ->
+        # Invalidated before the server is recorded, so that a connection that
+        # finds the server known never serves a query ahead of the invalidation.
+        if not known_server?(identity) do
+          invalidate()
+          remember_server(identity)
+        end
+
+      :error ->
+        invalidate()
+    end
+
+    :ok
+  end
+
+  @doc """
+  Invalidates every cached mapping by starting a new epoch, see the moduledoc.
+  """
+  @spec invalidate() :: :ok
+  def invalidate do
     :ets.insert(@epoch_table, {:epoch, new_epoch()})
 
     :ok
@@ -261,15 +304,43 @@ defmodule Explorer.Utility.AddressIdToAddressHash.Cache do
     ArgumentError -> :ok
   end
 
-  # The `:after_connect` callback that invalidates the cache and then runs the
-  # given one, if any.
-  defp with_invalidation(nil), do: {__MODULE__, :invalidate, []}
+  # The `:after_connect` callback that invalidates the cache if the connection
+  # has reached a new server, and then runs the given one, if any.
+  defp with_invalidation(nil), do: {__MODULE__, :invalidate_on_new_server, []}
 
   defp with_invalidation(after_connect) do
     fn connection ->
-      invalidate(connection)
+      invalidate_on_new_server(connection)
       run_after_connect(after_connect, connection)
     end
+  end
+
+  defp server_identity(connection) do
+    case Postgrex.query(connection, @server_identity_query, []) do
+      {:ok, %Postgrex.Result{rows: [identity]}} -> {:ok, identity}
+      _ -> :error
+    end
+  rescue
+    _ -> :error
+  catch
+    :exit, _ -> :error
+  end
+
+  # The servers are kept in the epoch table, so they are forgotten along with the
+  # cached mappings if the process is started anew.
+  defp known_server?(identity) do
+    :ets.member(@epoch_table, {:server, identity})
+  rescue
+    # Nothing is cached while the cache isn't running.
+    ArgumentError -> false
+  end
+
+  defp remember_server(identity) do
+    :ets.insert(@epoch_table, {{:server, identity}, true})
+
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   defp run_after_connect({module, function, args}, connection), do: apply(module, function, [connection | args])
