@@ -237,9 +237,10 @@ defmodule BlockScoutWeb.API.RPC.AddressController do
 
   # the internal transactions are fetched from the node, and the request stopped before `next_block_number`
   defp render_listed_internal_transactions(conn, {:incomplete, internal_transactions, next_block_number}, options) do
-    render(conn, :pending_internal_transaction,
+    render(conn, :incomplete_internal_transactions,
       message: not_fetched_internal_transactions_message(next_block_number, options[:order_by_direction]),
-      data: internal_transactions
+      data: internal_transactions,
+      next_block: next_block_number
     )
   end
 

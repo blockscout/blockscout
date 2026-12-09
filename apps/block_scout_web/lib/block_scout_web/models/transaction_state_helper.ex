@@ -133,12 +133,18 @@ defmodule BlockScoutWeb.Models.TransactionStateHelper do
 
   # With the internal transactions storage disabled, the internal transactions of the block are traced on the node:
   # the value they move changes the coin balances. The zero-value calls deleted from the DB don't, so the DB is enough
-  # with the storage on.
-  defp preload_internal_transactions(block_transactions, %Transaction{block_number: block_number}, options) do
+  # with the storage on. Only the transactions up to this one are needed, so the later ones are not traced.
+  defp preload_internal_transactions(
+         block_transactions,
+         %Transaction{block_number: block_number, index: transaction_index},
+         options
+       ) do
     if InternalTransaction.present_in_db?(block_number, false) do
       {:ok, Transaction.preload_internal_transactions(block_transactions)}
     else
-      case InternalTransactionOnDemand.fetch_all_by_block(block_number, api?: Keyword.get(options, :api?, false)) do
+      fetch_options = [to_transaction_index: transaction_index, api?: Keyword.get(options, :api?, false)]
+
+      case InternalTransactionOnDemand.fetch_all_by_block(block_number, fetch_options) do
         {:ok, internal_transactions} ->
           internal_transactions_by_index = Enum.group_by(internal_transactions, & &1.transaction_index)
 

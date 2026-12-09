@@ -2655,6 +2655,41 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         assert changes[Address.checksum(recipient.hash)] == "7"
         assert changes[Address.checksum(contract.hash)] == "5"
       end
+
+      test "traces the transactions of the block up to the requested one when their storage is disabled", %{
+        conn: conn
+      } do
+        put_internal_transactions_storage_disabled(false)
+
+        block = insert(:block)
+        transaction = :transaction |> insert() |> with_block(block, status: :ok)
+        # the later transaction of the block is not traced
+        :transaction |> insert() |> with_block(block, status: :ok)
+        transaction_hash_str = to_string(transaction.hash)
+
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, params: [^transaction_hash_str, _]}], _ ->
+          {:ok,
+           [
+             %{
+               id: id,
+               result: %{
+                 "from" => to_string(transaction.from_address_hash),
+                 "gas" => "0xf4240",
+                 "gasUsed" => "0xb6f9",
+                 "input" => "0x",
+                 "output" => "0x",
+                 "to" => to_string(transaction.to_address_hash),
+                 "type" => "CALL",
+                 "value" => "0x0"
+               }
+             }
+           ]}
+        end)
+
+        request = get(conn, "/api/v2/transactions/#{transaction_hash_str}/state-changes")
+
+        assert %{"items" => _} = json_response(request, 200)
+      end
     end
   end
 

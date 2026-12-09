@@ -441,6 +441,44 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransactionTest do
     end
   end
 
+  test "fetch_all_by_block/2 traces the transactions up to to_transaction_index only (block_traceable?: false)" do
+    address_hash_str = to_string(insert(:address).hash)
+    block = insert(:block)
+    [first_transaction, second_transaction, _] = for _ <- 0..2, do: :transaction |> insert() |> with_block(block)
+    [%{"result" => trace}] = block_traces_with_calls_to(address_hash_str, block.number, 1)
+
+    # the third transaction is not traced
+    traces_by_transaction_hash_str = Map.new([first_transaction, second_transaction], &{to_string(&1.hash), trace})
+
+    expect(EthereumJSONRPC.Mox, :json_rpc, fn requests, _ ->
+      {:ok,
+       Enum.map(requests, fn %{id: id, params: [transaction_hash_str, _]} ->
+         %{id: id, result: Map.fetch!(traces_by_transaction_hash_str, transaction_hash_str)}
+       end)}
+    end)
+
+    Application.put_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth,
+      tracer: "call_tracer",
+      debug_trace_timeout: "5s",
+      block_traceable?: false
+    )
+
+    assert {:ok, [%InternalTransaction{transaction_index: 0}, %InternalTransaction{transaction_index: 1}]} =
+             InternalTransactionOnDemand.fetch_all_by_block(block.number, to_transaction_index: 1)
+  end
+
+  test "fetch_all_by_block/2 leaves out the internal transactions after to_transaction_index of a traced block" do
+    address_hash_str = to_string(insert(:address).hash)
+    block = insert(:block)
+
+    mock_block_traces(1, %{
+      EthereumJSONRPC.integer_to_quantity(block.number) => block_traces_with_calls_to(address_hash_str, block.number, 3)
+    })
+
+    assert {:ok, [%InternalTransaction{transaction_index: 0}, %InternalTransaction{transaction_index: 1}]} =
+             InternalTransactionOnDemand.fetch_all_by_block(block.number, to_transaction_index: 1)
+  end
+
   test "fetch_by_block/2 returns the traced transactions of a block when a batch fails (block_traceable?: false)" do
     Application.put_env(:indexer, Indexer.Fetcher.OnDemand.InternalTransaction, transactions_batch_size: 1)
 

@@ -293,9 +293,16 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
     Fetches all the internal transactions of the given block from node, e.g. to count the value they move in the state
     changes of its transactions.
 
+    ## Parameters
+    - `block_number`: The number of the block
+    - `options`: Keyword list with optional keys:
+      - `:api?` - whether the request comes from the API
+      - `:to_transaction_index` - only the internal transactions of the transactions with the index up to this one
+        (included) are fetched: on the variants that trace the transactions one by one, the later ones are not traced
+
     ## Returns
-    - `{:ok, internal_transactions}` with all the InternalTransaction structs of the block, but the first traces of
-      calls (they are the transactions themselves)
+    - `{:ok, internal_transactions}` with all the InternalTransaction structs of the block (up to
+      `:to_transaction_index`), but the first traces of calls (they are the transactions themselves)
     - `:error` when the block fails to be traced completely, or the internal transactions fetching is disabled
   """
   @spec fetch_all_by_block(non_neg_integer(), Keyword.t()) :: {:ok, [InternalTransaction.t()]} | :error
@@ -303,14 +310,24 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
     if internal_transactions_fetching_disabled?() do
       :error
     else
+      to_transaction_index = Keyword.get(options, :to_transaction_index)
+
       options =
         options
-        |> Keyword.take([:api?])
+        |> Keyword.take([:api?, :to_transaction_index])
         |> Keyword.merge(unlimited: true, include_zero_value: true)
 
       case block_internal_transactions(%Block{number: block_number, hash: nil}, options) do
-        {:ok, internal_transactions} -> {:ok, internal_transactions}
-        {:error, _traced_internal_transactions} -> :error
+        # the variants that trace the whole block give the internal transactions of the later transactions too
+        {:ok, internal_transactions} ->
+          {:ok,
+           Enum.filter(
+             internal_transactions,
+             &(is_nil(to_transaction_index) or &1.transaction_index <= to_transaction_index)
+           )}
+
+        {:error, _traced_internal_transactions} ->
+          :error
       end
     end
   end
@@ -856,12 +873,16 @@ defmodule Indexer.Fetcher.OnDemand.InternalTransaction do
 
   # Collects traceable transactions of all the blocks with a single DB query,
   # preserving the order of `block_numbers` (and transaction index order within
-  # a block).
+  # a block). The transactions after `:to_transaction_index` are left out, see
+  # `fetch_all_by_block/2`.
   defp transactions_to_trace(block_numbers, options) do
+    to_transaction_index = Keyword.get(options, :to_transaction_index)
+
     transactions_by_block_number =
       block_numbers
       |> Transaction.get_transactions_of_block_numbers(options)
       |> Transaction.filter_non_traceable_transactions()
+      |> Enum.filter(&(is_nil(to_transaction_index) or &1.index <= to_transaction_index))
       |> Enum.group_by(& &1.block_number)
 
     Enum.flat_map(block_numbers, fn block_number ->

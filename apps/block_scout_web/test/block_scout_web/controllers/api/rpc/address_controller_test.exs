@@ -1823,9 +1823,10 @@ defmodule BlockScoutWeb.API.RPC.AddressControllerTest do
 
         # block 2 fails to be traced, so the request stops before it
         assert %{
-                 "status" => "2",
+                 "status" => "3",
                  "message" => message,
-                 "result" => [%{"blockNumber" => "3"}]
+                 "result" => [%{"blockNumber" => "3"}],
+                 "next_block" => "2"
                } =
                  response =
                  conn
@@ -3059,7 +3060,7 @@ defmodule BlockScoutWeb.API.RPC.AddressControllerTest do
                  |> json_response(200)
 
         # the rounds of the request are over before it finds anything after block 7
-        assert %{"status" => "2", "message" => message, "result" => []} =
+        assert %{"status" => "3", "message" => message, "result" => [], "next_block" => "1"} =
                  response =
                  conn
                  |> get("/api", Map.put(params, "page", "2"))
