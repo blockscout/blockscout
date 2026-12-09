@@ -12,6 +12,7 @@
 
 ### 🐛 Bug Fixes
 
+- Refresh total supply after on-demand burn address balance backfill ([#15203](https://github.com/blockscout/blockscout/pull/15203))
 - Bound the scan of unchecked blocks in empty blocks sanitizer ([#15201](https://github.com/blockscout/blockscout/pull/15201))
 - Fix chain type CI failures for stability, rsk and zksync ([#15199](https://github.com/blockscout/blockscout/pull/15199))
 - Prefer SystemConfig batcherHash over Superchain genesis batcher ([#15197](https://github.com/blockscout/blockscout/pull/15197))
