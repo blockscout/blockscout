@@ -57,7 +57,7 @@
 - Refactor runtime user setup in Dockerfiles ([#15143](https://github.com/blockscout/blockscout/issues/15143))
 - Remove neon chain type ([#15138](https://github.com/blockscout/blockscout/issues/15138))
 - Refactor release tasks and remove unused Distillery config ([#15137](https://github.com/blockscout/blockscout/issues/15137))
-- AddressIdToAddressHash in-memory cache ([#15064](https://github.com/blockscout/blockscout/issues/15064))
+- AddressIdToAddressHash in-memory cache ([#15064](https://github.com/blockscout/blockscout/issues/15064), [#15202](https://github.com/blockscout/blockscout/pull/15202))
 - Refactor market source helpers ([#15135](https://github.com/blockscout/blockscout/issues/15135))
 - Refactor IPFS link validation in token metadata retriever ([#15130](https://github.com/blockscout/blockscout/issues/15130))
 - Refactor reCAPTCHA disabled flag handling in CSV export ([#15129](https://github.com/blockscout/blockscout/issues/15129))
