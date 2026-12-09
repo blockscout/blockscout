@@ -34,6 +34,8 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
 
   @migration_name "sanitize_erc_1155_current_token_balances_without_token_ids"
   @recount_batch_size 50
+  # extra passes recounting the tokens whose recount failed on a previous pass
+  @max_recount_retry_passes 3
 
   @impl FillingMigration
   def migration_name, do: @migration_name
@@ -104,25 +106,12 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
   # completed before it finishes, so after a restart it runs again.
   @impl FillingMigration
   def on_finish do
-    token_hashes =
-      Repo.all(
-        from(token in Token,
-          where: token.type == "ERC-1155" and is_nil(token.counters_updated_at),
-          select: token.contract_address_hash
-        ),
-        timeout: :infinity
-      )
-
-    case Consolidation.safe_block() do
-      # the tokens can't be consolidated yet, so they are left to the consolidator
-      nil ->
-        token_hashes |> Enum.map(& &1.bytes) |> mark_tokens_dirty()
-
-      safe_block ->
-        token_hashes
-        |> Enum.chunk_every(@recount_batch_size)
-        |> Enum.each(&TokenCountersConsolidator.consolidate_tokens(&1, safe_block))
-    end
+    from(token in Token,
+      where: token.type == "ERC-1155" and is_nil(token.counters_updated_at),
+      select: token.contract_address_hash
+    )
+    |> Repo.all(timeout: :infinity)
+    |> recount_tokens(@max_recount_retry_passes)
   end
 
   @impl FillingMigration
@@ -204,6 +193,31 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
     token_hashes
     |> Map.new(&{&1.bytes, 0})
     |> TokenCountersConsolidator.reset_covered_watermarks(repo)
+  end
+
+  defp recount_tokens([], _retry_passes), do: :ok
+
+  # a token whose recount keeps failing is left to the consolidator, so that it
+  # doesn't keep the migration unfinished
+  defp recount_tokens(token_hashes, retry_passes) when retry_passes < 0 do
+    token_hashes |> Enum.map(& &1.bytes) |> mark_tokens_dirty()
+  end
+
+  defp recount_tokens(token_hashes, retry_passes) do
+    safe_block = Consolidation.await_safe_block("#{@migration_name} migration")
+
+    token_hashes
+    |> Enum.chunk_every(@recount_batch_size)
+    |> Enum.each(&TokenCountersConsolidator.consolidate_tokens(&1, safe_block))
+
+    # the consolidation logs and skips a token whose recount failed, so it keeps
+    # its counters reset and is recounted in the next pass
+    from(token in Token,
+      where: token.contract_address_hash in ^token_hashes and is_nil(token.counters_updated_at),
+      select: token.contract_address_hash
+    )
+    |> Repo.all(timeout: :infinity)
+    |> recount_tokens(retry_passes - 1)
   end
 
   defp mark_tokens_dirty(token_hash_bytes) do

@@ -19,8 +19,6 @@ defmodule Explorer.Migrator.BackfillTokenCounters do
 
   import Ecto.Query
 
-  require Logger
-
   alias Explorer.Chain.Cache.BackgroundMigrations
   alias Explorer.Chain.Cache.Counters.{Consolidation, TokenCountersConsolidator}
   alias Explorer.Chain.Token
@@ -80,27 +78,14 @@ defmodule Explorer.Migrator.BackfillTokenCounters do
 
   @impl FillingMigration
   def update_batch(contract_address_hashes) do
-    TokenCountersConsolidator.consolidate_tokens(contract_address_hashes, await_safe_block())
+    # waits instead of skipping: the cursor must not advance past unprocessed tokens
+    safe_block = Consolidation.await_safe_block("#{@migration_name} migration")
+    TokenCountersConsolidator.consolidate_tokens(contract_address_hashes, safe_block)
     Enum.count(contract_address_hashes)
   end
 
   @impl FillingMigration
   def update_cache do
     BackgroundMigrations.set_backfill_token_counters_finished(true)
-  end
-
-  # Consolidation is not possible while the chain head is unknown or blocks
-  # below it are still missing or pending a re-fetch counter correction. Wait
-  # instead of skipping: the cursor must not advance past unprocessed tokens.
-  defp await_safe_block do
-    case Consolidation.safe_block() do
-      nil ->
-        Logger.info("#{@migration_name} migration is waiting for a safe block to consolidate up to")
-        Process.sleep(:timer.seconds(30))
-        await_safe_block()
-
-      safe_block ->
-        safe_block
-    end
   end
 end

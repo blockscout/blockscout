@@ -6,6 +6,7 @@ defmodule Explorer.Chain.Cache.Counters.Consolidation do
   `Explorer.Chain.Cache.Counters.TokenCountersConsolidator`):
 
   * `safe_block/0` — the highest block number consolidated ranges may cover;
+  * `await_safe_block/1` — waits for the safe block when there is none yet;
   * `settle_pending_refetch_blocks/0` — applies the pending positive counter
     corrections for re-fetched blocks (see `Explorer.Utility.CountersRefetchBlock`)
     to both the address and the token counters.
@@ -54,6 +55,25 @@ defmodule Explorer.Chain.Cache.Counters.Consolidation do
         safe_block when is_integer(safe_block) and safe_block > 0 -> safe_block
         _ -> nil
       end
+    end
+  end
+
+  @doc """
+  Returns `safe_block/0`, waiting for it while consolidation is not possible.
+  For the callers that must not skip the consolidation, e.g. the migrations
+  whose cursor must not advance past unprocessed rows. `waiter` names the
+  caller in the log.
+  """
+  @spec await_safe_block(String.t()) :: non_neg_integer()
+  def await_safe_block(waiter) do
+    case safe_block() do
+      nil ->
+        Logger.info("#{waiter} is waiting for a safe block to consolidate up to")
+        Process.sleep(:timer.seconds(30))
+        await_safe_block(waiter)
+
+      safe_block ->
+        safe_block
     end
   end
 
