@@ -24,8 +24,10 @@ defmodule Explorer.Utility.AddressIdToAddressHash.Cache do
       whenever the identity is one that no connection has seen since the cache
       started, see `add_invalidation_on_connect/1` and
       `invalidate_on_new_server/1`. The identity changes whenever the server
-      process is started, a replica is promoted, the connection reaches another
-      server, or the database is created anew. A reconnect to a server that is
+      process is started, the server recovers from the crash of a backend, a
+      replica is promoted, the connection reaches another server, or the
+      database is created anew. A server that doesn't tell its identity in full
+      is taken for a new one every time. A reconnect to a server that is
       already known, after a client-side timeout for instance, keeps the cache:
       connections are dropped all the time, and that server has lost nothing.
 
@@ -63,12 +65,21 @@ defmodule Explorer.Utility.AddressIdToAddressHash.Cache do
   @epoch_table :address_id_to_address_hash_cache_epoch
 
   # What tells the database a connection has reached from the ones that may hold
-  # other mappings: the start of the server process (a restart, a restore, another
-  # server), whether it is a replica (a promotion happens without a restart), its
-  # address (servers behind one host name), and the oid of the database (dropped
-  # and created anew).
+  # other mappings: the time the cumulative statistics were reset (see below), the
+  # start of the server process (a restart, a restore, another server), whether it
+  # is a replica (a promotion happens without a restart), its address (servers
+  # behind one host name), and the oid of the database (dropped and created anew).
+  #
+  # When a backend crashes, the postmaster stays up and only recovers the
+  # database, so its start time stays the same, though the recovery can lose
+  # commits just like a restart. The server discards its cumulative statistics on
+  # every crash recovery, which sets their reset time, and that is the one sign of
+  # the recovery a connection can see. It comes first: a server that doesn't tell
+  # it has no identity, see `server_identity/1`. A reset of the statistics by hand
+  # changes the identity as well, which costs only cache hits.
   @server_identity_query """
-  SELECT pg_postmaster_start_time(),
+  SELECT (SELECT stats_reset FROM pg_stat_bgwriter),
+         pg_postmaster_start_time(),
          pg_is_in_recovery(),
          inet_server_addr(),
          inet_server_port(),
@@ -315,10 +326,15 @@ defmodule Explorer.Utility.AddressIdToAddressHash.Cache do
     end
   end
 
+  # Without the reset time of the statistics a crash recovery can't be told from
+  # a reconnect, so the server has no identity then.
   defp server_identity(connection) do
     case Postgrex.query(connection, @server_identity_query, []) do
-      {:ok, %Postgrex.Result{rows: [identity]}} -> {:ok, identity}
-      _ -> :error
+      {:ok, %Postgrex.Result{rows: [[statistics_reset | _] = identity]}} when not is_nil(statistics_reset) ->
+        {:ok, identity}
+
+      _ ->
+        :error
     end
   rescue
     _ -> :error

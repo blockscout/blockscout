@@ -384,6 +384,30 @@ defmodule Explorer.Utility.AddressIdToAddressHashTest do
       assert Cache.get_ids([address_hash]) == {%{address_hash => address_id}, []}
     end
 
+    test "a connection to a server whose statistics have been reset invalidates the cache" do
+      start_cache(100)
+
+      connection = connect(Repo.config()[:after_connect], :first)
+
+      [{_address_id, address_hash} = mapping] = random_mappings(1)
+      put([mapping])
+
+      # what the recovery from the crash of a backend does, while the server process stays the same
+      Postgrex.query!(connection, "SELECT pg_stat_reset_shared('bgwriter')", [])
+
+      connect(Repo.config()[:after_connect], :second)
+
+      assert Cache.get_ids([address_hash]) == {%{}, [address_hash]}
+
+      # the server as it is now is known from then on
+      put([mapping])
+      epoch = Cache.epoch()
+
+      connect(Repo.config()[:after_connect], :third)
+
+      assert Cache.epoch() == epoch
+    end
+
     test "a connection whose server doesn't tell its identity invalidates the cache" do
       start_cache(100)
 
