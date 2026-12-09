@@ -89,14 +89,13 @@ defmodule BlockScoutWeb.API.V2.StabilityView do
   end
 
   defp do_extend_with_stability_fees_info(transactions) when is_list(transactions) do
+    fee_logs =
+      Log.fetch_logs_by_transactions_and_first_topic(transactions, @transaction_fee_event_signature, @api_true)
+
     {transactions, _tokens_acc} =
       Enum.map_reduce(transactions, %{}, fn transaction = %Transaction{}, tokens_acc ->
-        case Log.fetch_log_by_transaction_and_first_topic(
-               transaction,
-               @transaction_fee_event_signature,
-               @api_true
-             ) do
-          fee_log when not is_nil(fee_log) ->
+        case Map.fetch(fee_logs, transaction.hash) do
+          {:ok, fee_log} ->
             {:ok, _selector, mapping} = Log.find_and_decode(@transaction_fee_event_abi, fee_log)
 
             [{"token", "address", false, token_address_hash}, _, _, _, _, _] = mapping
@@ -106,7 +105,7 @@ defmodule BlockScoutWeb.API.V2.StabilityView do
 
             {%Transaction{transaction | transaction_fee_log: mapping, transaction_fee_token: token}, new_tokens_acc}
 
-          _ ->
+          :error ->
             {transaction, tokens_acc}
         end
       end)

@@ -531,6 +531,43 @@ defmodule Explorer.Chain.Log do
   end
 
   @doc """
+  Fetches the logs with the given first topic for a list of transactions with
+  a single query, one log (the one with the lowest index) per transaction.
+
+  ## Parameters
+  - `transactions`: The transactions to look the logs up for. Pending ones are
+    skipped.
+  - `first_topic`: The first topic of the logs.
+  - `options`: A keyword list of options, `:api?` among them.
+
+  ## Returns
+  - A map of the transaction hash to its log. Transactions without such a log
+    have no entry.
+  """
+  @spec fetch_logs_by_transactions_and_first_topic([Transaction.t()], Hash.Full.t() | binary(), Keyword.t()) ::
+          %{Hash.Full.t() => t()}
+  def fetch_logs_by_transactions_and_first_topic(transactions, first_topic, options \\ []) do
+    case Enum.reject(transactions, &is_nil(&1.block_number)) do
+      [] ->
+        %{}
+
+      collated_transactions ->
+        hash_by_position = Map.new(collated_transactions, &{{&1.block_number, &1.index}, &1.hash})
+
+        __MODULE__
+        |> by_transactions_query(collated_transactions)
+        |> filter_by_topic_query(:first_topic, first_topic)
+        |> distinct([l], [l.block_number, l.transaction_index, l.transaction_hash])
+        |> order_by([l], asc: l.block_number, asc: l.transaction_index, asc: l.transaction_hash, asc: l.index)
+        |> Chain.select_repo(options).all()
+        |> prepare_optimized_fields(options)
+        |> Map.new(fn log ->
+          {log.transaction_hash || hash_by_position[{log.block_number, log.transaction_index}], log}
+        end)
+    end
+  end
+
+  @doc """
   Fetches logs by user operation.
   """
   @spec user_op_to_logs(map(), Keyword.t()) :: [t()]
@@ -927,6 +964,36 @@ defmodule Explorer.Chain.Log do
 
       true ->
         where(query, [l], l.transaction_hash == ^transaction_hash)
+    end
+  end
+
+  # The same as `by_transaction_query/4`, for a list of collated transactions
+  defp by_transactions_query(query, transactions) do
+    hashes = Enum.map(transactions, & &1.hash)
+    block_numbers = Enum.map(transactions, & &1.block_number)
+    indexes = Enum.map(transactions, & &1.index)
+
+    positions_match =
+      dynamic(
+        [l],
+        fragment(
+          "(?, ?) IN (SELECT * FROM unnest(?::bigint[], ?::integer[]))",
+          l.block_number,
+          l.transaction_index,
+          ^block_numbers,
+          ^indexes
+        )
+      )
+
+    cond do
+      LogHelper.fill_optimized_fields_migration_finished?() ->
+        where(query, ^positions_match)
+
+      LogHelper.fill_optimized_fields_migration_started?() ->
+        where(query, ^dynamic([l], l.transaction_hash in ^hashes or ^positions_match))
+
+      true ->
+        where(query, [l], l.transaction_hash in ^hashes)
     end
   end
 

@@ -97,28 +97,33 @@ defmodule Explorer.Chain.Fetcher.LookUpSmartContractSourcesOnDemandTest do
     end
   end
 
-  describe "creation data" do
-    test "keeps chainId in the metadata and does not discover creation data on demand" do
-      test_pid = self()
+  # zkSync bytecode is sent as `code` and has no `bytecodeType`, which
+  # `EthBytecodeDBInterface.search_contract/3` does not accept, so no search
+  # request is made for this chain type.
+  if Application.compile_env(:explorer, :chain_type) != :zksync do
+    describe "creation data" do
+      test "keeps chainId in the metadata and does not discover creation data on demand" do
+        test_pid = self()
 
-      # No `EthereumJSONRPC.Mox` expectations are set: a nonce or trace request
-      # would raise in the fetcher and the request below would never be sent.
-      Explorer.Mock.TeslaAdapter
-      |> stub(:call, fn %Tesla.Env{} = env, _opts ->
-        send(test_pid, {:eth_bytecode_db_request, JSON.decode!(env.body)})
-        {:ok, %Tesla.Env{env | status: 200, body: JSON.encode!(%{"sources" => []})}}
-      end)
+        # No `EthereumJSONRPC.Mox` expectations are set: a nonce or trace request
+        # would raise in the fetcher and the request below would never be sent.
+        Explorer.Mock.TeslaAdapter
+        |> stub(:call, fn %Tesla.Env{} = env, _opts ->
+          send(test_pid, {:eth_bytecode_db_request, JSON.decode!(env.body)})
+          {:ok, %Tesla.Env{env | status: 200, body: JSON.encode!(%{"sources" => []})}}
+        end)
 
-      address = insert(:contract_address)
+        address = insert(:contract_address)
 
-      GenServer.cast(LookUpSmartContractSourcesOnDemand, {:check_eligibility, to_string(address.hash)})
+        GenServer.cast(LookUpSmartContractSourcesOnDemand, {:check_eligibility, to_string(address.hash)})
 
-      assert_receive {:eth_bytecode_db_request, body}, 1_000
+        assert_receive {:eth_bytecode_db_request, body}, 1_000
 
-      assert body["bytecodeType"] == "DEPLOYED_BYTECODE"
-      assert Map.has_key?(body["metadata"], "chainId")
-      assert body["metadata"]["contractAddress"] == to_string(address.hash)
-      refute Map.has_key?(body["metadata"], "creationCode")
+        assert body["bytecodeType"] == "DEPLOYED_BYTECODE"
+        assert Map.has_key?(body["metadata"], "chainId")
+        assert body["metadata"]["contractAddress"] == to_string(address.hash)
+        refute Map.has_key?(body["metadata"], "creationCode")
+      end
     end
   end
 end
