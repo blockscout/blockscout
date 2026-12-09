@@ -419,6 +419,45 @@ defmodule Indexer.Fetcher.SignedAuthorizationStatusTest do
 
       assert wait_for_status(authorization) == :ok
     end
+
+    test "calculates the status if the node returns the nonce for the last retry",
+         %{json_rpc_named_arguments: json_rpc_named_arguments} do
+      %{block: block, signer: signer, transactions: transactions, authorization: authorization} =
+        insert_block_with_authorization(signer_transactions: [], authorization_nonce: 100)
+
+      # The fetcher retries a block 3 times. The node returns an error for the first `run/2` and
+      # for 2 retries, and returns the nonce for retry 3.
+      expect_nonce_request(json_rpc_named_arguments, signer, block, {:address_error, "header not found"})
+      expect_chain_id_request(json_rpc_named_arguments)
+      expect_nonce_request(json_rpc_named_arguments, signer, block, {:address_error, "header not found"}, 2)
+      expect_nonce_request(json_rpc_named_arguments, signer, block, {:ok, 100})
+
+      assert :ok = SignedAuthorizationStatus.async_fetch(transactions, [authorization], false)
+
+      assert wait_for_status(authorization) == :ok
+    end
+
+    test "stops the retries of the block after the limit",
+         %{json_rpc_named_arguments: json_rpc_named_arguments} do
+      %{block: block, signer: signer, transactions: transactions, authorization: authorization} =
+        insert_block_with_authorization(signer_transactions: [], authorization_nonce: 100)
+
+      # The node returns an error for the address of the signer each time. The fetcher sends 4
+      # requests: one for the first `run/2` and one for each of the 3 retries. Then the fetcher
+      # removes the block from the queue.
+      #
+      # A request number 5 has no expectation, so it makes the fetcher task fail. The queue then
+      # never becomes empty, and `wait_for_tasks/1` exits on the timeout.
+      expect_nonce_request(json_rpc_named_arguments, signer, block, {:address_error, "header not found"})
+      expect_chain_id_request(json_rpc_named_arguments)
+      expect_nonce_request(json_rpc_named_arguments, signer, block, {:address_error, "header not found"}, 3)
+
+      assert :ok = SignedAuthorizationStatus.async_fetch(transactions, [authorization], false)
+
+      wait_for_tasks(SignedAuthorizationStatus)
+
+      assert reload_status(authorization) == nil
+    end
   end
 
   describe "init/3 with EIP-8430 transactions" do
@@ -484,22 +523,22 @@ defmodule Indexer.Fetcher.SignedAuthorizationStatusTest do
     }
   end
 
-  # Expects one `eth_getTransactionCount` request for the nonce of `address` at the end of the
+  # Expects `times` `eth_getTransactionCount` requests for the nonce of `address` at the end of the
   # block before `block`. `result` is `{:ok, nonce}`, `{:address_error, message}` for an error that
   # the node returns only for this address, or an error of the transport.
-  defp expect_nonce_request(json_rpc_named_arguments, address, block, result) do
+  defp expect_nonce_request(json_rpc_named_arguments, address, block, result, times \\ 1) do
     if json_rpc_named_arguments[:transport] == EthereumJSONRPC.Mox do
       address_string = to_string(address.hash)
       block_quantity = integer_to_quantity(block.number - 1)
 
-      expect(EthereumJSONRPC.Mox, :json_rpc, fn [
-                                                  %{
-                                                    id: id,
-                                                    method: "eth_getTransactionCount",
-                                                    params: [^address_string, ^block_quantity]
-                                                  }
-                                                ],
-                                                _options ->
+      expect(EthereumJSONRPC.Mox, :json_rpc, times, fn [
+                                                         %{
+                                                           id: id,
+                                                           method: "eth_getTransactionCount",
+                                                           params: [^address_string, ^block_quantity]
+                                                         }
+                                                       ],
+                                                       _options ->
         case result do
           {:ok, nonce} -> {:ok, [%{id: id, result: integer_to_quantity(nonce)}]}
           {:address_error, message} -> {:ok, [%{id: id, error: %{code: -32000, message: message}}]}

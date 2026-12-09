@@ -63,17 +63,25 @@ defmodule Indexer.Fetcher.SignedAuthorizationStatus do
     - `:block_number` - The block number of given batch.
     - `:block_hash` - The block hash of given batch.
     - `:entries` - The signed authorizations merged with transaction nonces.
+    - `:retries_count` - The number of retries of the block because of a signed authorization
+      without a status. A new entry does not have this key.
   """
   @type entry :: %{
           required(:block_number) => Block.block_number(),
           required(:block_hash) => Hash.Full.t(),
-          optional(:entries) => [inner_entry()]
+          optional(:entries) => [inner_entry()],
+          optional(:retries_count) => non_neg_integer()
         }
 
   @behaviour BufferedTask
 
   @default_max_batch_size 10
   @default_max_concurrency 1
+
+  # The maximum number of retries of a block that still has a signed authorization without a
+  # status after `run/2` got the nonces and imported the statuses. After the last retry, `run/2`
+  # removes the block from the queue. `init/3` takes the block again after the next start.
+  @retries_limit 3
 
   @doc """
   Enqueues a batch of transactions to fetch and handle signed authorization statuses.
@@ -192,7 +200,9 @@ defmodule Indexer.Fetcher.SignedAuthorizationStatus do
 
     - `:ok`: Indicates successful processing of the signed authorization statuses.
     - `{:retry, any()}`: Returns the entries for retry if an error occurs during
-      the fetch operation.
+      the fetch operation. Also returns the entries of the blocks that still have
+      a signed authorization without a status, but only `@retries_limit` times for
+      each block.
   """
   @impl BufferedTask
   @decorate trace(
@@ -226,15 +236,17 @@ defmodule Indexer.Fetcher.SignedAuthorizationStatus do
            |> Enum.map(&compute_statuses(&1, Map.get(nonces_map, &1.block_number, %{})))
            |> Enum.unzip(),
          {:import, :ok} <- {:import, import_authorizations(List.flatten(updated_authorizations))} do
-      entries_to_retry =
-        Enum.filter(new_entries, fn %{entries: inner_entries} ->
-          Enum.any?(inner_entries, &match?({:authorization, %{status: nil}}, &1))
-        end)
+      {entries_to_retry, entries_to_drop} =
+        new_entries
+        |> Enum.filter(&authorization_without_status?/1)
+        |> Enum.split_with(&retry_allowed?/1)
+
+      log_dropped_entries(entries_to_drop)
 
       if Enum.empty?(entries_to_retry) do
         :ok
       else
-        {:retry, entries_to_retry}
+        {:retry, Enum.map(entries_to_retry, &increment_retries_count/1)}
       end
     else
       {:fetch, {:error, reason}} ->
@@ -249,6 +261,35 @@ defmodule Indexer.Fetcher.SignedAuthorizationStatus do
 
         {:retry, entries}
     end
+  end
+
+  # Makes sure that the block still has a signed authorization without a status.
+  @spec authorization_without_status?(entry()) :: boolean()
+  defp authorization_without_status?(%{entries: inner_entries}) do
+    Enum.any?(inner_entries, &match?({:authorization, %{status: nil}}, &1))
+  end
+
+  # A cause of the missing status can be permanent. For example, a node without the historical
+  # state returns an error for each request of the nonce in an old block. Thus the number of
+  # retries has a limit. Without the limit, such a block stays in the queue forever.
+  @spec retry_allowed?(entry()) :: boolean()
+  defp retry_allowed?(entry), do: Map.get(entry, :retries_count, 0) < @retries_limit
+
+  @spec increment_retries_count(entry()) :: entry()
+  defp increment_retries_count(entry), do: Map.update(entry, :retries_count, 1, &(&1 + 1))
+
+  @spec log_dropped_entries([entry()]) :: :ok
+  defp log_dropped_entries([]), do: :ok
+
+  defp log_dropped_entries(entries) do
+    Logger.warning(fn ->
+      [
+        "signed authorizations still have no status after ",
+        to_string(@retries_limit),
+        " retries, the fetcher takes these blocks again after the next start: ",
+        inspect(Enum.map(entries, & &1.block_number))
+      ]
+    end)
   end
 
   @spec preload_entries(entry()) :: entry()
