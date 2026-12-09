@@ -84,12 +84,14 @@ defmodule BlockScoutWeb.API.V2.TokenControllerTest do
       token = insert(:token, type: "ERC-20", total_supply: 1000, total_supply_updated_at_block: 10)
       insert_burn_address_balances(token, zero: {300, 10}, dead: {200, 8})
 
+      dead_address_hash = dead_address_checksum()
+
       request = get(conn, "/api/v2/tokens/#{token.contract_address.hash}")
 
       assert %{
                "burn_address_balances" => [
                  %{"address_hash" => "0x0000000000000000000000000000000000000000", "value" => "300"},
-                 %{"address_hash" => "0x000000000000000000000000000000000000dEaD", "value" => "200"}
+                 %{"address_hash" => ^dead_address_hash, "value" => "200"}
                ],
                "burned_supply" => "500",
                "calculated_circulating_supply" => "500"
@@ -138,11 +140,13 @@ defmodule BlockScoutWeb.API.V2.TokenControllerTest do
       token = insert(:token, type: "ERC-20", total_supply: 1000, total_supply_updated_at_block: 10)
       insert_burn_address_balances(token, dead: {250, 5})
 
+      dead_address_hash = dead_address_checksum()
+
       request = get(conn, "/api/v2/tokens/#{token.contract_address.hash}")
 
       assert %{
                "burn_address_balances" => [
-                 %{"address_hash" => "0x000000000000000000000000000000000000dEaD", "value" => "250"}
+                 %{"address_hash" => ^dead_address_hash, "value" => "250"}
                ],
                "burned_supply" => nil,
                "calculated_circulating_supply" => nil
@@ -153,11 +157,13 @@ defmodule BlockScoutWeb.API.V2.TokenControllerTest do
       token = insert(:token, type: "ERC-20", total_supply: 1000, total_supply_updated_at_block: 10)
       insert_burn_address_balances(token, zero: {nil, 5}, dead: {250, 5})
 
+      dead_address_hash = dead_address_checksum()
+
       request = get(conn, "/api/v2/tokens/#{token.contract_address.hash}")
 
       assert %{
                "burn_address_balances" => [
-                 %{"address_hash" => "0x000000000000000000000000000000000000dEaD", "value" => "250"}
+                 %{"address_hash" => ^dead_address_hash, "value" => "250"}
                ],
                "burned_supply" => nil,
                "calculated_circulating_supply" => nil
@@ -3384,6 +3390,12 @@ defmodule BlockScoutWeb.API.V2.TokenControllerTest do
 
       assert %{"message" => "Wrong API key"} = json_response(request, 401)
     end
+  end
+
+  # The checksum casing of the dead address depends on the chain type (RSKIP-60
+  # mixes the chain id in on Rootstock)
+  defp dead_address_checksum do
+    Address.checksum("0x000000000000000000000000000000000000dEaD")
   end
 
   defp insert_burn_address_balances(token, balances) do
