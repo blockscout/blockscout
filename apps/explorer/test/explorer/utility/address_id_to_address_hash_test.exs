@@ -309,58 +309,131 @@ defmodule Explorer.Utility.AddressIdToAddressHashTest do
 
     test "is harmless while the cache isn't running" do
       assert Cache.epoch() == nil
-      assert Cache.invalidate(:connection) == :ok
+      assert Cache.invalidate() == :ok
       assert Cache.put(random_mappings(1), Repo, nil) == :ok
     end
 
-    test "add_invalidation_on_connect/1 invalidates before the after_connect callback the options have" do
-      invalidate = {Cache, :invalidate, []}
+    test "add_invalidation_on_connect/1 checks the server before the after_connect callback the options have" do
+      callback = {Cache, :invalidate_on_new_server, []}
 
       assert Cache.add_invalidation_on_connect(pool_size: 1) == [pool_size: 1]
 
       start_cache(100)
 
-      assert Cache.add_invalidation_on_connect(pool_size: 1)[:after_connect] == invalidate
-      assert Cache.add_invalidation_on_connect(after_connect: nil)[:after_connect] == invalidate
+      assert Cache.add_invalidation_on_connect(pool_size: 1)[:after_connect] == callback
+      assert Cache.add_invalidation_on_connect(after_connect: nil)[:after_connect] == callback
 
-      for existing <- [fn connection -> send(connection, :existing) end, {:erlang, :send, [:existing]}] do
-        after_connect = Cache.add_invalidation_on_connect(after_connect: existing)[:after_connect]
+      test_process = self()
+
+      existing_callbacks = [
+        fn _connection -> send(test_process, {:existing, Cache.epoch()}) end,
+        {__MODULE__, :send_epoch, [test_process]}
+      ]
+
+      for {existing, index} <- Enum.with_index(existing_callbacks) do
+        # the cache started anew knows no server, so the connection invalidates it
+        stop_supervised!(Cache)
+        start_supervised!(Cache)
         epoch = Cache.epoch()
 
-        # the test process stands in for the connection
-        after_connect.(self())
+        after_connect = Cache.add_invalidation_on_connect(after_connect: existing)[:after_connect]
+        connect(after_connect, {:existing, index})
 
-        assert Cache.epoch() != epoch
-        assert_received :existing
+        assert_received {:existing, epoch_in_callback}
+        assert epoch_in_callback != epoch
+        assert Cache.epoch() == epoch_in_callback
       end
     end
 
-    test "Explorer.Repo and Explorer.Repo.Replica1 invalidate the cache when a connection connects" do
+    test "Explorer.Repo and Explorer.Repo.Replica1 check the server when a connection connects" do
       put_cache_config(100)
 
-      assert Repo.config()[:after_connect] == {Cache, :invalidate, []}
-      assert Replica1.config()[:after_connect] == {Cache, :invalidate, []}
+      assert Repo.config()[:after_connect] == {Cache, :invalidate_on_new_server, []}
+      assert Replica1.config()[:after_connect] == {Cache, :invalidate_on_new_server, []}
     end
 
-    test "a connection invalidates the cache before serving a query, and connects without the cache" do
+    test "a connection to a new server invalidates the cache before serving a query, and connects without the cache" do
       put_cache_config(100)
 
-      # connections of their own, outside of the sandbox
-      options = Repo.config() |> Keyword.drop([:pool, :pool_size]) |> Keyword.put(:pool_size, 1)
-
-      without_cache = start_supervised!(Supervisor.child_spec({Postgrex, options}, id: :without_cache))
-      assert %{rows: [[1]]} = Postgrex.query!(without_cache, "SELECT 1", [])
+      connect(Repo.config()[:after_connect], :without_cache)
 
       start_supervised!(Cache)
       [{_address_id, address_hash} = mapping] = random_mappings(1)
       put([mapping])
 
-      with_cache = start_supervised!(Supervisor.child_spec({Postgrex, options}, id: :with_cache))
-      assert %{rows: [[1]]} = Postgrex.query!(with_cache, "SELECT 1", [])
+      connect(Repo.config()[:after_connect], :with_cache)
 
       # nothing to wait for: the connection serves queries only once it has invalidated the cache
       assert Cache.get_ids([address_hash]) == {%{}, [address_hash]}
     end
+
+    test "a connection to a known server keeps the cache" do
+      start_cache(100)
+
+      connect(Repo.config()[:after_connect], :first)
+
+      [{address_id, address_hash} = mapping] = random_mappings(1)
+      put([mapping])
+      epoch = Cache.epoch()
+
+      # a reconnect, and a connection of the other repo to the same server
+      connect(Repo.config()[:after_connect], :second)
+      connect(Replica1.config()[:after_connect], :replica)
+
+      assert Cache.epoch() == epoch
+      assert Cache.get_ids([address_hash]) == {%{address_hash => address_id}, []}
+    end
+
+    test "a connection to a server whose statistics have been reset invalidates the cache" do
+      start_cache(100)
+
+      connection = connect(Repo.config()[:after_connect], :first)
+
+      [{_address_id, address_hash} = mapping] = random_mappings(1)
+      put([mapping])
+
+      # what the recovery from the crash of a backend does, while the server process stays the same
+      Postgrex.query!(connection, "SELECT pg_stat_reset_shared('bgwriter')", [])
+
+      connect(Repo.config()[:after_connect], :second)
+
+      assert Cache.get_ids([address_hash]) == {%{}, [address_hash]}
+
+      # the server as it is now is known from then on
+      put([mapping])
+      epoch = Cache.epoch()
+
+      connect(Repo.config()[:after_connect], :third)
+
+      assert Cache.epoch() == epoch
+    end
+
+    test "a connection whose server doesn't tell its identity invalidates the cache" do
+      start_cache(100)
+
+      connect(Repo.config()[:after_connect], :first)
+      epoch = Cache.epoch()
+
+      # not a connection at all
+      assert Cache.invalidate_on_new_server(nil) == :ok
+      assert Cache.epoch() != epoch
+    end
+  end
+
+  def send_epoch(_connection, test_process), do: send(test_process, {:existing, Cache.epoch()})
+
+  # Starts a connection of its own, outside of the sandbox, and returns once it
+  # serves queries, that is, once `after_connect` has run.
+  defp connect(after_connect, id) do
+    options =
+      Repo.config()
+      |> Keyword.drop([:pool, :pool_size, :after_connect])
+      |> Keyword.merge(pool_size: 1, after_connect: after_connect)
+
+    connection = start_supervised!(Supervisor.child_spec({Postgrex, options}, id: id))
+    assert %{rows: [[1]]} = Postgrex.query!(connection, "SELECT 1", [])
+
+    connection
   end
 
   defp start_cache(max_size) do
