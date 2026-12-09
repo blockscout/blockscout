@@ -9,7 +9,10 @@ defmodule Indexer.Fetcher.OnDemand.TokenBalanceTest do
   alias Explorer.Chain.Address.TokenBalance
   alias Explorer.Chain.Events.Subscriber
   alias Explorer.Chain.Cache.Counters.AverageBlockTime
+  alias Explorer.Chain.Cache.BlockNumber
+  alias Explorer.Chain.Token
   alias Indexer.Fetcher.OnDemand.TokenBalance, as: TokenBalanceOnDemand
+  alias Indexer.Fetcher.OnDemand.TokenTotalSupply, as: TokenTotalSupplyOnDemand
 
   setup :set_mox_global
   setup :verify_on_exit!
@@ -160,6 +163,76 @@ defmodule Indexer.Fetcher.OnDemand.TokenBalanceTest do
 
       assert ctb.value == Decimal.new(1_000_000_000_000_000_000_000_000)
       assert ctb.token_type == "ERC-20"
+    end
+
+    test "a fetched missing balance refreshes the total supply of the token" do
+      start_supervised!(TokenTotalSupplyOnDemand.Supervisor.child_spec([[max_concurrency: 1]]))
+
+      zero_address = insert(:address, hash: "0x0000000000000000000000000000000000000000")
+      max_block = BlockNumber.get_max()
+      token = insert(:token, type: "ERC-20", total_supply: 1, total_supply_updated_at_block: max_block)
+
+      # `balanceOf` of the backfill, then `totalSupply`
+      success_eth_call_expectation("0x00000000000000000000000000000000000000000000d3c21bcecceda1000000")
+      success_eth_call_expectation("0x0000000000000000000000000000000000000000000000000de0b6b3a7640000")
+
+      assert :ok = TokenBalanceOnDemand.trigger_current_fetch([{zero_address.hash, 0}], token)
+
+      updated_token =
+        wait_for_results(fn ->
+          Repo.one!(
+            from(
+              t in Token,
+              where:
+                t.contract_address_hash == ^token.contract_address_hash and
+                  t.total_supply == ^Decimal.new(1_000_000_000_000_000_000)
+            )
+          )
+        end)
+
+      ctb =
+        Repo.one!(
+          from(
+            ctb in CurrentTokenBalance,
+            where:
+              ctb.address_hash == ^zero_address.hash and
+                ctb.token_contract_address_hash == ^token.contract_address_hash
+          )
+        )
+
+      assert ctb.block_number <= updated_token.total_supply_updated_at_block
+    end
+
+    test "a failed missing balance fetch does not refresh the total supply of the token" do
+      start_supervised!(TokenTotalSupplyOnDemand.Supervisor.child_spec([[max_concurrency: 1]]))
+
+      zero_address = insert(:address, hash: "0x0000000000000000000000000000000000000000")
+      token = insert(:token, type: "ERC-20", total_supply: 1, total_supply_updated_at_block: BlockNumber.get_max())
+
+      # Only `balanceOf`: Mox fails the test on an unexpected `totalSupply` call
+      expect(
+        EthereumJSONRPC.Mox,
+        :json_rpc,
+        fn [%{id: id, method: "eth_call", params: [%{data: _, to: _}, _]}], _options ->
+          {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: "-32000", message: "execution reverted"}}]}
+        end
+      )
+
+      assert :ok = TokenBalanceOnDemand.trigger_current_fetch([{zero_address.hash, 0}], token)
+
+      wait_for_results(fn ->
+        Repo.one!(
+          from(
+            ctb in CurrentTokenBalance,
+            where:
+              ctb.address_hash == ^zero_address.hash and
+                ctb.token_contract_address_hash == ^token.contract_address_hash
+          )
+        )
+      end)
+
+      assert :sys.get_state(TokenTotalSupplyOnDemand).running == %{}
+      assert Decimal.equal?(Repo.get_by!(Token, contract_address_hash: token.contract_address_hash).total_supply, 1)
     end
 
     test "a failed missing balance fetch is imported with retry metadata" do
