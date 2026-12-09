@@ -65,6 +65,35 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupply do
     end
   end
 
+  @doc """
+  Schedules a total supply refresh for `token` even when it is fresh.
+
+  Used after the burn address balances of `token` were read on demand at the
+  latest indexed block: the stored total supply can be up to
+  `#{@ttl_in_blocks}` block older than those balances and still count as fresh
+  for `trigger_fetch/2`, while the calculated circulating supply needs a total
+  supply read at or after the block of the balances. The refresh is pinned to
+  the latest indexed block, which is not below the block of a read that already
+  happened.
+
+  Not rate limited, since it is not triggered by a request directly. The other
+  limits of `trigger_fetch/2` apply: nothing is scheduled when the fetcher is
+  disabled or not running, when the token is already in flight or failed
+  recently, or when all fetch slots are taken.
+
+  Returns `:ok` in all cases.
+  """
+  @spec trigger_refresh(Token.t()) :: :ok
+  def trigger_refresh(%Token{} = token) do
+    with false <- __MODULE__.Supervisor.disabled?(),
+         true <- table_exists?(),
+         true <- claim_and_reserve_slot(key(token)) do
+      GenServer.cast(__MODULE__, {:fetch, token})
+    else
+      _ -> :ok
+    end
+  end
+
   ## Callbacks
 
   def start_link([init_opts, server_opts]) do

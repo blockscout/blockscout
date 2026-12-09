@@ -243,6 +243,48 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
     end
   end
 
+  describe "trigger_refresh/1" do
+    test "fetches total supply of a fresh token", %{max_block: max_block} do
+      token = insert(:token, total_supply_updated_at_block: max_block)
+      hash = token.contract_address_hash
+      expect_total_supply(to_string(hash), fn id -> {:ok, [%{id: id, result: @total_supply_hex}]} end)
+
+      assert :ok = Fetcher.trigger_refresh(token)
+
+      assert_receive {:chain_event, :token_total_supply, :on_demand, [%Token{contract_address_hash: ^hash}]}, 1_000
+
+      reloaded = Repo.get_by!(Token, contract_address_hash: hash)
+      assert Decimal.equal?(reloaded.total_supply, Decimal.new(1_000_000_000_000_000_000))
+      assert reloaded.total_supply_updated_at_block == BlockNumber.get_max()
+    end
+
+    test "does not enqueue a token that is already in flight", %{max_block: max_block} do
+      token = insert(:token, total_supply_updated_at_block: max_block)
+      true = :ets.insert_new(@table, {key(token), :in_flight, System.monotonic_time(:millisecond)})
+
+      assert :ok = Fetcher.trigger_refresh(token)
+      sync()
+
+      assert %{running: running} = :sys.get_state(Fetcher)
+      assert running == %{}
+      refute_receive {:rpc, _}, 100
+    end
+
+    test "does nothing when the fetcher is disabled" do
+      initial = Application.get_env(:indexer, Fetcher.Supervisor)
+      Application.put_env(:indexer, Fetcher.Supervisor, disabled?: true)
+      on_exit(fn -> Application.put_env(:indexer, Fetcher.Supervisor, initial) end)
+
+      token = stale_token()
+
+      assert :ok = Fetcher.trigger_refresh(token)
+      sync()
+
+      assert :ets.lookup(@table, key(token)) == []
+      refute_receive {:rpc, _}, 100
+    end
+  end
+
   describe "sweep" do
     test "removes expired failures and orphaned in-flight markers" do
       now = System.monotonic_time(:millisecond)

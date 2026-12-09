@@ -16,6 +16,7 @@ defmodule Indexer.Fetcher.OnDemand.TokenBalance do
   alias Explorer.Token.BalanceReader
   alias Explorer.Utility.RateLimiter
   alias Indexer.BufferedTask
+  alias Indexer.Fetcher.OnDemand.TokenTotalSupply, as: TokenTotalSupplyOnDemand
   alias Indexer.Fetcher.TokenBalance.Helper, as: TokenBalanceHelper
   alias Timex.Duration
 
@@ -320,6 +321,8 @@ defmodule Indexer.Fetcher.OnDemand.TokenBalance do
   end
 
   defp process_fetch_responses(responses, tokens, balances_map, block_number) do
+    backfilled_tokens = backfilled_tokens(responses, tokens)
+
     {fetched_balance_params, failed_backfill_params} =
       responses
       |> Enum.map(&prepare_updated_balance(&1, block_number))
@@ -354,7 +357,34 @@ defmodule Indexer.Fetcher.OnDemand.TokenBalance do
       unless ctbs_with_tokens == [] do
         Publisher.broadcast(%{address_current_token_balances: ctbs_with_tokens}, :on_demand)
       end
+
+      Enum.each(backfilled_tokens, &TokenTotalSupplyOnDemand.trigger_refresh/1)
     end
+  end
+
+  # Tokens with a successful backfill read (see `trigger_current_fetch/3`). The
+  # backfilled balances are stored at the latest block, usually later than the
+  # block the total supply was read at for the same request, so the calculated
+  # circulating supply would stay unavailable until a later request refreshes
+  # the total supply. It is refreshed right after the import instead.
+  defp backfilled_tokens(responses, tokens) do
+    responses
+    |> Enum.flat_map(fn
+      {{:ok, _balance}, %{retries_count: _, token_contract_address_hash: token_contract_address_hash}} ->
+        [token_contract_address_hash]
+
+      _response ->
+        []
+    end)
+    |> Enum.uniq()
+    |> Enum.flat_map(fn token_contract_address_hash ->
+      with {:ok, %Hash{bytes: bytes}} <- Hash.Address.cast(token_contract_address_hash),
+           %Token{} = token <- tokens[bytes] do
+        [token]
+      else
+        _ -> []
+      end
+    end)
   end
 
   defp process_historic_fetch_responses([]), do: :ok
