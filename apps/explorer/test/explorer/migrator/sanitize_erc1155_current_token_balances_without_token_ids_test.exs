@@ -27,25 +27,27 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
   setup do
     MigrationStatus.set_status(AddressCurrentTokenBalanceTokenType.migration_name(), "completed")
 
-    # a lag above any block number leaves no safe block, so the tokens with
-    # reset counters aren't recounted at the end unless a test sets the lag
+    # the tokens with reset counters are recounted at the end up to the safe
+    # block, which is the head block here
     initial_consolidation_config = Application.get_env(:explorer, Consolidation)
 
     Application.put_env(
       :explorer,
       Consolidation,
-      Keyword.merge(initial_consolidation_config || [], safe_block_lag: 1_000_000_000)
+      Keyword.merge(initial_consolidation_config || [], safe_block_lag: 0)
     )
 
     on_exit(fn -> Application.put_env(:explorer, Consolidation, initial_consolidation_config) end)
+
+    insert(:block, number: 0)
+    insert(:block, number: 100)
 
     :ok
   end
 
   describe "SanitizeErc1155CurrentTokenBalancesWithoutTokenIds" do
     test "deletes ERC-1155 balances without token id and updates holder counts" do
-      insert(:block)
-      token = insert(:token, type: "ERC-1155", holder_count: 10)
+      token = insert(:token, type: "ERC-1155", holder_count: 2)
 
       # the only positive balance of the address: it stops being a holder
       only_balance = insert_balance(token, nil, 5)
@@ -69,7 +71,7 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
       refute Repo.get(CurrentTokenBalance, only_balance.id)
       refute Repo.get(CurrentTokenBalance, not_fetched.id)
 
-      assert %Token{holder_count: 9} = Repo.get(Token, token.contract_address_hash)
+      assert %Token{holder_count: 1} = Repo.get(Token, token.contract_address_hash)
       assert %Token{holder_count: 10} = Repo.get(Token, fungible_token.contract_address_hash)
     end
 
@@ -86,7 +88,6 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
         Application.put_env(:explorer, SanitizeErc1155CurrentTokenBalancesWithoutTokenIds, initial_config)
       end)
 
-      insert(:block)
       token = insert(:token, type: "ERC-1155", holder_count: 3)
       fungible_token = insert(:token, type: "ERC-20")
 
@@ -107,7 +108,6 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
     end
 
     test "continues from the saved page" do
-      insert(:block)
       token = insert(:token, type: "ERC-1155", holder_count: 2)
 
       processed = insert_balance(token, nil, 5)
@@ -133,7 +133,6 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
     end
 
     test "restarts the scan when the table was rewritten" do
-      insert(:block)
       balance = insert_balance(insert(:token, type: "ERC-1155"), nil, 5)
       scanned_page = page(balance) + 1
 
@@ -152,29 +151,7 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
       refute Repo.get(CurrentTokenBalance, balance.id)
     end
 
-    test "resets the counters of the tokens with deleted holders for a recount" do
-      insert(:block)
-      token = insert(:token, type: "ERC-1155", holder_count: 1, counters_updated_at: 10)
-      insert_balance(token, nil, 5)
-      not_holders_token = insert(:token, type: "ERC-1155", holder_count: 0, counters_updated_at: 10)
-      insert_balance(not_holders_token, nil, nil)
-
-      run_migration()
-
-      assert %Token{counters_updated_at: nil} = Repo.get(Token, token.contract_address_hash)
-      assert %Token{counters_updated_at: 10} = Repo.get(Token, not_holders_token.contract_address_hash)
-    end
-
-    test "recounts the tokens left with reset counters at the end" do
-      Application.put_env(
-        :explorer,
-        Consolidation,
-        Keyword.merge(Application.get_env(:explorer, Consolidation), safe_block_lag: 0)
-      )
-
-      insert(:block, number: 0)
-      insert(:block, number: 100)
-
+    test "recounts the holders of the tokens with deleted holders" do
       # the holder count is off, as if a concurrent import missed a change
       token = insert(:token, type: "ERC-1155", holder_count: 5, counters_updated_at: 10)
       insert_balance(token, nil, 5)
@@ -182,11 +159,38 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
       insert_balance(token, nil, 5, address)
       insert_balance(token, 1, 5, address)
 
+      not_holders_token = insert(:token, type: "ERC-1155", holder_count: 0, counters_updated_at: 10)
+      insert_balance(not_holders_token, nil, nil)
+
       run_migration()
 
       safe_block = Consolidation.safe_block()
 
       assert %Token{holder_count: 1, counters_updated_at: ^safe_block} = Repo.get(Token, token.contract_address_hash)
+      assert %Token{counters_updated_at: 10} = Repo.get(Token, not_holders_token.contract_address_hash)
+    end
+
+    test "doesn't complete before the tokens with reset counters are recounted" do
+      # a lag above any block number leaves no safe block
+      Application.put_env(
+        :explorer,
+        Consolidation,
+        Keyword.merge(Application.get_env(:explorer, Consolidation), safe_block_lag: 1_000_000_000)
+      )
+
+      token = insert(:token, type: "ERC-1155", holder_count: 1, counters_updated_at: 10)
+      balance = insert_balance(token, nil, 5)
+
+      # the migration keeps waiting for a safe block, so the test stops it
+      {:ok, pid} = SanitizeErc1155CurrentTokenBalancesWithoutTokenIds.start_link([])
+      Process.unlink(pid)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      wait_until(fn -> is_nil(Repo.get(CurrentTokenBalance, balance.id)) end)
+      Process.sleep(200)
+
+      assert MigrationStatus.get_status(@migration_name) == "started"
+      assert %Token{counters_updated_at: nil} = Repo.get(Token, token.contract_address_hash)
     end
 
     test "zeroes the deleted positive balances in the Multichain Search export queue" do
@@ -207,7 +211,6 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
 
       TestHelper.get_chain_id_mock()
 
-      insert(:block)
       token = insert(:token, type: "ERC-1155")
       %CurrentTokenBalance{address_hash: address_hash} = insert_balance(token, nil, 5)
       insert_balance(token, nil, nil)
@@ -253,6 +256,20 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
 
     SanitizeErc1155CurrentTokenBalancesWithoutTokenIds.start_link([])
     wait_for_migration_completion()
+  end
+
+  defp wait_until(condition, retries \\ 100) do
+    cond do
+      condition.() ->
+        :ok
+
+      retries == 0 ->
+        flunk("the condition was not met in time")
+
+      true ->
+        Process.sleep(50)
+        wait_until(condition, retries - 1)
+    end
   end
 
   defp wait_for_migration_completion(retries \\ 100) do
