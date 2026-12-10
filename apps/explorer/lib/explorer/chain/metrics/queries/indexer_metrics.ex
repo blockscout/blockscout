@@ -187,14 +187,17 @@ defmodule Explorer.Chain.Metrics.Queries.IndexerMetrics do
   defp maybe_filter_by_trace_first_block(query, _trace_first_block), do: query
 
   @doc """
-  Query to get the count of current token balances with missing values
+  Query to get the count of current token balances with missing values.
+
+  Returns 0 if the current token balances fetcher is disabled, because the
+  indexer does not fetch these values then.
   """
   # sobelow_skip ["SQL"]
   @spec missing_current_token_balances_count() :: integer()
   def missing_current_token_balances_count do
     block_ranges = RangesHelper.get_block_ranges()
 
-    if block_ranges == [] do
+    if current_token_balances_fetcher_disabled?() or block_ranges == [] do
       0
     else
       {range_conditions, params} =
@@ -244,6 +247,12 @@ defmodule Explorer.Chain.Metrics.Queries.IndexerMetrics do
           0
       end
     end
+  end
+
+  defp current_token_balances_fetcher_disabled? do
+    :indexer
+    |> Application.get_env(Indexer.Fetcher.TokenBalance.Current.Supervisor, [])
+    |> Keyword.get(:disabled?) == true
   end
 
   @doc """
@@ -304,7 +313,12 @@ defmodule Explorer.Chain.Metrics.Queries.IndexerMetrics do
   end
 
   @doc """
-  Query to get the count of archival token balances with missing values
+  Query to get the count of archival token balances with missing values.
+
+  Counts the token balances that `Explorer.Chain.Address.TokenBalance.unfetched_token_balances/0`
+  selects for the archival fetcher, regardless of `refetch_after`. The condition repeats the
+  predicate of the partial index `unfetched_address_token_balances_v3_index` literally,
+  so the count reads that index instead of the whole `address_token_balances` table.
   """
   @spec missing_archival_token_balances_count() :: integer()
   def missing_archival_token_balances_count do
@@ -314,8 +328,11 @@ defmodule Explorer.Chain.Metrics.Queries.IndexerMetrics do
       query =
         from(
           token_balance in TokenBalance,
-          where: is_nil(token_balance.value_fetched_at),
-          where: token_balance.token_type != "ERC-7984"
+          where:
+            (fragment("? != '\\x0000000000000000000000000000000000000000'", token_balance.address_hash) and
+               token_balance.token_type == "ERC-721") or
+              token_balance.token_type in ["ERC-20", "ERC-8056", "ZRC-2", "ERC-1155", "ERC-404"],
+          where: is_nil(token_balance.value_fetched_at) or is_nil(token_balance.value)
         )
 
       query

@@ -491,6 +491,67 @@ defmodule BlockScoutWeb.API.RPC.ContractControllerTest do
       assert :ok = ExJsonSchema.Validator.validate(getsourcecode_schema(), response)
     end
 
+    test "with an unverified proxy of a verified implementation", %{conn: conn} do
+      implementation_contract = insert(:smart_contract, name: "Implementation")
+      implementation_address_hash_string = to_string(implementation_contract.address_hash)
+      "0x" <> implementation_address_hash_hex = implementation_address_hash_string
+
+      proxy_address =
+        insert(:address,
+          contract_code: "0x363d3d373d3d3d363d73" <> implementation_address_hash_hex <> "5af43d82803e903d91602b57fd5bf3"
+        )
+
+      params = %{
+        "module" => "contract",
+        "action" => "getsourcecode",
+        "address" => to_string(proxy_address.hash)
+      }
+
+      assert response =
+               conn
+               |> get("/api", params)
+               |> json_response(200)
+
+      assert response["status"] == "1"
+      assert [result] = response["result"]
+
+      # sources of the implementation are returned for convenience,
+      # but the answer states that they belong to the implementation of a proxy
+      assert result["Address"] == to_string(proxy_address.hash)
+      assert result["SourceCode"] == implementation_contract.contract_source_code
+      assert result["ContractName"] == "Implementation"
+      assert result["IsProxy"] == "true"
+      assert result["ImplementationAddress"] == implementation_address_hash_string
+      assert result["ImplementationAddresses"] == [implementation_address_hash_string]
+      assert :ok = ExJsonSchema.Validator.validate(getsourcecode_schema(), response)
+    end
+
+    test "with an unverified non-proxy bytecode twin of a verified contract", %{conn: conn} do
+      contract = insert(:smart_contract)
+      verified_address = Repo.get!(Address, contract.address_hash)
+      twin_address = insert(:address, contract_code: verified_address.contract_code)
+
+      params = %{
+        "module" => "contract",
+        "action" => "getsourcecode",
+        "address" => to_string(twin_address.hash)
+      }
+
+      EthereumJSONRPC.Mox
+      |> TestHelper.mock_generic_proxy_requests()
+
+      assert response =
+               conn
+               |> get("/api", params)
+               |> json_response(200)
+
+      assert [result] = response["result"]
+      assert result["Address"] == to_string(twin_address.hash)
+      assert result["SourceCode"] == contract.contract_source_code
+      assert result["IsProxy"] == "false"
+      refute Map.has_key?(result, "ImplementationAddress")
+    end
+
     test "with a verified proxy contract address", %{conn: conn} do
       implementation_contract =
         insert(:smart_contract,
@@ -1034,6 +1095,56 @@ defmodule BlockScoutWeb.API.RPC.ContractControllerTest do
   #   assert :ok = ExJsonSchema.Validator.validate(verify_schema(), response)
   # end
   # end
+
+  describe "verify & verify_vyper_contract with a fully verified contract" do
+    setup do
+      smart_contract = insert(:smart_contract, partially_verified: false, name: "FullMatch")
+      {:ok, smart_contract: smart_contract}
+    end
+
+    test "verify rejects re-verification and keeps the full match", %{conn: conn, smart_contract: smart_contract} do
+      params = %{
+        "module" => "contract",
+        "action" => "verify",
+        "addressHash" => to_string(smart_contract.address_hash),
+        "name" => "PartialMatch",
+        "compilerVersion" => "v0.8.19+commit.7dd6d404",
+        "optimization" => "false",
+        "contractSourceCode" => "pragma solidity ^0.8.0; contract PartialMatch {}"
+      }
+
+      assert_already_verified(conn, params, smart_contract)
+    end
+
+    test "verify_vyper_contract rejects re-verification and keeps the full match", %{
+      conn: conn,
+      smart_contract: smart_contract
+    } do
+      params = %{
+        "module" => "contract",
+        "action" => "verify_vyper_contract",
+        "addressHash" => to_string(smart_contract.address_hash),
+        "name" => "PartialMatch",
+        "compilerVersion" => "v0.3.10+commit.91361694",
+        "contractSourceCode" => "# @version ^0.3.10"
+      }
+
+      assert_already_verified(conn, params, smart_contract)
+    end
+
+    defp assert_already_verified(conn, params, smart_contract) do
+      response =
+        conn
+        |> post("/api", params)
+        |> json_response(200)
+
+      assert response["message"] == "Smart-contract already verified."
+      assert response["status"] == "0"
+
+      assert %SmartContract{name: "FullMatch", partially_verified: false} =
+               Repo.get_by(SmartContract, address_hash: smart_contract.address_hash)
+    end
+  end
 
   describe "getcontractcreation" do
     setup do

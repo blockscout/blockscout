@@ -10,11 +10,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
   import Mox
 
   alias Explorer.Account.{Identity, WatchlistAddress}
-  alias Explorer.Chain.{Address, FheOperation, InternalTransaction, Log, Token, TokenTransfer, Transaction, Wei}
+  alias Explorer.Chain.{Address, InternalTransaction, Log, Token, TokenTransfer, Transaction, Wei}
   alias Explorer.Chain.Beacon.Deposit, as: BeaconDeposit
   alias Explorer.{Repo, TestHelper}
-
-  require Logger
 
   setup do
     Supervisor.terminate_child(Explorer.Supervisor, Explorer.Chain.Cache.Transactions.child_id())
@@ -285,6 +283,20 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       assert address_hash == Address.checksum(authorization.address)
       assert authority == Address.checksum(authorization.authority)
+      assert "set_code_transaction" in response["transaction_types"]
+    end
+
+    test "returns empty authorization list for pending EIP-7702 (type 4) transaction that has authorizations in the DB",
+         %{conn: conn} do
+      # A transaction that became pending after a reorg keeps the rows that the
+      # import of the lost block wrote.
+      transaction = insert(:transaction, type: 4)
+      insert(:signed_authorization, transaction: transaction, index: 0, status: :ok)
+
+      request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+      response = json_response(request, 200)
+
+      assert response["authorization_list"] == []
       assert "set_code_transaction" in response["transaction_types"]
     end
 
@@ -571,7 +583,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       assert Enum.count(response["token_transfers"]) == 1
       assert is_map(Enum.at(response["token_transfers"], 0)["total"])
-      assert compare_item(%TokenTransfer{tt | amount: 2}, Enum.at(response["token_transfers"], 0))
+      assert compare_item(%{tt | amount: 2}, Enum.at(response["token_transfers"], 0))
     end
 
     test "return transaction with input starting with 0x", %{conn: conn} do
@@ -611,27 +623,10 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
     end
 
     if @chain_type == :suave do
+      alias Explorer.Utility.LogFirstTopic
+
       test "renders peeker starting with 0x", %{conn: conn} do
-        bid_contract = insert(:address)
-
-        old_env = Application.get_env(:explorer, Transaction, [])
-
-        Application.put_env(
-          :explorer,
-          Transaction,
-          Keyword.merge(old_env, suave_bid_contracts: to_string(bid_contract.hash))
-        )
-
-        on_exit(fn ->
-          Application.put_env(:explorer, Transaction, old_env)
-        end)
-
-        transaction =
-          insert(:transaction,
-            to_address_hash: bid_contract.hash,
-            to_address: bid_contract,
-            execution_node_hash: bid_contract.hash
-          )
+        {bid_contract, transaction} = insert_suave_bid_transaction()
 
         insert(:log,
           transaction_hash: transaction.hash,
@@ -646,21 +641,28 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
         assert %{"allowed_peekers" => ["0x3078505152535455565758595a5b5C5D5E5f6061"]} = json_response(request, 200)
       end
-    end
 
-    if @chain_type == :optimism do
-      test "returns transaction with interop message", %{conn: conn} do
-        transaction = insert(:transaction)
+      test "renders peekers of a bid event stored in the optimized format", %{conn: conn} do
+        {bid_contract, transaction} = insert_suave_bid_transaction()
 
-        insert(:op_interop_message,
-          init_transaction_hash: transaction.hash,
-          payload: "0x30787849009c24f10a91a327a9f2ed94ebc49ee9"
+        # `address_hash`, `first_topic` and `data` are kept only in `address_id`,
+        # `first_topic_id` and `compressed_data` since v12
+        insert(:log,
+          transaction_hash: transaction.hash,
+          transaction: transaction,
+          address: bid_contract,
+          address_hash: nil,
+          first_topic: nil,
+          first_topic_id:
+            LogFirstTopic.find_or_create("0x83481d5b04dea534715acad673a8177a46fc93882760f36bdc16ccac439d504e").id,
+          data: nil,
+          compressed_data:
+            "0x11111111111111111111111111111111000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001000000000000000000000000000000000000000000000000000000000000006000000000000000000000000000000000000000000000000000000000000000010000000000000000000000003078505152535455565758595a5b5c5d5e5f6061"
         )
 
         request = get(conn, "/api/v2/transactions/#{transaction.hash}")
 
-        assert %{"op_interop_messages" => [%{"payload" => "0x30787849009c24f10a91a327a9f2ed94ebc49ee9"}]} =
-                 json_response(request, 200)
+        assert %{"allowed_peekers" => ["0x3078505152535455565758595a5b5C5D5E5f6061"]} = json_response(request, 200)
       end
     end
   end
@@ -1418,7 +1420,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers =
         for i <- tt do
-          %TokenTransfer{i | token_ids: [id], amount: Decimal.new(1275)}
+          %{i | token_ids: [id], amount: Decimal.new(1275)}
         end
 
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/token-transfers")
@@ -1484,7 +1486,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers =
         for i <- 0..50 do
-          %TokenTransfer{tt | token_ids: [i], amount: i}
+          %{tt | token_ids: [i], amount: i}
         end
 
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/token-transfers")
@@ -1520,7 +1522,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_1 =
         for i <- 0..24 do
-          %TokenTransfer{tt_1 | token_ids: [i], amount: i}
+          %{tt_1 | token_ids: [i], amount: i}
         end
 
       tt_2 =
@@ -1536,7 +1538,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_2 =
         for i <- 25..49 do
-          %TokenTransfer{tt_2 | token_ids: [i], amount: i}
+          %{tt_2 | token_ids: [i], amount: i}
         end
 
       tt_3 =
@@ -1579,7 +1581,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_1 =
         for i <- 0..24 do
-          %TokenTransfer{tt_1 | token_ids: [i], amount: i}
+          %{tt_1 | token_ids: [i], amount: i}
         end
 
       tt_2 =
@@ -1595,7 +1597,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_2 =
         for i <- 25..50 do
-          %TokenTransfer{tt_2 | token_ids: [i], amount: i}
+          %{tt_2 | token_ids: [i], amount: i}
         end
 
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/token-transfers")
@@ -3757,95 +3759,6 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
     end
   end
 
-  if @chain_type == :neon do
-    import Ecto.Query, only: [from: 2]
-
-    describe "neon linked transactions service" do
-      test "fetches data from the node and caches in the db", %{conn: conn} do
-        transaction = insert(:transaction)
-        transaction_hash = to_string(transaction.hash)
-
-        dummy_response =
-          Enum.map(1..:rand.uniform(10), fn _ ->
-            :crypto.strong_rand_bytes(64) |> Base.encode64()
-          end)
-
-        EthereumJSONRPC.Mox
-        |> expect(
-          :json_rpc,
-          fn
-            %{id: 1, params: [^transaction_hash], method: "neon_getSolanaTransactionByNeonTransaction", jsonrpc: "2.0"},
-            _options ->
-              {:ok, dummy_response}
-          end
-        )
-
-        request = get(conn, "/api/v2/transactions/#{transaction_hash}/external-transactions")
-        assert response = json_response(request, 200)
-        assert ^response = dummy_response
-
-        records =
-          from(
-            solanaTransaction in Explorer.Chain.Neon.LinkedSolanaTransactions,
-            where: solanaTransaction.neon_transaction_hash == ^transaction.hash.bytes,
-            select: solanaTransaction.solana_transaction_hash
-          )
-          |> Repo.all()
-
-        assert length(dummy_response) == length(records) and
-                 Enum.all?(dummy_response, fn dummy -> Enum.member?(records, dummy) end)
-
-        EthereumJSONRPC.Mox
-        |> expect(:json_rpc, fn _, _ -> {:error, "must use DB cache"} end)
-
-        request = get(conn, "/api/v2/transactions/#{transaction_hash}/external-transactions")
-        assert response = json_response(request, 200)
-
-        assert length(response) == length(dummy_response) and
-                 Enum.all?(dummy_response, fn dummy -> Enum.member?(response, dummy) end)
-      end
-
-      test "returns an error when RPC node request fails", %{conn: conn} do
-        transaction = insert(:transaction)
-
-        EthereumJSONRPC.Mox
-        |> expect(:json_rpc, fn _, _ -> {:error, "must fail"} end)
-
-        request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/external-transactions")
-        assert response = json_response(request, 500)
-
-        assert response == %{
-                 "error" => "Unable to fetch external linked transactions",
-                 "reason" => "\"Unable to fetch data from the node: \\\"must fail\\\"\""
-               }
-      end
-
-      test "returns empty list when RPC returns empty list", %{conn: conn} do
-        transaction = insert(:transaction)
-
-        EthereumJSONRPC.Mox
-        |> expect(:json_rpc, fn _, _ -> {:ok, []} end)
-
-        request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/external-transactions")
-        assert response = json_response(request, 200)
-        assert ^response = []
-      end
-
-      test "returns 422 for invalid transaction hash", %{conn: conn} do
-        request = get(conn, "/api/v2/transactions/invalid_hash/external-transactions")
-        assert response = json_response(request, 422)
-
-        assert response["errors"] == [
-                 %{
-                   "detail" => "Invalid format. Expected ~r/^0x([A-Fa-f0-9]{64})$/",
-                   "source" => %{"pointer" => "/transaction_hash_param"},
-                   "title" => "Invalid value"
-                 }
-               ]
-      end
-    end
-  end
-
   if @chain_type == :eden do
     describe "eden sponsored transactions" do
       @eden_calls [
@@ -4265,6 +4178,40 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/preview")
 
       assert %{"from" => %{"ens_domain_name" => nil}} = json_response(request, 200)
+    end
+  end
+
+  if @chain_type == :suave do
+    # Inserts a Suave transaction sent to a bid contract, which is registered in
+    # the `suave_bid_contracts` setting for the test. The wrapped transaction
+    # fields required by the API schema are filled.
+    defp insert_suave_bid_transaction do
+      bid_contract = insert(:address)
+
+      old_env = Application.get_env(:explorer, Transaction, [])
+
+      Application.put_env(
+        :explorer,
+        Transaction,
+        Keyword.merge(old_env, suave_bid_contracts: to_string(bid_contract.hash))
+      )
+
+      on_exit(fn ->
+        Application.put_env(:explorer, Transaction, old_env)
+      end)
+
+      transaction =
+        insert(:transaction,
+          to_address_hash: bid_contract.hash,
+          to_address: bid_contract,
+          execution_node_hash: bid_contract.hash,
+          wrapped_type: 0,
+          wrapped_to_address_hash: bid_contract.hash,
+          wrapped_input: "0x",
+          wrapped_hash: transaction_hash()
+        )
+
+      {bid_contract, transaction}
     end
   end
 end

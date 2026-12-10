@@ -8,6 +8,10 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
   An explicitly defined dedicated env variable (e.g. `INDEXER_OPTIMISM_L1_BATCH_SUBMITTER`)
   always takes priority over the corresponding value from the TOML file. The TOML value
   is used only when the env variable is not set or holds an invalid value.
+
+  The exception is the TOML `[genesis.system_config] batcherAddress`: it is a genesis-time
+  snapshot, so it is exposed separately via `optimism_l1_batch_submitter_genesis/0` and must not
+  override the on-chain `SystemConfig.batcherHash()` value.
   """
 
   require Logger
@@ -16,6 +20,9 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
 
   alias Explorer.Application.Constants
   alias Explorer.Repo
+  alias Utils.LocalFile
+
+  @local_file_extensions [".toml"]
 
   @holocene_timestamp_key "optimism_l2_holocene_timestamp"
   @isthmus_timestamp_key "optimism_l2_isthmus_timestamp"
@@ -24,7 +31,8 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
   @eip1559_elasticity_key "optimism_eip1559_elasticity_multiplier"
   @system_config_contract_key "optimism_l1_system_config_contract"
   @portal_contract_key "optimism_l1_portal_contract"
-  @batch_submitter_key "optimism_l1_batch_submitter"
+  @dispute_game_factory_contract_key "optimism_l1_dispute_game_factory_contract"
+  @batch_submitter_genesis_key "optimism_l1_batch_submitter_genesis"
   @batch_inbox_key "optimism_l1_batch_inbox"
   @batch_start_block_key "optimism_l1_batch_start_block"
   @batch_genesis_l2_block_key "optimism_l2_batch_genesis_block_number"
@@ -87,9 +95,19 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
       )
 
       set_address(
-        @batch_submitter_key,
+        @dispute_game_factory_contract_key,
+        toml_values[{"addresses", "DisputeGameFactoryProxy"}],
+        optimism_l1_dispute_game_factory_contract_fallback()
+      )
+
+      # The TOML `batcherAddress` is the batcher at genesis, so it is stale for chains which rotated
+      # their batcher later. It must not override the live `SystemConfig.batcherHash()` value, so it is
+      # stored under a separate key and used only when the getter is unavailable. The explicit env
+      # override is read directly from the env (see `optimism_l1_batch_submitter/0`).
+      set_address(
+        @batch_submitter_genesis_key,
         toml_values[{"genesis.system_config", "batcherAddress"}],
-        optimism_l1_batch_submitter_fallback()
+        nil
       )
 
       set_address(
@@ -151,9 +169,31 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
     get_address(@portal_contract_key, optimism_l1_portal_contract_fallback())
   end
 
+  @spec optimism_l1_dispute_game_factory_contract() :: String.t() | nil
+  def optimism_l1_dispute_game_factory_contract do
+    get_address(@dispute_game_factory_contract_key, optimism_l1_dispute_game_factory_contract_fallback())
+  end
+
+  @doc """
+  Returns the explicitly configured batch submitter (`INDEXER_OPTIMISM_L1_BATCH_SUBMITTER`),
+  or `nil` when it is not set or invalid. The value is read from the env directly, not from the
+  `constants` table. The Superchain TOML `batcherAddress` is not returned here,
+  see `optimism_l1_batch_submitter_genesis/0`.
+  """
   @spec optimism_l1_batch_submitter() :: String.t() | nil
   def optimism_l1_batch_submitter do
-    get_address(@batch_submitter_key, optimism_l1_batch_submitter_fallback())
+    normalize_fallback_address(optimism_l1_batch_submitter_fallback())
+  end
+
+  @doc """
+  Returns the batch submitter at genesis taken from the Superchain TOML
+  `[genesis.system_config] batcherAddress`, or `nil` when it is not defined.
+  This value is stale for chains which rotated their batcher after genesis, so it is meant
+  only as a fallback when `SystemConfig.batcherHash()` cannot be read.
+  """
+  @spec optimism_l1_batch_submitter_genesis() :: String.t() | nil
+  def optimism_l1_batch_submitter_genesis do
+    get_address(@batch_submitter_genesis_key, nil)
   end
 
   @spec optimism_l1_batch_start_block() :: non_neg_integer() | nil
@@ -182,7 +222,8 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
         {:error, :superchain_config_file_path_not_set}
 
       file_path ->
-        with {:ok, content} <- read_superchain_file(file_path) do
+        with {:ok, content} <- read_superchain_file(file_path),
+             :ok <- validate_toml(content) do
           parse_toml(content)
         end
     end
@@ -193,13 +234,26 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
     |> blank_to_nil()
   end
 
-  # sobelow_skip ["Traversal.FileModule"]
+  # A local path is only read if it points to a regular `.toml` file, so that
+  # the env variable cannot be used to read arbitrary local files.
   defp read_superchain_file(file_path) do
     if String.starts_with?(file_path, ["http://", "https://"]) do
       read_remote_superchain_file(file_path)
     else
-      File.read(file_path)
+      LocalFile.read(file_path, @local_file_extensions)
     end
+  end
+
+  # Ensures the content is a valid TOML document before any value is taken
+  # from it. The parser error is not propagated, since it can quote the
+  # offending part of the content, which would then end up in the logs.
+  defp validate_toml(content) do
+    case Toml.decode(content) do
+      {:ok, _} -> :ok
+      {:error, _} -> {:error, :invalid_toml_content}
+    end
+  rescue
+    _ -> {:error, :invalid_toml_content}
   end
 
   defp read_remote_superchain_file(url) do
@@ -437,6 +491,10 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
 
   defp optimism_l1_portal_contract_fallback do
     Application.get_env(:indexer, Indexer.Fetcher.Optimism, [])[:portal]
+  end
+
+  defp optimism_l1_dispute_game_factory_contract_fallback do
+    Application.get_env(:indexer, Indexer.Fetcher.Optimism, [])[:optimism_l1_dispute_game_factory]
   end
 
   defp optimism_l1_batch_submitter_fallback do

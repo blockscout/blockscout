@@ -6,7 +6,8 @@ defmodule Explorer.Chain.TransactionTest do
   import Explorer.QuerySources, only: [with_query_sources: 1]
 
   alias Ecto.Changeset
-  alias Explorer.Chain.{Address, InternalTransaction, SmartContract, Transaction}
+  alias Explorer.Chain.{Address, InternalTransaction, MethodIdentifier, SmartContract, Transaction}
+  alias Explorer.Chain.Cache.ContractMethods, as: ContractMethodsCache
   alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
   alias Explorer.{PagingOptions, TestHelper}
 
@@ -269,6 +270,32 @@ defmodule Explorer.Chain.TransactionTest do
     end
   end
 
+  describe "by_block_number_index_query/1" do
+    test "returns the transactions of the given {block_number, index} pairs once" do
+      block = insert(:block)
+      other_block = insert(:block)
+
+      :transaction |> insert() |> with_block(block, index: 0)
+      second = :transaction |> insert() |> with_block(block, index: 1)
+      third = :transaction |> insert() |> with_block(other_block, index: 0)
+      :transaction |> insert() |> with_block(other_block, index: 1)
+
+      hashes =
+        [{block.number, 1}, {other_block.number, 0}, {block.number, 1}, {other_block.number, 5}]
+        |> Transaction.by_block_number_index_query()
+        |> Repo.all()
+        |> Enum.map(& &1.hash)
+
+      assert Enum.sort(hashes) == Enum.sort([second.hash, third.hash])
+    end
+
+    test "returns no transactions for an empty list" do
+      :transaction |> insert() |> with_block(insert(:block), index: 0)
+
+      assert [] |> Transaction.by_block_number_index_query() |> Repo.all() == []
+    end
+  end
+
   describe "last_nonce_by_address_query/1" do
     test "returns the nonce value from the last block" do
       address = insert(:address)
@@ -394,6 +421,53 @@ defmodule Explorer.Chain.TransactionTest do
     end
   end
 
+  describe "decoded_revert_reason/3" do
+    @custom_error_abi %{
+      "inputs" => [%{"name" => "balance", "type" => "uint256"}],
+      "name" => "InsufficientBalance",
+      "type" => "error"
+    }
+
+    setup do
+      encoded_reason = ABI.encode("InsufficientBalance(uint256)", [7])
+
+      insert(:contract_method, identifier: binary_part(encoded_reason, 0, 4), abi: @custom_error_abi, type: "error")
+
+      %{hex_reason: Base.encode16(encoded_reason, case: :lower)}
+    end
+
+    test "decodes a custom error of a contract creation transaction by contract_methods candidates", %{
+      hex_reason: hex_reason
+    } do
+      transaction = insert(:transaction, to_address: nil)
+
+      assert {:error, :contract_not_verified,
+              [{:ok, _, "InsufficientBalance(uint256 balance)", [{"balance", "uint256", 7}]}]} =
+               Transaction.decoded_revert_reason(transaction, hex_reason)
+    end
+
+    test "decodes a custom error of a callee without stored bytecode by contract_methods candidates", %{
+      hex_reason: hex_reason
+    } do
+      transaction =
+        :transaction
+        |> insert(to_address: insert(:address, contract_code: nil))
+        |> Repo.preload(to_address: :smart_contract)
+
+      assert {:error, :contract_not_verified,
+              [{:ok, _, "InsufficientBalance(uint256 balance)", [{"balance", "uint256", 7}]}]} =
+               Transaction.decoded_revert_reason(transaction, hex_reason)
+    end
+
+    test "decodes the default Error(string) reason of a contract creation transaction" do
+      hex_reason = "Error(string)" |> ABI.encode(["out of funds"]) |> Base.encode16(case: :lower)
+      transaction = insert(:transaction, to_address: nil)
+
+      assert {:ok, "08c379a0", "Error(string reason)", [{"reason", "string", "out of funds"}]} =
+               Transaction.decoded_revert_reason(transaction, "0x" <> hex_reason)
+    end
+  end
+
   describe "decode_transactions/3" do
     @decoded_set_10 {:ok, "60fe47b1", "set(uint256 x)", [{"x", "uint256", 10}]}
     @abi_sources ["proxy_implementations", "smart_contracts", "addresses"]
@@ -448,6 +522,35 @@ defmodule Explorer.Chain.TransactionTest do
       assert "smart_contracts" in sources
       refute "proxy_implementations" in sources
     end
+
+    test "decodes input by contract_methods candidates consistently when the cache is enabled" do
+      config = Application.get_env(:explorer, ContractMethodsCache) || []
+      Application.put_env(:explorer, ContractMethodsCache, Keyword.merge(config, enabled: true))
+
+      contract_method = insert(:contract_method)
+      {:ok, method_id} = MethodIdentifier.cast(contract_method.identifier)
+
+      on_exit(fn ->
+        Application.put_env(:explorer, ContractMethodsCache, config)
+        ConCache.delete(ContractMethodsCache.cache_name(), {:contract_method, method_id})
+      end)
+
+      input_data = "set(uint)" |> ABI.encode([10]) |> Base.encode16(case: :lower)
+
+      transaction =
+        :transaction
+        |> insert(to_address: insert(:address, contract_code: nil), input: "0x" <> input_data)
+        |> Repo.preload(to_address: [:smart_contract, :proxy_implementations])
+
+      # the first call populates the cache, the second one is served from it
+      assert [@decoded_set_10] = Transaction.decode_transactions([transaction], true, api?: true)
+
+      {result, sources} =
+        with_query_sources(fn -> Transaction.decode_transactions([transaction], true, api?: true) end)
+
+      assert [@decoded_set_10] = result
+      refute "contract_methods" in sources
+    end
   end
 
   # a verified proxy whose own ABI lacks `set(uint256)`, delegating to a
@@ -466,6 +569,36 @@ defmodule Explorer.Chain.TransactionTest do
     input_data = "set(uint)" |> ABI.encode([10]) |> Base.encode16(case: :lower)
 
     insert(:transaction, to_address: proxy_smart_contract.address, input: "0x" <> input_data)
+  end
+
+  describe "preload_signed_authorizations/2" do
+    test "loads the authorizations of a type 4 transaction that a block contains" do
+      transaction = :transaction |> insert(type: 4) |> with_block()
+      authorization = insert(:signed_authorization, transaction: transaction, index: 0)
+
+      assert %Transaction{signed_authorizations: [loaded]} = Transaction.preload_signed_authorizations(transaction, [])
+      assert loaded.authority == authorization.authority
+    end
+
+    test "returns an empty list for a pending type 4 transaction that has authorizations in the DB" do
+      # A transaction that became pending after a reorg keeps the rows that the
+      # import of the lost block wrote.
+      transaction = insert(:transaction, type: 4)
+      insert(:signed_authorization, transaction: transaction, index: 0, status: :ok)
+
+      assert %Transaction{signed_authorizations: []} = Transaction.preload_signed_authorizations(transaction, [])
+    end
+
+    test "returns an empty list for a pending type 4 transaction with loaded authorizations" do
+      transaction = insert(:transaction, type: 4)
+      insert(:signed_authorization, transaction: transaction, index: 0, status: :ok)
+
+      loaded_transaction = Repo.preload(transaction, :signed_authorizations)
+      assert [_] = loaded_transaction.signed_authorizations
+
+      assert %Transaction{signed_authorizations: []} =
+               Transaction.preload_signed_authorizations(loaded_transaction, [])
+    end
   end
 
   describe "Utils.JSON.encode!/1" do

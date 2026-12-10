@@ -17,7 +17,7 @@ on:
 env:
   OTP_VERSION: '29.1.2'
   ELIXIR_VERSION: '1.20.5'
-  RELEASE_VERSION: 12.0.4
+  RELEASE_VERSION: 12.2.0
 
 jobs:
   matrix-builder:
@@ -35,11 +35,11 @@ jobs:
               "default",
               "arbitrum",
               "arc",
+              "bera",
               "blackfort",
               "eden",
               "ethereum",
               "filecoin",
-              "neon",
               "optimism",
               "optimism-celo",
               "rsk",

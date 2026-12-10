@@ -716,6 +716,66 @@ defmodule Explorer.Helper do
     Enum.map(params, &Map.merge(&1, %{inserted_at: now, updated_at: now}))
   end
 
+  # `Decimal.parse/1` and `Decimal.new/1` accept at most 34 significant digits
+  # by default, while on-chain values go up to uint256, which has 78 digits.
+  @decimal_parse_options [max_digits: 78]
+
+  @doc """
+  Parses a string into a `Decimal`, accepting values up to uint256 size.
+
+  Works like `Decimal.parse/1`, but raises the limit on significant digits
+  from the default 34 to 78, so that token balances, token ids and other
+  on-chain amounts passed as strings are not rejected.
+
+  ## Parameters
+  - `string`: The string to parse.
+
+  ## Returns
+  - `{decimal, rest}` where `rest` is the unparsed remainder of the string.
+  - `:error` if the string does not start with a number or the number is
+    longer than 78 significant digits.
+
+  ## Examples
+
+      iex> Explorer.Helper.parse_decimal("115792089237316195423570985008687907853269984665640564039457584007913129639935")
+      {Decimal.new("115792089237316195423570985008687907853269984665640564039457584007913129639935", max_digits: 78), ""}
+
+      iex> Explorer.Helper.parse_decimal("1.5abc")
+      {Decimal.new("1.5"), "abc"}
+
+      iex> Explorer.Helper.parse_decimal("abc")
+      :error
+
+      iex> Explorer.Helper.parse_decimal(String.duplicate("9", 79))
+      :error
+  """
+  @spec parse_decimal(String.t()) :: {Decimal.t(), String.t()} | :error
+  def parse_decimal(string) when is_binary(string), do: Decimal.parse(string, @decimal_parse_options)
+
+  @doc """
+  Converts a string into a `Decimal`, accepting values up to uint256 size.
+
+  Works like `Decimal.new/1` for strings, but raises the limit on significant
+  digits from the default 34 to 78.
+
+  ## Parameters
+  - `string`: The string to convert.
+
+  ## Returns
+  - The `Decimal` representation of the string.
+
+  ## Raises
+  - `Decimal.Error` if the string is not a valid number or the number is
+    longer than 78 significant digits.
+
+  ## Examples
+
+      iex> Explorer.Helper.string_to_decimal!("340282366920938463463374607431768211455")
+      Decimal.new("340282366920938463463374607431768211455", max_digits: 78)
+  """
+  @spec string_to_decimal!(String.t()) :: Decimal.t()
+  def string_to_decimal!(string) when is_binary(string), do: Decimal.new(string, @decimal_parse_options)
+
   @doc """
   Converts various value types to a Decimal type.
 
@@ -727,7 +787,8 @@ defmodule Explorer.Helper do
     - `nil`: Converted to Decimal 0
     - `%Wei{}`: The Decimal value is extracted from the struct
     - `float`: Converted using Decimal.from_float/1
-    - `String.t()` or `integer()`: Converted using Decimal.new/1
+    - `String.t()`: Converted using `string_to_decimal!/1`
+    - `integer()`: Converted using Decimal.new/1
     - `Decimal.t()`: Returned unchanged
 
   ## Returns
@@ -737,7 +798,8 @@ defmodule Explorer.Helper do
   def number_to_decimal(nil), do: Decimal.new(0)
   def number_to_decimal(%Wei{value: value}), do: value
   def number_to_decimal(value) when is_float(value), do: Decimal.from_float(value)
-  def number_to_decimal(value) when is_binary(value) or is_integer(value), do: Decimal.new(value)
+  def number_to_decimal(value) when is_binary(value), do: string_to_decimal!(value)
+  def number_to_decimal(value) when is_integer(value), do: Decimal.new(value)
   def number_to_decimal(%Decimal{} = value), do: value
 
   @doc """

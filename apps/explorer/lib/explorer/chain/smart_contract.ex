@@ -263,6 +263,26 @@ defmodule Explorer.Chain.SmartContract do
   end
 
   @doc """
+  Returns the hashes of the addresses whose token balances count as burned
+  supply: the zero address and the dead address.
+  """
+  @spec burn_address_hash_strings() :: [EthereumJSONRPC.address()]
+  def burn_address_hash_strings do
+    [@burn_address_hash_string, @dead_address_hash_string]
+  end
+
+  @doc """
+  Same as `burn_address_hash_strings/0`, cast to `t:Explorer.Chain.Hash.Address.t/0`.
+  """
+  @spec burn_address_hashes() :: [Hash.Address.t()]
+  def burn_address_hashes do
+    Enum.map(burn_address_hash_strings(), fn hash_string ->
+      {:ok, hash} = Hash.Address.cast(hash_string)
+      hash
+    end)
+  end
+
+  @doc """
   Returns a preload spec for the `:smart_contract` association that selects all
   fields except `abi`.
 
@@ -803,8 +823,10 @@ defmodule Explorer.Chain.SmartContract do
     given address.
 
     This function searches the database for previously verified contracts that
-    have the same bytecode (identified by contract_code_md5) as the target
-    address. These "bytecode twins" allow users to view verified source code for
+    have the same bytecode as the target address. Candidates are located by
+    `contract_code_md5`, which serves only as an index key: since MD5 collisions
+    are cheap to produce, a candidate is accepted only if its bytecode is
+    byte-for-byte equal to the target's. These "bytecode twins" allow users to view verified source code for
     contracts that haven't been explicitly verified themselves.
 
     ## Parameters
@@ -834,8 +856,10 @@ defmodule Explorer.Chain.SmartContract do
     verified_bytecode_twin_contract_query =
       from(
         smart_contract in __MODULE__,
+        inner_join: twin_address in assoc(smart_contract, :address),
         where: smart_contract.contract_code_md5 == ^contract_code_md5,
         where: smart_contract.address_hash != ^target_address_hash,
+        where: twin_address.contract_code == ^target_address.contract_code,
         select: smart_contract,
         limit: 1
       )
@@ -1096,7 +1120,13 @@ defmodule Explorer.Chain.SmartContract do
           |> lock("FOR UPDATE")
           |> repo.one()
 
-        {:ok, smart_contract}
+        # Re-check under the row lock: a concurrent verification may have stored a
+        # full match after the caller's own `verified_with_full_match?/2` check.
+        if partial_match_over_full_match?(smart_contract, attrs) do
+          {:error, full_match_downgrade_changeset(smart_contract)}
+        else
+          {:ok, smart_contract}
+        end
       end)
       |> Multi.run(:delete_sources, fn repo, _ ->
         {count, _} =
@@ -1172,6 +1202,28 @@ defmodule Explorer.Chain.SmartContract do
 
         {:error, failed_value}
     end
+  end
+
+  # `partially_verified: nil` is treated as a full match, consistent with
+  # `verified_with_full_match?/2`. The incoming value is cast the same way the
+  # changeset casts it, so e.g. `"true"` is also recognized as a partial match.
+  defp partial_match_over_full_match?(%__MODULE__{partially_verified: partially_verified}, attrs) do
+    partially_verified != true and
+      Ecto.Type.cast(:boolean, Map.get(attrs, :partially_verified)) == {:ok, true}
+  end
+
+  defp partial_match_over_full_match?(_smart_contract, _attrs), do: false
+
+  defp full_match_downgrade_changeset(smart_contract) do
+    changeset =
+      smart_contract
+      |> Changeset.change()
+      |> Changeset.add_error(
+        :partially_verified,
+        "Cannot update fully verified smart contract with partially verified contract"
+      )
+
+    %{changeset | action: :update}
   end
 
   @doc """

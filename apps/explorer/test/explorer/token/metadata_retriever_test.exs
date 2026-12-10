@@ -817,6 +817,30 @@ defmodule Explorer.Token.MetadataRetrieverTest do
 
       assert MetadataRetriever.get_functions_of(token, set_skip_metadata: true) == %{skip_metadata: false}
     end
+
+    test "sets skip_metadata if the contract's bytecode halts the EVM on every getter" do
+      token = insert(:token, contract_address: build(:contract_address))
+
+      # reth wording for a contract whose runtime code is e.g. `PUSH1 0x00; RETURN`
+      expect(
+        EthereumJSONRPC.Mox,
+        :json_rpc,
+        3,
+        fn requests, _opts ->
+          {:ok,
+           Enum.map(requests, fn
+             %{id: id, method: "eth_call", params: [%{data: _, to: _}, "latest"]} ->
+               %{
+                 id: id,
+                 error: %{code: -32003, message: "EVM error: StackUnderflow"},
+                 jsonrpc: "2.0"
+               }
+           end)}
+        end
+      )
+
+      assert MetadataRetriever.get_functions_of(token, set_skip_metadata: true) == %{skip_metadata: true}
+    end
   end
 
   describe "fetch_json/4" do
@@ -828,6 +852,87 @@ defmodule Explorer.Token.MetadataRetrieverTest do
       end)
 
       {:ok, bypass: bypass}
+    end
+
+    test "returns {:error, \"metadata too large\"} when an inline data uri exceeds the configured size" do
+      json = "data:application/json,{\"name\":\"" <> String.duplicate("a", 100) <> "\"}"
+
+      with_max_metadata_size(64, fn ->
+        assert {:error, "metadata too large"} == MetadataRetriever.fetch_json({:ok, [json]})
+      end)
+    end
+
+    test "returns {:error, \"metadata too large\"} when an inline base64 data uri exceeds the configured size" do
+      json = Base.encode64("{\"name\":\"" <> String.duplicate("a", 100) <> "\"}")
+
+      with_max_metadata_size(64, fn ->
+        assert {:error, "metadata too large"} ==
+                 MetadataRetriever.fetch_json({:ok, ["data:application/json;base64," <> json]})
+      end)
+    end
+
+    test "decodes an inline data uri that fits within the configured size" do
+      json = "data:application/json,{\"name\":\"small\"}"
+
+      with_max_metadata_size(byte_size(json), fn ->
+        assert {:ok, %{metadata: %{"name" => "small"}}} == MetadataRetriever.fetch_json({:ok, [json]})
+      end)
+    end
+
+    test "returns {:error, \"metadata too large\"} when {id} substitution expands the payload past the configured size" do
+      # 5 placeholders of 4 bytes each become 5 * 64 bytes once substituted.
+      json = "{\"name\":\"" <> String.duplicate("{id}", 5) <> "\"}"
+      data_uri = "data:application/json," <> json
+      hex_token_id = String.duplicate("a", 64)
+
+      with_max_metadata_size(byte_size(data_uri) + 100, fn ->
+        assert {:error, "metadata too large"} == MetadataRetriever.fetch_json({:ok, [data_uri]}, nil, hex_token_id)
+      end)
+    end
+
+    test "substitutes {id} when the expanded payload stays within the configured size" do
+      json = "{\"name\":\"{id}\"}"
+      data_uri = "data:application/json," <> json
+      hex_token_id = String.duplicate("a", 64)
+
+      with_max_metadata_size(byte_size(json) + 60, fn ->
+        assert {:ok, %{metadata: %{"name" => hex_token_id}}} ==
+                 MetadataRetriever.fetch_json({:ok, [data_uri]}, nil, hex_token_id)
+      end)
+    end
+
+    test "returns {:error, \"metadata too large\"} when the fetched body exceeds the configured size", %{
+      bypass: bypass
+    } do
+      path = "/api/card/large"
+      url = "http://localhost:#{bypass.port}#{path}"
+      body = "{\"name\":\"" <> String.duplicate("a", 4_096) <> "\"}"
+
+      Application.put_env(:tesla, :adapter, Tesla.Adapter.Mint)
+
+      Bypass.expect(bypass, "GET", path, fn conn ->
+        Conn.resp(conn, 200, body)
+      end)
+
+      with_max_metadata_size(1_024, fn ->
+        assert {:error, "metadata too large"} == MetadataRetriever.fetch_json({:ok, [url]})
+      end)
+    end
+
+    test "stores a fetched body whose size does not exceed the configured size", %{bypass: bypass} do
+      path = "/api/card/fits"
+      url = "http://localhost:#{bypass.port}#{path}"
+      body = "{\"name\":\"fits\"}"
+
+      Application.put_env(:tesla, :adapter, Tesla.Adapter.Mint)
+
+      Bypass.expect(bypass, "GET", path, fn conn ->
+        Conn.resp(conn, 200, body)
+      end)
+
+      with_max_metadata_size(byte_size(body), fn ->
+        assert {:ok_store_uri, %{metadata: %{"name" => "fits"}}, url} == MetadataRetriever.fetch_json({:ok, [url]})
+      end)
     end
 
     test "returns {:error, @no_uri_error} when empty uri is passed" do
@@ -1127,20 +1232,14 @@ defmodule Explorer.Token.MetadataRetrieverTest do
                 }}
     end
 
-    test "decodes base64 encoded json file (with unicode string) in tokenURI" do
-      data =
-        {:ok,
-         [
-           "data:application/json;base64,eyJkZXNjcmlwdGlvbiI6ICJQdW5rIERvbWFpbnMgZGlnaXRhbCBpZGVudGl0eSDDry4gVmlzaXQgaHR0cHM6Ly9wdW5rLmRvbWFpbnMvIn0="
-         ]}
+    test "decodes base64 encoded json with multibyte UTF-8 characters in tokenURI" do
+      name = "Café Ü Token"
+      description = "Multibyte check: café, 日本語, ✓, 🚀"
+      json = ~s({"name": "#{name}", "description": "#{description}"})
+      token_uri = "data:application/json;base64," <> Base.encode64(json)
 
-      assert MetadataRetriever.fetch_json(data) ==
-               {:ok,
-                %{
-                  metadata: %{
-                    "description" => "Punk Domains digital identity ï. Visit https://punk.domains/"
-                  }
-                }}
+      assert MetadataRetriever.fetch_json({:ok, [token_uri]}) ==
+               {:ok, %{metadata: %{"name" => name, "description" => description}}}
     end
 
     test "fetches image from ipfs link directly" do
@@ -1256,7 +1355,7 @@ defmodule Explorer.Token.MetadataRetrieverTest do
       assert {:error, "VM execution error"} == MetadataRetriever.fetch_json(data)
     end
 
-    test "Process CIDv0 IPFS links" do
+    test "Process CID v0 IPFS links" do
       data = "QmT1Yz43R1PLn2RVovAnEM5dHQEvpTcnwgX8zftvY1FcjP"
 
       result = %{
@@ -1433,36 +1532,59 @@ defmodule Explorer.Token.MetadataRetrieverTest do
     end
   end
 
-  describe "IPFS link validation" do
-    test "valid_ipfs_path?/1 returns true for valid CIDv0 (Qm...)" do
-      valid_cid_v0 = "ipfs://QmXoypizjW3WknFiJnKLwHCnL72vedxjQkDDP1mXWo6uco"
-      assert MetadataRetriever.valid_ipfs_path?(valid_cid_v0)
+  describe "ipfs_resource_id?/1" do
+    @cid_v0 "QmT1Yz43R1PLn2RVovAnEM5dHQEvpTcnwgX8zftvY1FcjP"
+    @cid_v1 "bafybeid4ed2ua7fwupv4nx2ziczr3edhygl7ws3yx6y2juon7xakgj6cfm"
+
+    test "accepts a bare content identifier of either version" do
+      assert MetadataRetriever.ipfs_resource_id?(@cid_v0)
+      assert MetadataRetriever.ipfs_resource_id?(@cid_v1)
     end
 
-    test "valid_ipfs_path?/1 returns true for valid CIDv1 (b...)" do
-      valid_cid_v1 = "ipfs://bafybeigdyrzt5sfp7udm7hu76uh7y26nf3efuylqabf3hlgtif73fqpyae"
-      assert MetadataRetriever.valid_ipfs_path?(valid_cid_v1)
+    test "accepts a content identifier followed by a path" do
+      assert MetadataRetriever.ipfs_resource_id?(@cid_v0 <> "/1.json")
+      assert MetadataRetriever.ipfs_resource_id?(@cid_v1 <> "/metadata/1.json")
+      assert MetadataRetriever.ipfs_resource_id?(@cid_v1 <> "/")
     end
 
-    test "valid_ipfs_path?/1 returns true for short valid CIDv1" do
-      short_cid_v1 = "ipfs://bafybeic"
-      assert MetadataRetriever.valid_ipfs_path?(short_cid_v1)
+    test "requires at least 7 characters after the version 1 prefix" do
+      assert MetadataRetriever.ipfs_resource_id?("b" <> String.duplicate("a", 7))
+      refute MetadataRetriever.ipfs_resource_id?("b" <> String.duplicate("a", 6))
     end
 
-    test "valid_ipfs_path?/1 returns false for empty string" do
-      refute MetadataRetriever.valid_ipfs_path?("")
+    test "rejects a version 0 identifier of the wrong length" do
+      refute MetadataRetriever.ipfs_resource_id?(String.slice(@cid_v0, 0..-2//1))
+      refute MetadataRetriever.ipfs_resource_id?(@cid_v0 <> "a")
     end
 
-    test "valid_ipfs_path?/1 returns false for malformed path like ipfs://invalid" do
-      refute MetadataRetriever.valid_ipfs_path?("ipfs://invalid")
+    test "rejects characters outside the identifier alphabet" do
+      # `0`, `O`, `I` and `l` are not part of the base58 alphabet
+      for excluded <- ["0", "O", "I", "l"] do
+        refute MetadataRetriever.ipfs_resource_id?("Qm" <> String.duplicate(excluded, 44))
+      end
+
+      # base32 has neither upper-case letters nor the digits `0`, `1`, `8` and `9`
+      refute MetadataRetriever.ipfs_resource_id?(String.upcase(@cid_v1))
+      refute MetadataRetriever.ipfs_resource_id?("b" <> String.duplicate("1", 7))
+      refute MetadataRetriever.ipfs_resource_id?(@cid_v1 <> "\n")
     end
 
-    test "HTTP request is NOT made when path is invalid" do
-      invalid_path = "ipfs://invalid"
+    test "rejects input that carries no content identifier" do
+      refute MetadataRetriever.ipfs_resource_id?("")
+      refute MetadataRetriever.ipfs_resource_id?("/" <> @cid_v0)
+      refute MetadataRetriever.ipfs_resource_id?("ipfs://" <> @cid_v0)
+      refute MetadataRetriever.ipfs_resource_id?("invalid")
+      refute MetadataRetriever.ipfs_resource_id?(nil)
+      refute MetadataRetriever.ipfs_resource_id?(42)
+    end
+  end
 
-      # We assert that it returns the error immediately without any HTTP mock being called.
-      # If it tried to make a request, it would fail because no expectation is set for this URL.
-      assert MetadataRetriever.fetch_json({:ok, [invalid_path]}) == {:error, "invalid ipfs path"}
+  describe "fetch_json/4 with a malformed IPFS link" do
+    # No HTTP stub is registered here, so a request to the gateway would fail the test.
+    test "returns an error without requesting the gateway" do
+      for token_uri <- ["ipfs://invalid", "ipfs://ipfs/invalid", "https://example.com/ipfs/invalid", "ipfs://"] do
+        assert {:error, "invalid ipfs path"} = MetadataRetriever.fetch_json({:ok, [token_uri]})
+      end
     end
   end
 
@@ -1674,6 +1796,54 @@ defmodule Explorer.Token.MetadataRetrieverTest do
 
     test "an unanswered call is neither" do
       assert probe(%{error: %{code: -32603, message: "timeout"}, jsonrpc: "2.0"}) == :error
+    end
+  end
+
+  describe "erc404_support/1" do
+    defp probe_erc404(responses_by_method) do
+      expect(EthereumJSONRPC.Mox, :json_rpc, 1, fn requests, _opts ->
+        {:ok,
+         Enum.map(requests, fn %{id: id, params: [%{data: data}, _block]} ->
+           responses_by_method
+           |> Map.fetch!(data)
+           |> Map.put(:id, id)
+         end)}
+      end)
+
+      MetadataRetriever.erc404_support(insert(:contract_address).hash)
+    end
+
+    @erc404_uint %{result: "0x0000000000000000000000000000000000000000000000000000000000001352"}
+    @erc404_revert %{error: %{code: -32015, data: "0x", message: "execution reverted"}, jsonrpc: "2.0"}
+
+    test "answers from both getters are a claim" do
+      assert probe_erc404(%{"0x89fb4c66" => @erc404_uint, "0xc5ab3ba6" => @erc404_uint}) == {:ok, true}
+    end
+
+    test "a revert of either getter is a denial" do
+      assert probe_erc404(%{"0x89fb4c66" => @erc404_uint, "0xc5ab3ba6" => @erc404_revert}) == {:ok, false}
+    end
+
+    test "an unanswered call without a revert is neither" do
+      timeout = %{error: %{code: -32603, message: "timeout"}, jsonrpc: "2.0"}
+
+      assert probe_erc404(%{"0x89fb4c66" => @erc404_uint, "0xc5ab3ba6" => timeout}) == :error
+    end
+  end
+
+  defp with_max_metadata_size(size, fun) do
+    initial = Application.get_env(:indexer, Indexer.Fetcher.TokenInstance.Helper) || []
+
+    Application.put_env(
+      :indexer,
+      Indexer.Fetcher.TokenInstance.Helper,
+      Keyword.merge(initial, max_metadata_size: size)
+    )
+
+    try do
+      fun.()
+    after
+      Application.put_env(:indexer, Indexer.Fetcher.TokenInstance.Helper, initial)
     end
   end
 end

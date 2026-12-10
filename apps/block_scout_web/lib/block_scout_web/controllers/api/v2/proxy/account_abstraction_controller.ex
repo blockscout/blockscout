@@ -6,7 +6,7 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionController do
   alias BlockScoutWeb.API.V2.Helper
   alias BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation, as: TransactionInterpretationService
   alias BlockScoutWeb.Schemas.API.V2.ErrorResponses.{BadRequestResponse, NotFoundResponse, NotImplementedResponse}
-  alias Explorer.Chain
+  alias Explorer.{Chain, Market}
   alias Explorer.MicroserviceInterfaces.AccountAbstraction
 
   @address_fields ["bundler", "entry_point", "sender", "address", "factory", "paymaster", "execute_target"]
@@ -35,7 +35,7 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionController do
   def operation(conn, %{operation_hash_param: operation_hash_string}) do
     operation_hash_string
     |> AccountAbstraction.get_user_ops_by_hash()
-    |> process_response(conn)
+    |> process_response(conn, &put_exchange_rates/1)
   end
 
   operation :summary,
@@ -352,7 +352,7 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionController do
   def operations(conn, query_string) do
     query_string
     |> AccountAbstraction.get_operations()
-    |> process_response(conn)
+    |> process_response(conn, &put_exchange_rates/1)
   end
 
   operation :status,
@@ -433,7 +433,7 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionController do
     end)
   end
 
-  defp process_response(response, conn) do
+  defp process_response(response, conn, extend_response \\ &Function.identity/1) do
     case response do
       {:error, :disabled} ->
         conn
@@ -441,13 +441,56 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionController do
         |> json(%{message: "Service is disabled"})
 
       {status_code, response} ->
-        final_json = response |> try_to_decode_call_data() |> extended_info()
+        final_json = response |> try_to_decode_call_data() |> extended_info() |> extend_response.()
 
         conn
         |> put_status(status_code)
         |> json(final_json)
     end
   end
+
+  # Adds the current and the historic (at the date of the user operation block)
+  # native coin exchange rates to a user operation or to each item of a user
+  # operations list. The user operation fee is always charged in the native
+  # coin. Historic rates of the whole list are loaded with a single query.
+  @spec put_exchange_rates(map()) :: map()
+  defp put_exchange_rates(%{"items" => items} = response) when is_list(items) do
+    exchange_rate = Market.get_coin_exchange_rate().fiat_value
+    timestamps = Enum.map(items, &user_operation_timestamp/1)
+    historic_exchange_rates = Helper.historic_exchange_rates(timestamps)
+
+    extended_items =
+      items
+      |> Enum.zip(timestamps)
+      |> Enum.map(fn {item, timestamp} ->
+        item
+        |> Map.put("exchange_rate", exchange_rate)
+        |> Map.put("historic_exchange_rate", Helper.historic_exchange_rate(timestamp, historic_exchange_rates))
+      end)
+
+    Map.put(response, "items", extended_items)
+  end
+
+  defp put_exchange_rates(%{"hash" => _hash} = user_op) do
+    user_op
+    |> Map.put("exchange_rate", Market.get_coin_exchange_rate().fiat_value)
+    |> Map.put(
+      "historic_exchange_rate",
+      user_op |> user_operation_timestamp() |> Helper.historic_exchange_rate(nil)
+    )
+  end
+
+  defp put_exchange_rates(response), do: response
+
+  @spec user_operation_timestamp(map()) :: DateTime.t() | nil
+  defp user_operation_timestamp(%{"timestamp" => timestamp}) when is_binary(timestamp) do
+    case DateTime.from_iso8601(timestamp) do
+      {:ok, datetime, _offset} -> datetime
+      {:error, _reason} -> nil
+    end
+  end
+
+  defp user_operation_timestamp(_user_op), do: nil
 
   defp try_to_decode_call_data(%{"call_data" => _call_data} = user_op) do
     user_op_hash = user_op["hash"]

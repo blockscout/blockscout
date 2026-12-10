@@ -60,7 +60,7 @@ defmodule Indexer.Fetcher.TokenBalance.HistoricalTest do
 
       %Address.TokenBalance{
         address_hash: %Hash{bytes: address_hash_bytes} = address_hash,
-        token_contract_address_hash: %Hash{bytes: token_contract_address_hash_bytes} = token_contract_address_hash,
+        token_contract_address_hash: %Hash{bytes: token_contract_address_hash_bytes},
         block_number: block_number
       } = insert(:token_balance, value_fetched_at: nil, value: nil)
 
@@ -212,6 +212,94 @@ defmodule Indexer.Fetcher.TokenBalance.HistoricalTest do
                Repo.one(MissingBalanceOfToken)
 
       assert Repo.all(Address.TokenBalance) == []
+    end
+
+    test "in case of an EVM halt error inserts the token into missing balanceOf tokens like a revert" do
+      address = insert(:address)
+      %{contract_address_hash: token_contract_address_hash} = insert(:token)
+
+      insert(:token_balance,
+        token_contract_address_hash: token_contract_address_hash,
+        address: address,
+        block_number: 0,
+        value_fetched_at: nil,
+        value: nil
+      )
+
+      expect(
+        EthereumJSONRPC.Mox,
+        :json_rpc,
+        fn [%{id: id, method: "eth_call", params: [%{data: _, to: _}, _]}], _options ->
+          {:ok,
+           [
+             %{
+               id: id,
+               jsonrpc: "2.0",
+               error: %{code: -32003, message: "EVM error: StackUnderflow"}
+             }
+           ]}
+        end
+      )
+
+      assert TokenBalanceHistorical.run(
+               [
+                 {address.hash.bytes, token_contract_address_hash.bytes, 1, "ERC-20", nil, 0}
+               ],
+               nil
+             ) == :ok
+
+      assert %{token_contract_address_hash: ^token_contract_address_hash, block_number: 1} =
+               Repo.one(MissingBalanceOfToken)
+
+      assert Repo.all(Address.TokenBalance) == []
+    end
+
+    for burn_address_hash <- [
+          "0x0000000000000000000000000000000000000000",
+          "0x000000000000000000000000000000000000dEaD"
+        ] do
+      test "a reverted #{burn_address_hash} balance is retried and keeps the token and other placeholders" do
+        burn_address = insert(:address, hash: unquote(burn_address_hash))
+        holder = insert(:address)
+        %{contract_address_hash: token_contract_address_hash} = insert(:token)
+
+        for address <- [burn_address, holder] do
+          insert(:token_balance,
+            token_contract_address_hash: token_contract_address_hash,
+            address: address,
+            block_number: 0,
+            value_fetched_at: nil,
+            value: nil,
+            refetch_after: nil,
+            retries_count: nil
+          )
+        end
+
+        expect(
+          EthereumJSONRPC.Mox,
+          :json_rpc,
+          fn [%{id: id, method: "eth_call", params: [%{data: _, to: _}, _]}], _options ->
+            {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: "-32000", message: "execution reverted"}}]}
+          end
+        )
+
+        assert TokenBalanceHistorical.run(
+                 [
+                   {burn_address.hash.bytes, token_contract_address_hash.bytes, 0, "ERC-20", nil, 0}
+                 ],
+                 nil
+               ) == :ok
+
+        assert Repo.all(MissingBalanceOfToken) == []
+
+        balances = Repo.all(Address.TokenBalance)
+        assert Enum.count(balances) == 2
+
+        assert %{retries_count: 1, refetch_after: refetch_after} =
+                 Enum.find(balances, &(&1.address_hash == burn_address.hash))
+
+        refute is_nil(refetch_after)
+      end
     end
 
     test "in case of other error updates the refetch_after and retries_count of token balance" do

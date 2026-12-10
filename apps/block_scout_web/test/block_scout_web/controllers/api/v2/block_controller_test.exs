@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 defmodule BlockScoutWeb.API.V2.BlockControllerTest do
   use BlockScoutWeb.ConnCase
-  use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
+
+  use Utils.CompileTimeEnvHelper,
+    chain_type: [:explorer, :chain_type],
+    chain_identity: [:explorer, :chain_identity]
 
   alias Explorer.Chain.{Address, Block, InternalTransaction, Transaction, Withdrawal}
   alias Explorer.Chain.Beacon.Deposit, as: BeaconDeposit
@@ -991,7 +994,7 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
       )
 
       internal_transactions =
-        51..1
+        51..1//-1
         |> Enum.map(fn index ->
           transaction =
             :transaction
@@ -1204,7 +1207,14 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
   end
 
   defp compare_item(%Withdrawal{} = withdrawal, json) do
-    assert withdrawal.index == json["index"]
+    assert expected_withdrawal_index(withdrawal) == json["index"]
+  end
+
+  if @chain_type == :bera do
+    # on Bera chain type the index is a decimal rendered as a string
+    defp expected_withdrawal_index(withdrawal), do: to_string(withdrawal.index)
+  else
+    defp expected_withdrawal_index(withdrawal), do: withdrawal.index
   end
 
   defp compare_item(%InternalTransaction{} = internal_transaction, json) do

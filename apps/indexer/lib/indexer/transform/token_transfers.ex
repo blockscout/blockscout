@@ -16,7 +16,7 @@ defmodule Indexer.Transform.TokenTransfers do
   import Explorer.Helper, only: [decode_data: 2, truncate_address_hash: 1]
 
   alias Explorer.Chain.{Hash, Token, TokenTransfer}
-  alias Explorer.Chain.Token.ScaledUIAmount
+  alias Explorer.Chain.Token.{Erc404, ScaledUIAmount}
   alias Explorer.Repo
   alias Indexer.Fetcher.{TokenTotalSupplyUpdater, TokenUIMultiplierUpdater}
 
@@ -107,7 +107,7 @@ defmodule Indexer.Transform.TokenTransfers do
     token_transfers =
       tokens_uniq
       |> sanitize_weth_transfers(rough_token_transfers, weth_transfers.token_transfers)
-      |> sanitize_scaled_ui_amount_transfer_types(token_types_map)
+      |> sanitize_transfer_types(token_types_map)
 
     if !skip_additional_fetchers? do
       token_transfers
@@ -217,16 +217,22 @@ defmodule Indexer.Transform.TokenTransfers do
      end), actual_token_types_map}
   end
 
-  # `token_transfers.token_type` is denormalized, and for every other type the
-  # value `do_parse/3` derived from the log is already right. ERC-8056 is the
-  # exception: its transfers look exactly like ERC-20 ones, so the type resolved
-  # for the token has to be carried over to them.
-  defp sanitize_scaled_ui_amount_transfer_types(token_transfers, token_types_map) do
+  # `token_transfers.token_type` is denormalized, and for most types the value
+  # `do_parse/3` derived from the log is already right. The exceptions are
+  # carried over from the type resolved for the token:
+  #
+  # * ERC-8056 transfers look exactly like ERC-20 ones;
+  # * ERC-404 tokens emit the standard `Transfer` event for their legs, either
+  #   for both of them (with 3 topics for the fungible amount and with 4 topics
+  #   for the NFT id) or for one of them next to a dedicated ERC-404 event. Such
+  #   legs are parsed as ERC-20 and ERC-721 transfers and get the shape of the
+  #   transfers parsed from the dedicated ERC-404 events.
+  defp sanitize_transfer_types(token_transfers, token_types_map) do
     Enum.map(token_transfers, fn token_transfer ->
-      if token_types_map[token_transfer.token_contract_address_hash] == "ERC-8056" do
-        %{token_transfer | token_type: "ERC-8056"}
-      else
-        token_transfer
+      case token_types_map[token_transfer.token_contract_address_hash] do
+        "ERC-8056" -> %{token_transfer | token_type: "ERC-8056"}
+        "ERC-404" -> Erc404.to_erc404_transfer(token_transfer)
+        _ -> token_transfer
       end
     end)
   end
@@ -275,9 +281,12 @@ defmodule Indexer.Transform.TokenTransfers do
   # ERC-20 token transfer
   defp parse_params(%{second_topic: second_topic, third_topic: third_topic, fourth_topic: nil} = log)
        when not is_nil(second_topic) and not is_nil(third_topic) do
-    if arc_native_token_transfer_event?(log) do
+    if arc_native_token_transfer_event?(log) or non_arc_eip7708_transfer_log?(log) do
       # for :arc chain type we need to ignore ERC-20 Transfer events from the native token as there are
-      # NativeCoinTransferred, NativeCoinMinted, NativeCoinBurned, EIP-7708 events instead
+      # NativeCoinTransferred, NativeCoinMinted, NativeCoinBurned, EIP-7708 events instead.
+      # On other chain types EIP-7708 protocol `Transfer` logs emitted by SYSTEM_ADDRESS mirror native
+      # coin movements that are already tracked as transaction values and internal transactions, and
+      # SYSTEM_ADDRESS has no token metadata, so they must not become ERC-20 token transfers
       nil
     else
       # handle the transfer for other cases
@@ -597,8 +606,29 @@ defmodule Indexer.Transform.TokenTransfers do
           optional(any()) => any()
         }) :: boolean()
   defp arc_eip7708_transfer_log?(log) do
-    chain_type() == :arc and log.first_topic == TokenTransfer.constant() and
-      log.address_hash == TokenTransfer.eip7708_system_address()
+    chain_type() == :arc and eip7708_transfer_log?(log)
+  end
+
+  # EIP-7708 protocol `Transfer` log on a chain type that has no native-token mapping for it.
+  @spec non_arc_eip7708_transfer_log?(%{
+          :first_topic => String.t(),
+          :address_hash => String.t(),
+          optional(any()) => any()
+        }) :: boolean()
+  defp non_arc_eip7708_transfer_log?(log) do
+    chain_type() != :arc and eip7708_transfer_log?(log)
+  end
+
+  # `Transfer` log whose emitter is the EIP-7708 SYSTEM_ADDRESS, regardless of chain type.
+  @spec eip7708_transfer_log?(%{
+          :first_topic => String.t(),
+          :address_hash => String.t(),
+          optional(any()) => any()
+        }) :: boolean()
+  defp eip7708_transfer_log?(log) do
+    log.first_topic == TokenTransfer.constant() and
+      is_binary(log.address_hash) and
+      String.downcase(log.address_hash) == TokenTransfer.eip7708_system_address()
   end
 
   # Determines if the given log is the NativeCoinTransferred event emitted by the native token system address on Arc chain.
@@ -713,8 +743,10 @@ defmodule Indexer.Transform.TokenTransfers do
       token_transfer.to_address_hash == burn_address_hash_string() ||
         token_transfer.from_address_hash == burn_address_hash_string()
     end)
-    |> Enum.map(& &1.token_contract_address_hash)
-    |> Enum.uniq()
+    |> Enum.group_by(& &1.token_contract_address_hash, & &1.block_number)
+    |> Enum.map(fn {token_contract_address_hash, block_numbers} ->
+      {token_contract_address_hash, Enum.max(block_numbers)}
+    end)
   end
 
   @doc """

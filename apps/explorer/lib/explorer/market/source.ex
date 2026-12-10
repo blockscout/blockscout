@@ -263,17 +263,10 @@ defmodule Explorer.Market.Source do
       Decimal.new("123.45")
   """
   @spec to_decimal(float() | integer() | Decimal.t() | String.t() | nil) :: Decimal.t() | nil
-  def to_decimal(nil), do: nil
-
-  def to_decimal(%Decimal{} = value), do: value
-
-  def to_decimal(value) when is_float(value) do
-    Decimal.from_float(value)
-  end
-
-  def to_decimal(value) when is_integer(value) or is_binary(value) do
-    Decimal.new(value)
-  end
+  def to_decimal(value) when is_nil(value) or is_struct(value, Decimal), do: value
+  def to_decimal(value) when is_float(value), do: Decimal.from_float(value)
+  def to_decimal(value) when is_integer(value), do: Decimal.new(value)
+  def to_decimal(value) when is_binary(value), do: Helper.string_to_decimal!(value)
 
   @doc """
   Returns true if the value is nil or a Decimal equal to zero.
@@ -336,9 +329,12 @@ defmodule Explorer.Market.Source do
 
   Uses configured source (`MARKET_NATIVE_COIN_HISTORY_SOURCE`) or finds the first
   available provider in `@sources` order, so CoinGecko is preferred whenever
-  `MARKET_COINGECKO_COIN_ID` is set. CryptoCompare remains available as an
-  explicit choice (`MARKET_NATIVE_COIN_HISTORY_SOURCE=crypto_compare`) or as a
-  fallback when no earlier source is configured.
+  `MARKET_COINGECKO_COIN_ID` is set. CryptoCompare is opt-in: it is only
+  auto-selected when `MARKET_CRYPTOCOMPARE_COIN_SYMBOL` or
+  `MARKET_CRYPTOCOMPARE_API_KEY` is set, and remains available as an explicit
+  choice (`MARKET_NATIVE_COIN_HISTORY_SOURCE=crypto_compare`). An instance with
+  none of the sources configured gets `nil` instead of an implicit CryptoCompare
+  fallback.
 
   ## Returns
   - A module ready to fetch data, or
@@ -357,8 +353,11 @@ defmodule Explorer.Market.Source do
 
   Uses configured source (`MARKET_SECONDARY_COIN_HISTORY_SOURCE`) or finds the
   first available provider in `@sources` order, so CoinGecko is preferred whenever
-  `MARKET_COINGECKO_SECONDARY_COIN_ID` is set. CryptoCompare remains available as
-  an explicit choice or as a fallback when no earlier source is configured.
+  `MARKET_COINGECKO_SECONDARY_COIN_ID` is set. CryptoCompare is opt-in: it is only
+  auto-selected when `MARKET_CRYPTOCOMPARE_SECONDARY_COIN_SYMBOL` (or the legacy
+  `EXCHANGE_RATES_CRYPTOCOMPARE_SECONDARY_COIN_SYMBOL`) is set, and remains
+  available as an explicit choice
+  (`MARKET_SECONDARY_COIN_HISTORY_SOURCE=crypto_compare`).
 
   ## Returns
   - A module ready to fetch data, or

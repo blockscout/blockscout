@@ -67,6 +67,7 @@ dump.rdb
 .claude/commands/review-pr.md
 .ai
 .claude/spawn-review-sessions/
+.claude/commands/generate-pr-title-description.md
 
 **.dec**
 

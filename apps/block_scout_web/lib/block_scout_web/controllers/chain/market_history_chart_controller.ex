@@ -2,7 +2,7 @@
 defmodule BlockScoutWeb.Chain.MarketHistoryChartController do
   use BlockScoutWeb, :controller
 
-  alias Explorer.{Chain, Market}
+  alias Explorer.{Chain, Helper, Market}
 
   def show(conn, _params) do
     if ajax?(conn) do
@@ -50,7 +50,7 @@ defmodule BlockScoutWeb.Chain.MarketHistoryChartController do
   end
 
   def encode_market_history_data(market_history_data, current_total_supply) when is_binary(current_total_supply) do
-    encode_market_history_data(market_history_data, Decimal.new(current_total_supply))
+    encode_market_history_data(market_history_data, Helper.string_to_decimal!(current_total_supply))
   end
 
   def encode_market_history_data(market_history_data, current_total_supply) do

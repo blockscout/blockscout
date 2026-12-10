@@ -6,7 +6,7 @@ defmodule Explorer.Chain.Token.FiatValue do
 
   use Ecto.Type
 
-  alias Explorer.Market
+  alias Explorer.{Helper, Market}
 
   @type t :: Decimal.t() | nil
 
@@ -15,7 +15,7 @@ defmodule Explorer.Chain.Token.FiatValue do
 
   @impl Ecto.Type
   def cast(value) when is_binary(value) do
-    case Decimal.parse(value) do
+    case Helper.parse_decimal(value) do
       {decimal, ""} ->
         {:ok, decimal}
 

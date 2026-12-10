@@ -21,9 +21,13 @@ defmodule Explorer.Token.MetadataRetriever do
   @no_uri_error "no uri"
   @vm_execution_error "VM execution error"
   @invalid_base64_data "invalid data:application/json;base64"
-  @invalid_ipfs_path "invalid ipfs path"
+  @invalid_ipfs_resource_id_error "invalid ipfs path"
   @invalid_swarm_path "invalid swarm path"
-  @default_headers [{"User-Agent", "blockscout-12.0.4"}]
+  @metadata_too_large "metadata too large"
+  @default_headers [{"User-Agent", "blockscout-12.2.0"}]
+
+  # Fallback for `INDEXER_TOKEN_INSTANCE_METADATA_MAX_SIZE` when the config key is absent (10 MiB).
+  @default_max_metadata_size 10_485_760
 
   # https://eips.ethereum.org/EIPS/eip-1155#metadata
   @erc1155_token_id_placeholder "{id}"
@@ -124,6 +128,9 @@ defmodule Explorer.Token.MetadataRetriever do
 
   # 313ce567 = keccak256(decimals())
   @decimals_signature "313ce567"
+
+  # milliseconds
+  @erc404_support_retry_interval 500
   # 06fdde03 = keccak256(name())
   @name_signature "06fdde03"
   # 95d89b41 = keccak256(symbol())
@@ -160,6 +167,33 @@ defmodule Explorer.Token.MetadataRetriever do
   @total_supply_function %{
     @total_supply_signature => []
   }
+
+  # 89fb4c66 = keccak256(erc20TotalSupply())
+  @erc20_total_supply_signature "89fb4c66"
+  # c5ab3ba6 = keccak256(erc721TotalSupply())
+  @erc721_total_supply_signature "c5ab3ba6"
+  @erc404_signatures [@erc20_total_supply_signature, @erc721_total_supply_signature]
+  @erc404_functions Map.new(@erc404_signatures, &{&1, []})
+  @erc404_abi [
+    %{
+      "constant" => true,
+      "inputs" => [],
+      "name" => "erc20TotalSupply",
+      "outputs" => [%{"name" => "", "type" => "uint256"}],
+      "payable" => false,
+      "stateMutability" => "view",
+      "type" => "function"
+    },
+    %{
+      "constant" => true,
+      "inputs" => [],
+      "name" => "erc721TotalSupply",
+      "outputs" => [%{"name" => "", "type" => "uint256"}],
+      "payable" => false,
+      "stateMutability" => "view",
+      "type" => "function"
+    }
+  ]
 
   @doc """
   Read functions below in the token's smart contract given the contract's address hash.
@@ -246,7 +280,10 @@ defmodule Explorer.Token.MetadataRetriever do
       raw_metadata
       |> format_contract_functions_result(contract_address_hash)
 
-    metadata = try_to_fetch_erc_1155_name(base_metadata, contract_address_hash, type)
+    metadata =
+      base_metadata
+      |> try_to_fetch_erc_1155_name(contract_address_hash, type)
+      |> maybe_put_erc404_type(contract_address_hash, type, raw_metadata[@decimals_signature])
 
     if Enum.empty?(metadata) && set_skip_metadata do
       Map.put(
@@ -337,12 +374,6 @@ defmodule Explorer.Token.MetadataRetriever do
     |> elem(0)
   end
 
-  defp contract_failure?({:error, %{message: message}}) when is_binary(message),
-    do: String.match?(message, ~r/execution.*revert/)
-
-  defp contract_failure?({:error, %{data: data}}) when is_binary(data),
-    do: String.match?(data, ~r/execution.*revert/)
-
   defp contract_failure?(error), do: EthereumJSONRPC.contract_failure?(error)
 
   defp try_to_fetch_erc_1155_name(base_metadata, contract_address_hash, token_type) do
@@ -418,6 +449,53 @@ defmodule Explorer.Token.MetadataRetriever do
   end
 
   @doc """
+  Reads `totalSupply()` of `contract_address_hash` at `block_number`, so the
+  result can be stored together with the block it describes.
+
+  The node may be unable to answer for that exact block: a node behind a load
+  balancer that has not imported it yet, or a pruned node that no longer keeps
+  its state. The call is then repeated at the latest block, and the result
+  carries no block. A call rejected by the contract itself is not repeated, as
+  it would fail at any block.
+
+  ## Parameters
+  - `contract_address_hash`: the token contract address, as a hex string.
+  - `block_number`: the block to read at, normally the latest indexed block.
+
+  ## Returns
+  - `%{total_supply: value, total_supply_updated_at_block: block_number}` when
+    the call at `block_number` succeeds.
+  - `%{total_supply: value}` when only the call at the latest block succeeds.
+  - `%{}` when both fail, or the contract rejects the call.
+  """
+  @spec get_total_supply_of(String.t(), non_neg_integer()) ::
+          %{
+            optional(:total_supply) => non_neg_integer(),
+            optional(:total_supply_updated_at_block) => non_neg_integer()
+          }
+  def get_total_supply_of(contract_address_hash, block_number)
+      when is_binary(contract_address_hash) and is_integer(block_number) do
+    pinned_results =
+      Reader.query_contract_by_block_number(
+        contract_address_hash,
+        @full_contract_abi,
+        @total_supply_function,
+        block_number
+      )
+
+    case format_contract_functions_result(pinned_results, contract_address_hash) do
+      %{total_supply: _} = token_params ->
+        Map.put(token_params, :total_supply_updated_at_block, block_number)
+
+      _ ->
+        # credo:disable-for-next-line Credo.Check.Refactor.Nesting
+        if Enum.any?(pinned_results, fn {_method_id, result} -> EthereumJSONRPC.contract_failure?(result) end),
+          do: %{},
+          else: get_total_supply_of(contract_address_hash)
+    end
+  end
+
+  @doc """
   Whether the contract claims the
   [ERC-8056](https://eips.ethereum.org/EIPS/eip-8056) `IScaledUIAmount`
   interface through ERC-165.
@@ -468,6 +546,102 @@ defmodule Explorer.Token.MetadataRetriever do
       _other ->
         :error
     end
+  end
+
+  @doc """
+  Whether the contract is an [ERC-404](https://github.com/Pandora-Labs-Org/erc404)
+  token, judged by the `erc20TotalSupply()` and `erc721TotalSupply()` getters of
+  the reference implementation.
+
+  Some ERC-404 tokens emit the standard `Transfer` event for both of their legs:
+  with 3 topics for the fungible amount and with 4 topics for the NFT id. Their
+  logs alone don't set them apart from contracts that just happen to emit both
+  kinds of `Transfer`, so the contract is asked directly. Only an answer from
+  both getters counts as "yes".
+
+  Returns `{:ok, true}` or `{:ok, false}` when the contract answered — a revert
+  counts as an answer — and `:error` when the node did not, so that the caller
+  can tell a failed lookup apart from a denied claim. The getters are asked up
+  to `attempts` times while the node fails to answer.
+  """
+  @spec erc404_support(String.t() | Hash.Address.t(), pos_integer()) :: {:ok, boolean()} | :error
+  def erc404_support(contract_address_hash, attempts \\ 1) do
+    case ask_erc404_getters(contract_address_hash) do
+      :error when attempts > 1 ->
+        Process.sleep(@erc404_support_retry_interval)
+        erc404_support(contract_address_hash, attempts - 1)
+
+      result ->
+        result
+    end
+  end
+
+  defp ask_erc404_getters(contract_address_hash) do
+    results =
+      contract_address_hash
+      |> to_string()
+      |> Reader.query_contract(@erc404_abi, @erc404_functions, false)
+
+    answers = Enum.map(@erc404_signatures, &Map.get(results, &1))
+
+    cond do
+      Enum.all?(answers, &match?({:ok, [value]} when is_integer(value), &1)) -> {:ok, true}
+      Enum.any?(answers, &call_denied?/1) -> {:ok, false}
+      true -> :error
+    end
+  end
+
+  # whether the contract itself answered the call with a failure
+  defp call_denied?({:error, :invalid_data}), do: true
+  defp call_denied?({:error, _reason} = error), do: contract_failure?(error)
+  defp call_denied?(_answer), do: false
+
+  # A newly seen ERC-404 token that emits the standard `Transfer` event for both
+  # of its legs is resolved to ERC-721 from its logs. Such a token is only worth
+  # asking when it answered `decimals()`, which an ordinary ERC-721 contract
+  # doesn't implement, so that ordinary NFT collections cost no extra calls. It
+  # is asked as well when the node failed to answer `decimals()`.
+  #
+  # The token is cataloged even when the node keeps failing to answer the
+  # ERC-404 getters: an uncataloged token would be picked up by the token fetcher
+  # again right away, with no backoff. A token with decimals is then left to the
+  # `Explorer.Migrator.SanitizeErc404Tokens` migration. A token whose decimals
+  # are unknown too is handed back to the token fetcher by
+  # `Indexer.Fetcher.TokenUpdater` once it reads them.
+  defp maybe_put_erc404_type(metadata, contract_address_hash, "ERC-721", decimals_result) do
+    if erc404_candidate?(metadata, decimals_result) do
+      case erc404_support(contract_address_hash, erc404_support_attempts()) do
+        {:ok, true} ->
+          Map.put(metadata, :type, "ERC-404")
+
+        {:ok, false} ->
+          metadata
+
+        :error ->
+          Logger.warning(
+            "Failed to call erc20TotalSupply() and erc721TotalSupply() of #{contract_address_hash}, " <>
+              "the token is kept as an ERC-721 one"
+          )
+
+          metadata
+      end
+    else
+      metadata
+    end
+  end
+
+  defp maybe_put_erc404_type(metadata, _contract_address_hash, _type, _decimals_result), do: metadata
+
+  # A token without any metadata is not cataloged anyway, see `get_functions_of/2`.
+  defp erc404_candidate?(%{decimals: decimals}, _decimals_result) when not is_nil(decimals), do: true
+
+  defp erc404_candidate?(metadata, {:error, _reason} = decimals_result) when map_size(metadata) > 0,
+    do: not call_denied?(decimals_result)
+
+  defp erc404_candidate?(_metadata, _decimals_result), do: false
+
+  defp erc404_support_attempts do
+    max(Application.get_env(:explorer, :token_functions_reader_max_retries) || 1, 1)
   end
 
   @doc """
@@ -889,7 +1063,7 @@ defmodule Explorer.Token.MetadataRetriever do
   def resolve_nft_media_url(url) do
     case classify_nft_url(url) do
       {:ipfs, resource_id} ->
-        if is_binary(resource_id) and valid_ipfs_path?(public_ipfs_link(resource_id)) do
+        if ipfs_resource_id?(resource_id) do
           {ipfs_link(resource_id), ipfs_headers()}
         else
           {url, []}
@@ -909,7 +1083,7 @@ defmodule Explorer.Token.MetadataRetriever do
         {url, []}
 
       {:bare_path, path} ->
-        if is_binary(path) and valid_ipfs_path?(public_ipfs_link(path)) do
+        if ipfs_resource_id?(path) do
           {ipfs_link(path), ipfs_headers()}
         else
           {url, []}
@@ -1020,12 +1194,12 @@ defmodule Explorer.Token.MetadataRetriever do
          hex_token_id,
          from_base_uri?
        ) do
-    case Base.decode64(base64_encoded_json) do
-      {:ok, base64_decoded} ->
-        fetch_json_from_uri({:ok, [base64_decoded]}, ipfs_params, token_id, hex_token_id, from_base_uri?)
-
-      _ ->
-        {:error, @invalid_base64_data}
+    with :ok <- check_payload_size(base64_encoded_json),
+         {:ok, base64_decoded} <- Base.decode64(base64_encoded_json) do
+      fetch_json_from_uri({:ok, [base64_decoded]}, ipfs_params, token_id, hex_token_id, from_base_uri?)
+    else
+      {:error, @metadata_too_large} = error -> error
+      _ -> {:error, @invalid_base64_data}
     end
   rescue
     e ->
@@ -1054,7 +1228,7 @@ defmodule Explorer.Token.MetadataRetriever do
   defp fetch_from_ipfs_or_ar?(token_uri_string, ipfs_params, token_id, hex_token_id, from_base_uri?) do
     case classify_nft_url(token_uri_string) do
       {:ipfs, resource_id} ->
-        fetch_from_ipfs_if_valid_path(resource_id, hex_token_id)
+        fetch_ipfs_resource(resource_id, hex_token_id)
 
       {:arweave, resource_id} ->
         fetch_from_arweave(resource_id, hex_token_id)
@@ -1066,13 +1240,7 @@ defmodule Explorer.Token.MetadataRetriever do
         fetch_metadata_inner(url, ipfs_params, token_id, hex_token_id, from_base_uri?)
 
       {:bare_path, path} ->
-        if is_binary(path) and valid_ipfs_path?(public_ipfs_link(path)) do
-          fetch_from_ipfs(path, hex_token_id)
-        else
-          json = ExplorerHelper.decode_json(token_uri_string, true)
-
-          check_type(json, hex_token_id)
-        end
+        fetch_from_bare_path(path, token_uri_string, hex_token_id)
     end
   rescue
     e ->
@@ -1084,10 +1252,25 @@ defmodule Explorer.Token.MetadataRetriever do
       {:error, "invalid token_uri_string"}
   end
 
-  defp fetch_json_from_json_string(json, ipfs_params, token_id, hex_token_id, from_base_uri?, type) do
-    decoded_json = URI.decode(json)
+  # A bare path is either an IPFS CID/path or raw JSON returned directly by `tokenURI`.
+  defp fetch_from_bare_path(path, token_uri_string, hex_token_id) do
+    if ipfs_resource_id?(path) do
+      fetch_from_ipfs(path, hex_token_id)
+    else
+      with :ok <- check_payload_size(token_uri_string) do
+        json = ExplorerHelper.decode_json(token_uri_string, true)
 
-    fetch_json_from_uri({:ok, [decoded_json]}, ipfs_params, token_id, hex_token_id, from_base_uri?)
+        check_type(json, hex_token_id)
+      end
+    end
+  end
+
+  defp fetch_json_from_json_string(json, ipfs_params, token_id, hex_token_id, from_base_uri?, type) do
+    with :ok <- check_payload_size(json) do
+      decoded_json = URI.decode(json)
+
+      fetch_json_from_uri({:ok, [decoded_json]}, ipfs_params, token_id, hex_token_id, from_base_uri?)
+    end
   rescue
     e ->
       Logger.warning(["Unknown metadata format #{inspect(json)}.", Exception.format(:error, e, __STACKTRACE__)],
@@ -1095,6 +1278,15 @@ defmodule Explorer.Token.MetadataRetriever do
       )
 
       {:error, "invalid #{type}"}
+  end
+
+  # Refuses to contact the gateway for anything that is not a well-formed IPFS resource id.
+  defp fetch_ipfs_resource(resource_id, hex_token_id) do
+    if ipfs_resource_id?(resource_id) do
+      fetch_from_ipfs(resource_id, hex_token_id)
+    else
+      {:error, @invalid_ipfs_resource_id_error}
+    end
   end
 
   defp fetch_from_ipfs(ipfs_uid, hex_token_id) do
@@ -1183,7 +1375,12 @@ defmodule Explorer.Token.MetadataRetriever do
            headers,
            [
              validate_host?: regular_url?(ipfs_params),
-             transport_opts: [recv_timeout: 30_000, pool: :token_instance_fetcher]
+             transport_opts: [
+               timeout: 30_000,
+               recv_timeout: 30_000,
+               pool: :token_instance_fetcher,
+               max_body_length: max_metadata_size()
+             ]
            ],
            fn request_uri, request_headers, request_opts ->
              HttpClient.get(request_uri, request_headers, request_opts)
@@ -1221,6 +1418,13 @@ defmodule Explorer.Token.MetadataRetriever do
         end
 
         {:error, reason |> to_string() |> truncate_error()}
+
+      # Tesla/Mint returns the bare atom, HTTPoison wraps it in `%HTTPoison.Error{}`.
+      {:error, :body_too_large} ->
+        metadata_too_large_error(uri)
+
+      {:error, %{reason: :body_too_large}} ->
+        metadata_too_large_error(uri)
 
       {:error, reason} ->
         Logger.warning(
@@ -1304,20 +1508,23 @@ defmodule Explorer.Token.MetadataRetriever do
     {:ok, %{metadata: json}}
   end
 
+  # Every `{id}` (4 bytes) becomes a 64-char hex token id, so a payload that fit before
+  # substitution can grow up to 16x here; it is measured again before being decoded and stored.
   defp check_type(json, hex_token_id) when is_map(json) do
-    metadata =
-      case json
-           |> Utils.JSON.encode!()
-           |> String.replace(@erc1155_token_id_placeholder, hex_token_id)
-           |> Utils.JSON.decode() do
-        {:ok, map} ->
-          map
+    substituted_json =
+      json
+      |> Utils.JSON.encode!()
+      |> String.replace(@erc1155_token_id_placeholder, hex_token_id)
 
-        _ ->
-          json
-      end
+    with :ok <- check_payload_size(substituted_json) do
+      metadata =
+        case Utils.JSON.decode(substituted_json) do
+          {:ok, map} -> map
+          _ -> json
+        end
 
-    {:ok, %{metadata: metadata}}
+      {:ok, %{metadata: metadata}}
+    end
   end
 
   defp check_type(_, _) do
@@ -1344,15 +1551,45 @@ defmodule Explorer.Token.MetadataRetriever do
     String.replace(token_uri, @erc1155_token_id_placeholder, hex_token_id)
   end
 
-  def valid_ipfs_path?(path) when is_binary(path) do
-    # CIDv0: ipfs://Qm[1-9A-HJ-NP-Za-km-z]{44}
-    # CIDv1: ipfs://b[a-z2-7]{7,}
-    # Path format: ipfs://[CID]/optional/path
-    ipfs_path_regular_expression = ~r/^ipfs:\/\/(Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{7,})(\/.*)?$/
-    String.match?(path, ipfs_path_regular_expression)
+  @doc """
+  Checks whether `resource_id` can be requested from an IPFS gateway.
+
+  A resource id is a content identifier, optionally followed by a path inside
+  the content it addresses (`"<cid>/path/to/file"`). Only the content
+  identifier is inspected, and two encodings are accepted:
+
+    * version 0: `Qm` followed by 44 base58 characters;
+    * version 1 in base32: `b` followed by at least 7 characters of the
+      lower-case RFC 4648 alphabet.
+
+  Anything that is not a binary is rejected.
+
+  ## Examples
+
+      iex> Explorer.Token.MetadataRetriever.ipfs_resource_id?("QmT1Yz43R1PLn2RVovAnEM5dHQEvpTcnwgX8zftvY1FcjP/1.json")
+      true
+
+      iex> Explorer.Token.MetadataRetriever.ipfs_resource_id?("not-a-content-identifier")
+      false
+  """
+  @spec ipfs_resource_id?(term()) :: boolean()
+  def ipfs_resource_id?(resource_id) when is_binary(resource_id) do
+    [content_id | _path_inside_content] = String.split(resource_id, "/", parts: 2)
+
+    ipfs_content_id?(content_id)
   end
 
-  def valid_ipfs_path?(_), do: false
+  def ipfs_resource_id?(_resource_id), do: false
+
+  defp ipfs_content_id?("Qm" <> base58_digest) when byte_size(base58_digest) == 44 do
+    String.match?(base58_digest, ~r/\A[1-9A-HJ-NP-Za-km-z]+\z/)
+  end
+
+  defp ipfs_content_id?("b" <> base32_body) when byte_size(base32_body) >= 7 do
+    String.match?(base32_body, ~r/\A[a-z2-7]+\z/)
+  end
+
+  defp ipfs_content_id?(_content_id), do: false
 
   @doc """
   Returns `true` when `hash` is a valid ETH Swarm keccak-256 content address.
@@ -1370,12 +1607,33 @@ defmodule Explorer.Token.MetadataRetriever do
 
   def valid_swarm_hash?(_), do: false
 
-  defp fetch_from_ipfs_if_valid_path(resource_id, hex_token_id) do
-    if is_binary(resource_id) and valid_ipfs_path?(public_ipfs_link(resource_id)) do
-      fetch_from_ipfs(resource_id, hex_token_id)
+  # Inline payloads (`data:application/json...` and bare JSON returned by `tokenURI`) are decoded in
+  # place, so they are bounded before any decoding; base64 payloads are measured in encoded form.
+  # Every payload, inline or fetched, is measured once more after `{id}` substitution in `check_type/2`.
+  defp check_payload_size(payload) do
+    if byte_size(payload) > max_metadata_size() do
+      {:error, @metadata_too_large}
     else
-      {:error, @invalid_ipfs_path}
+      :ok
     end
+  end
+
+  defp metadata_too_large_error(uri) do
+    Logger.debug(
+      ["Request to token uri: #{inspect(uri)} returned a body larger than #{max_metadata_size()} bytes."],
+      fetcher: :token_instances
+    )
+
+    {:error, @metadata_too_large}
+  end
+
+  # Upper bound in bytes for a metadata payload, whether fetched over HTTP or inlined in the
+  # token URI. Configured via `INDEXER_TOKEN_INSTANCE_METADATA_MAX_SIZE`.
+  @spec max_metadata_size() :: pos_integer()
+  defp max_metadata_size do
+    :indexer
+    |> Application.get_env(Indexer.Fetcher.TokenInstance.Helper, [])
+    |> Keyword.get(:max_metadata_size, @default_max_metadata_size)
   end
 
   @doc """

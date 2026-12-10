@@ -527,6 +527,44 @@ defmodule Explorer.Chain.Log do
     |> filter_by_topic_query(:first_topic, first_topic)
     |> limit(1)
     |> Chain.select_repo(options).one()
+    |> prepare_optimized_fields(options)
+  end
+
+  @doc """
+  Fetches the logs with the given first topic for a list of transactions with
+  a single query, one log (the one with the lowest index) per transaction.
+
+  ## Parameters
+  - `transactions`: The transactions to look the logs up for. Pending ones are
+    skipped.
+  - `first_topic`: The first topic of the logs.
+  - `options`: A keyword list of options, `:api?` among them.
+
+  ## Returns
+  - A map of the transaction hash to its log. Transactions without such a log
+    have no entry.
+  """
+  @spec fetch_logs_by_transactions_and_first_topic([Transaction.t()], Hash.Full.t() | binary(), Keyword.t()) ::
+          %{Hash.Full.t() => t()}
+  def fetch_logs_by_transactions_and_first_topic(transactions, first_topic, options \\ []) do
+    case Enum.reject(transactions, &is_nil(&1.block_number)) do
+      [] ->
+        %{}
+
+      collated_transactions ->
+        hash_by_position = Map.new(collated_transactions, &{{&1.block_number, &1.index}, &1.hash})
+
+        __MODULE__
+        |> by_transactions_query(collated_transactions)
+        |> filter_by_topic_query(:first_topic, first_topic)
+        |> distinct([l], [l.block_number, l.transaction_index, l.transaction_hash])
+        |> order_by([l], asc: l.block_number, asc: l.transaction_index, asc: l.transaction_hash, asc: l.index)
+        |> Chain.select_repo(options).all()
+        |> prepare_optimized_fields(options)
+        |> Map.new(fn log ->
+          {log.transaction_hash || hash_by_position[{log.block_number, log.transaction_index}], log}
+        end)
+    end
   end
 
   @doc """
@@ -573,6 +611,7 @@ defmodule Explorer.Chain.Log do
     |> preload_block(Chain.select_repo(options))
     |> preload_transaction([], Chain.select_repo(options))
     |> preload_address(options, Chain.select_repo(options))
+    |> prepare_optimized_fields(options)
   end
 
   @doc """
@@ -714,6 +753,17 @@ defmodule Explorer.Chain.Log do
     )
   end
 
+  @typedoc """
+  How the logs matched by a query store their fields: `:optimized` once written
+  by the current importer or processed by the `fill_logs_optimized_fields`
+  migration (`address_id`, `first_topic_id`, `transaction_index`, trimmed
+  topics), `:legacy` before that (`address_hash`, `first_topic`, full 32-byte
+  topics, `transaction_index` may be missing), or `nil` when it is not known,
+  so that conditions match every format possible in the current migration
+  state.
+  """
+  @type storage :: :optimized | :legacy | nil
+
   # Above this number of values for a single topic, fall back to
   # `= ANY(...)` to keep query size and planning time bounded.
   @max_topic_union_branches 16
@@ -736,24 +786,28 @@ defmodule Explorer.Chain.Log do
 
   When `topic_names` and `topic_values_list` are lists, builds an `OR` condition
   where each topic field is matched against the corresponding list of values.
+
+  The `:storage` option restricts the conditions to one `t:storage/0` format.
   """
   @spec filter_by_topic_query(Ecto.Queryable.t(), atom() | [atom()], any() | [[any()]]) :: Ecto.Query.t()
   def filter_by_topic_query(query, topic_name, topic_values, opts \\ [])
 
   def filter_by_topic_query(query, topic_name, topic_values, opts) when is_atom(topic_name) do
+    storage = Keyword.get(opts, :storage)
+
     if Keyword.get(opts, :union_multiple_values, false) and is_list(topic_values) and
          length(topic_values) <= @max_topic_union_branches do
       topic_values
-      |> Enum.map(fn value -> where(query, [l], ^topic_filter_dynamic(topic_name, [value])) end)
+      |> Enum.map(fn value -> where(query, [l], ^topic_filter_dynamic(topic_name, [value], storage)) end)
       |> Enum.reduce(fn branch, acc -> union_all(acc, ^branch) end)
     else
-      where(query, ^topic_filter_dynamic(topic_name, List.wrap(topic_values)))
+      where(query, ^topic_filter_dynamic(topic_name, List.wrap(topic_values), storage))
     end
   end
 
-  def filter_by_topic_query(query, topic_names, topic_values_list, _opts)
+  def filter_by_topic_query(query, topic_names, topic_values_list, opts)
       when is_list(topic_names) and is_list(topic_values_list) do
-    where(query, [l], ^filter_by_topic_dynamic(topic_names, topic_values_list))
+    where(query, [l], ^filter_by_topic_dynamic(topic_names, topic_values_list, Keyword.get(opts, :storage)))
   end
 
   @doc """
@@ -761,16 +815,16 @@ defmodule Explorer.Chain.Log do
 
   Each topic name is paired with the corresponding list of topic values from
   `topic_values_list`. The resulting dynamic expression matches logs where any
-  of the given topic fields matches its values.
+  of the given topic fields matches its values, in the `t:storage/0` format.
   """
-  @spec filter_by_topic_dynamic([atom()], [[any()]]) :: Ecto.Query.dynamic_expr()
-  def filter_by_topic_dynamic(topic_names, topic_values_list) do
+  @spec filter_by_topic_dynamic([atom()], [[any()]], storage()) :: Ecto.Query.dynamic_expr()
+  def filter_by_topic_dynamic(topic_names, topic_values_list, storage \\ nil) do
     topic_names
     |> Enum.zip(topic_values_list)
     |> Enum.reduce(dynamic(false), fn {topic_name, topic_values}, dynamic ->
       dynamic(
         [l],
-        ^dynamic or ^topic_filter_dynamic(topic_name, topic_values)
+        ^dynamic or ^topic_filter_dynamic(topic_name, topic_values, storage)
       )
     end)
   end
@@ -785,14 +839,45 @@ defmodule Explorer.Chain.Log do
   For other topic fields, the condition matches trimmed topic values after the
   optimized fields migration has finished. Before the migration is finished, it
   also matches full 32-byte topic values to support both stored formats.
+
+  A given `storage` restricts the condition to the fields and the format of that
+  `t:storage/0`, whatever the migration state is.
   """
-  @spec topic_filter_dynamic(atom(), [any()]) :: Ecto.Query.dynamic_expr()
-  def topic_filter_dynamic(:first_topic, [topic_value]) do
+  @spec topic_filter_dynamic(atom(), [any()], storage()) :: Ecto.Query.dynamic_expr()
+  def topic_filter_dynamic(topic_name, topic_values, storage \\ nil)
+
+  def topic_filter_dynamic(:first_topic, [topic_value], :optimized) do
+    first_topic_id = LogFirstTopic.value_to_id(topic_value)
+
+    (first_topic_id && dynamic([l], l.first_topic_id == ^first_topic_id)) || dynamic(false)
+  end
+
+  def topic_filter_dynamic(:first_topic, topic_values, :optimized) do
+    first_topic_ids = LogFirstTopic.values_to_ids(topic_values)
+
+    dynamic([l], l.first_topic_id in ^first_topic_ids)
+  end
+
+  def topic_filter_dynamic(:first_topic, [topic_value], :legacy), do: dynamic([l], l.first_topic == ^topic_value)
+
+  def topic_filter_dynamic(:first_topic, topic_values, :legacy), do: dynamic([l], l.first_topic in ^topic_values)
+
+  def topic_filter_dynamic(topic_name, [topic_value], :optimized),
+    do: dynamic([l], field(l, ^topic_name) == ^topic_value)
+
+  def topic_filter_dynamic(topic_name, topic_values, :optimized),
+    do: dynamic([l], field(l, ^topic_name) in ^topic_values)
+
+  def topic_filter_dynamic(topic_name, [topic_value], :legacy),
+    do: dynamic([l], field(l, ^topic_name) == type(^topic_value, Hash.Full))
+
+  def topic_filter_dynamic(topic_name, topic_values, :legacy),
+    do: dynamic([l], field(l, ^topic_name) in type(^topic_values, {:array, Hash.Full}))
+
+  def topic_filter_dynamic(:first_topic, [topic_value], nil) do
     cond do
       LogHelper.fill_optimized_fields_migration_finished?() ->
-        first_topic_id = LogFirstTopic.value_to_id(topic_value)
-
-        (first_topic_id && dynamic([l], l.first_topic_id == ^first_topic_id)) || dynamic(false)
+        topic_filter_dynamic(:first_topic, [topic_value], :optimized)
 
       LogHelper.fill_optimized_fields_migration_started?() ->
         first_topic_id = LogFirstTopic.value_to_id(topic_value)
@@ -801,16 +886,14 @@ defmodule Explorer.Chain.Log do
           dynamic([l], l.first_topic == ^topic_value)
 
       true ->
-        dynamic([l], l.first_topic == ^topic_value)
+        topic_filter_dynamic(:first_topic, [topic_value], :legacy)
     end
   end
 
-  def topic_filter_dynamic(:first_topic, topic_values) do
+  def topic_filter_dynamic(:first_topic, topic_values, nil) do
     cond do
       LogHelper.fill_optimized_fields_migration_finished?() ->
-        first_topic_ids = LogFirstTopic.values_to_ids(topic_values)
-
-        dynamic([l], l.first_topic_id in ^first_topic_ids)
+        topic_filter_dynamic(:first_topic, topic_values, :optimized)
 
       LogHelper.fill_optimized_fields_migration_started?() ->
         first_topic_ids = LogFirstTopic.values_to_ids(topic_values)
@@ -818,15 +901,15 @@ defmodule Explorer.Chain.Log do
         dynamic([l], l.first_topic_id in ^first_topic_ids or l.first_topic in ^topic_values)
 
       true ->
-        dynamic([l], l.first_topic in ^topic_values)
+        topic_filter_dynamic(:first_topic, topic_values, :legacy)
     end
   end
 
-  def topic_filter_dynamic(topic_name, [topic_value]) do
+  def topic_filter_dynamic(topic_name, [topic_value], nil) do
     if LogHelper.fill_optimized_fields_migration_finished?() do
-      dynamic([l], field(l, ^topic_name) == ^topic_value)
+      topic_filter_dynamic(topic_name, [topic_value], :optimized)
     else
-      case Hash.Full.dump(topic_value) do
+      case dump_full_topic(topic_value) do
         {:ok, extended} ->
           dynamic(
             [l],
@@ -839,15 +922,15 @@ defmodule Explorer.Chain.Log do
     end
   end
 
-  def topic_filter_dynamic(topic_name, topic_values) do
+  def topic_filter_dynamic(topic_name, topic_values, nil) do
     if LogHelper.fill_optimized_fields_migration_finished?() do
-      dynamic([l], field(l, ^topic_name) in ^topic_values)
+      topic_filter_dynamic(topic_name, topic_values, :optimized)
     else
       extended_values =
         topic_values
         |> Enum.flat_map(fn topic ->
           # credo:disable-for-next-line Credo.Check.Refactor.Nesting
-          case Hash.Full.dump(topic) do
+          case dump_full_topic(topic) do
             {:ok, extended} -> [extended]
             :error -> []
           end
@@ -858,6 +941,12 @@ defmodule Explorer.Chain.Log do
         field(l, ^topic_name) in ^topic_values or field(l, ^topic_name) in type(^extended_values, {:array, :binary})
       )
     end
+  end
+
+  # Topics also come as hex strings (the `getLogs` and `eth_getLogs` filters),
+  # so they are cast before their full 32-byte value is dumped.
+  defp dump_full_topic(topic_value) do
+    with {:ok, topic} <- Hash.Full.cast(topic_value), do: Hash.Full.dump(topic)
   end
 
   defp by_transaction_query(query, transaction_hash, block_number, transaction_index) do
@@ -878,17 +967,83 @@ defmodule Explorer.Chain.Log do
     end
   end
 
-  @doc """
-  Joins transactions to the given logs query.
-  """
-  @spec join_transaction_query(Ecto.Queryable.t()) :: Ecto.Query.t()
-  def join_transaction_query(query \\ __MODULE__) do
+  # The same as `by_transaction_query/4`, for a list of collated transactions
+  defp by_transactions_query(query, transactions) do
+    hashes = Enum.map(transactions, & &1.hash)
+    block_numbers = Enum.map(transactions, & &1.block_number)
+    indexes = Enum.map(transactions, & &1.index)
+
+    positions_match =
+      dynamic(
+        [l],
+        fragment(
+          "(?, ?) IN (SELECT * FROM unnest(?::bigint[], ?::integer[]))",
+          l.block_number,
+          l.transaction_index,
+          ^block_numbers,
+          ^indexes
+        )
+      )
+
     cond do
       LogHelper.fill_optimized_fields_migration_finished?() ->
+        where(query, ^positions_match)
+
+      LogHelper.fill_optimized_fields_migration_started?() ->
+        where(query, ^dynamic([l], l.transaction_hash in ^hashes or ^positions_match))
+
+      true ->
+        where(query, [l], l.transaction_hash in ^hashes)
+    end
+  end
+
+  @doc """
+  Joins transactions to the given logs query.
+
+  Logs stored in the optimized format (see `t:storage/0`) are joined by
+  `(block_number, transaction_index)`. Logs not processed by the optimized
+  fields migration yet may have no `transaction_index`, so they are joined by
+  the transaction hash, and the block number has to match as well: a log left
+  from a block that lost consensus is not attached to its transaction included
+  again in another block. Without `storage` the join depends on the migration
+  state.
+  """
+  @spec join_transaction_query(Ecto.Queryable.t(), storage()) :: Ecto.Query.t()
+  def join_transaction_query(query \\ __MODULE__, storage \\ nil)
+
+  if @chain_identity == {:optimism, :celo} do
+    # On Celo, the import upsert for the old primary key, which stays until the
+    # migration has finished, fills `address_id` but not `transaction_index`. A
+    # log inserted before the `transaction_index` column existed and re-imported
+    # since has no `transaction_index` until the migration reaches it, so it is
+    # joined by the transaction hash within its block meanwhile.
+    def join_transaction_query(query, :optimized) do
+      if LogHelper.fill_optimized_fields_migration_finished?() do
+        join_transaction_by_index_query(query)
+      else
         join(query, :inner, [l], t in Transaction,
-          on: l.block_number == t.block_number and l.transaction_index == t.index,
+          on:
+            l.block_number == t.block_number and
+              (l.transaction_index == t.index or (is_nil(l.transaction_index) and l.transaction_hash == t.hash)),
           as: :transaction
         )
+      end
+    end
+  else
+    def join_transaction_query(query, :optimized), do: join_transaction_by_index_query(query)
+  end
+
+  def join_transaction_query(query, :legacy) do
+    join(query, :inner, [l], t in Transaction,
+      on: l.transaction_hash == t.hash and l.block_number == t.block_number,
+      as: :transaction
+    )
+  end
+
+  def join_transaction_query(query, nil) do
+    cond do
+      LogHelper.fill_optimized_fields_migration_finished?() ->
+        join_transaction_query(query, :optimized)
 
       LogHelper.fill_optimized_fields_migration_started?() ->
         join(query, :inner, [l], t in Transaction,
@@ -899,6 +1054,13 @@ defmodule Explorer.Chain.Log do
       true ->
         join(query, :inner, [l], t in Transaction, on: l.transaction_hash == t.hash, as: :transaction)
     end
+  end
+
+  defp join_transaction_by_index_query(query) do
+    join(query, :inner, [l], t in Transaction,
+      on: l.block_number == t.block_number and l.transaction_index == t.index,
+      as: :transaction
+    )
   end
 
   @doc """
@@ -1004,30 +1166,48 @@ defmodule Explorer.Chain.Log do
   """
   @spec address_match_dynamics(Hash.Address.t() | binary()) :: [Ecto.Query.dynamic_expr()]
   def address_match_dynamics(address_hash) do
+    Enum.map(address_match_branches(address_hash), &elem(&1, 0))
+  end
+
+  # The `address_match_dynamics/1` conditions, each one with the `t:storage/0`
+  # of the logs it matches. Without `address_id` while the migration is in
+  # progress, the address has only legacy logs: the importer and the migration
+  # create the mapping before they fill `address_id`.
+  defp address_match_branches(address_hash) do
     cond do
       LogHelper.fill_optimized_fields_migration_finished?() ->
         address_id = AddressIdToAddressHash.hash_to_id(address_hash)
 
-        [address_id_match_dynamic(address_id)]
+        [{address_id_match_dynamic(address_id), :optimized}]
 
       LogHelper.fill_optimized_fields_migration_started?() ->
         address_id = AddressIdToAddressHash.hash_to_id(address_hash)
 
         if address_id do
           [
-            dynamic([l], l.address_id == ^address_id),
-            dynamic([l], is_nil(l.address_id) and l.address_hash == ^address_hash)
+            {dynamic([l], l.address_id == ^address_id), :optimized},
+            {dynamic([l], is_nil(l.address_id) and l.address_hash == ^address_hash), :legacy}
           ]
         else
-          [dynamic([l], l.address_hash == ^address_hash)]
+          [{dynamic([l], l.address_hash == ^address_hash), :legacy}]
         end
 
       true ->
-        [dynamic([l], l.address_hash == ^address_hash)]
+        [{dynamic([l], l.address_hash == ^address_hash), nil}]
     end
   end
 
-  defp address_match_dynamic(address_hash) do
+  @doc """
+  Returns a single condition matching logs of the given address: the
+  `address_match_dynamics/1` conditions combined with `OR`.
+
+  A log that keeps its address in the field the condition doesn't match by
+  gives `NULL` rather than `false`. A condition that is negated should be
+  wrapped in `coalesce(..., false)`, or `NOT` keeps it `NULL` and drops such
+  logs.
+  """
+  @spec address_match_dynamic(Hash.Address.t() | binary()) :: Ecto.Query.dynamic_expr()
+  def address_match_dynamic(address_hash) do
     address_hash
     |> address_match_dynamics()
     |> Enum.reduce(fn match_dynamic, acc -> dynamic([l], ^acc or ^match_dynamic) end)
@@ -1037,10 +1217,11 @@ defmodule Explorer.Chain.Log do
   Builds a logs query for the given address hash, combining one query branch per
   `address_match_dynamics/1` condition with `UNION ALL`.
 
-  `branch_fun` receives an address match condition and must return the complete
-  branch: every filter, join and select has to be applied inside it, since
-  `where/3`, `join/5` and `select/3` applied to a combination query would only
-  affect its first branch.
+  `branch_fun` receives an address match condition, followed by the
+  `t:storage/0` of the logs it matches when the function takes two arguments.
+  It must return the complete branch: every filter, join and select has to be
+  applied inside it, since `where/3`, `join/5` and `select/3` applied to a
+  combination query would only affect its first branch.
 
   `paging_fun` applies the ordering and the limit. It is applied to every branch
   and then to the whole combination, so that each branch stays an ordered index
@@ -1053,14 +1234,21 @@ defmodule Explorer.Chain.Log do
   """
   @spec address_match_union_query(
           Hash.Address.t() | binary(),
-          (Ecto.Query.dynamic_expr() -> Ecto.Queryable.t()),
+          (Ecto.Query.dynamic_expr() -> Ecto.Queryable.t())
+          | (Ecto.Query.dynamic_expr(), storage() -> Ecto.Queryable.t()),
           (Ecto.Queryable.t() -> Ecto.Queryable.t())
         ) :: Ecto.Query.t()
   def address_match_union_query(address_hash, branch_fun, paging_fun \\ fn query -> query end) do
     branches =
       address_hash
-      |> address_match_dynamics()
-      |> Enum.map(fn address_match_dynamic -> address_match_dynamic |> branch_fun.() |> paging_fun.() end)
+      |> address_match_branches()
+      |> Enum.map(fn
+        {address_match_dynamic, storage} when is_function(branch_fun, 2) ->
+          paging_fun.(branch_fun.(address_match_dynamic, storage))
+
+        {address_match_dynamic, _storage} ->
+          paging_fun.(branch_fun.(address_match_dynamic))
+      end)
 
     case branches do
       [branch] ->
@@ -1166,7 +1354,6 @@ defmodule Explorer.Chain.Log do
         nil ->
           logs
           |> Enum.map(&{&1.block_number, &1.transaction_index})
-          |> Enum.uniq()
           |> Transaction.by_block_number_index_query()
           |> repo.all()
           |> repo.preload(preloads)
@@ -1255,26 +1442,70 @@ defmodule Explorer.Chain.Log do
   Ensures that `first_topic` is populated from `first_topic_id` when needed.
 
   Topic values are loaded from `log_first_topics` in batch for list inputs.
+  With `api?: true`, they are read from the replica.
   """
-  @spec prepare_first_topic(map() | [map()] | nil) :: map() | [map()] | nil
-  def prepare_first_topic(nil), do: nil
+  @spec prepare_first_topic(map() | [map()] | nil, [Chain.api?()]) :: map() | [map()] | nil
+  def prepare_first_topic(logs, options \\ [])
 
-  def prepare_first_topic(logs) when is_list(logs) do
+  def prepare_first_topic(nil, _options), do: nil
+
+  def prepare_first_topic(logs, options) when is_list(logs) do
     first_topics_map =
       logs
       |> Enum.map(& &1.first_topic_id)
       |> Enum.uniq()
       |> Enum.reject(&is_nil/1)
-      |> LogFirstTopic.fetch_by_ids()
+      |> LogFirstTopic.fetch_by_ids(options)
       |> Map.new(&{&1.id, &1.value})
 
     Enum.map(logs, &%{&1 | first_topic: &1.first_topic || first_topics_map[&1.first_topic_id]})
   end
 
-  def prepare_first_topic(log) do
+  def prepare_first_topic(log, options) do
     [log]
-    |> prepare_first_topic()
+    |> prepare_first_topic(options)
     |> List.first()
+  end
+
+  @doc """
+  Restores `data`, `first_topic` and `address_hash` of logs stored in the
+  optimized format, which keeps them only in `compressed_data`,
+  `first_topic_id` and `address_id`.
+
+  Expects logs with all of these fields, such as `t:t/0` structs. A query that
+  selects only some of the fields restores them with `prepare_data/1` and
+  `prepare_first_topic/2`. First topics and address hashes are loaded in batch,
+  from the replica with `api?: true`.
+  """
+  @spec prepare_optimized_fields(map() | [map()] | nil, [Chain.api?()]) :: map() | [map()] | nil
+  def prepare_optimized_fields(logs, options \\ [])
+
+  def prepare_optimized_fields(nil, _options), do: nil
+
+  def prepare_optimized_fields(logs, options) when is_list(logs) do
+    logs
+    |> prepare_data()
+    |> prepare_first_topic(options)
+    |> prepare_address_hash(options)
+  end
+
+  def prepare_optimized_fields(log, options) do
+    [log]
+    |> prepare_optimized_fields(options)
+    |> List.first()
+  end
+
+  defp prepare_address_hash(logs, options) do
+    address_hashes_map =
+      logs
+      |> Enum.filter(&is_nil(&1.address_hash))
+      |> Enum.map(& &1.address_id)
+      |> Enum.uniq()
+      |> Enum.reject(&is_nil/1)
+      |> AddressIdToAddressHash.fetch_by_ids(options)
+      |> Map.new(&{&1.address_id, &1.address_hash})
+
+    Enum.map(logs, &%{&1 | address_hash: &1.address_hash || address_hashes_map[&1.address_id]})
   end
 
   defp preload_addresses_for_not_migrated_logs([], _preloads, _repo), do: []

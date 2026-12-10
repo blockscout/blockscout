@@ -5,11 +5,12 @@ defmodule NFTMediaHandler.MixProject do
   def project do
     [
       app: :nft_media_handler,
-      version: "12.0.4",
+      version: "12.2.0",
       build_path: "../../_build",
       config_path: "../../config/config.exs",
       deps_path: "../../deps",
       lockfile: "../../mix.lock",
+      package: package(),
       elixir: "~> 1.19",
       start_permanent: Mix.env() == :prod,
       deps: deps()
@@ -43,5 +44,13 @@ defmodule NFTMediaHandler.MixProject do
     else
       deps ++ [{:indexer, in_umbrella: true}]
     end
+  end
+
+  defp package do
+    [
+      maintainers: ["Blockscout"],
+      licenses: ["Blockscout Software Licence"],
+      links: %{"GitHub" => "https://github.com/blockscout/blockscout"}
+    ]
   end
 end

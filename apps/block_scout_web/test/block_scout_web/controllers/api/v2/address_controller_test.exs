@@ -18,6 +18,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
     Block,
     InternalTransaction,
     Log,
+    PendingOperationsHelper,
     Token,
     Token.Instance,
     TokenTransfer,
@@ -363,7 +364,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
              } = json_response
     end
 
-    test "get minimal_proxy contract shows is_verified true", %{conn: conn} do
+    test "get minimal_proxy contract shows is_verified false", %{conn: conn} do
       implementation_contract = insert(:smart_contract, contract_code_md5: "abc")
 
       proxy_address = insert(:contract_address)
@@ -385,7 +386,8 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
       json_response = json_response(request, 200)
 
-      assert json_response["is_verified"] == true
+      # minimal_proxy is detected by a partial bytecode match, so it is not treated as verified
+      assert json_response["is_verified"] == false
       assert json_response["proxy_type"] == "minimal_proxy"
     end
 
@@ -2025,7 +2027,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
       token_transfers =
         for i <- tt do
-          %TokenTransfer{i | token_ids: [id], amount: Decimal.new(1275)}
+          %{i | token_ids: [id], amount: Decimal.new(1275)}
         end
 
       request = get(conn, "/api/v2/addresses/#{address.hash}/token-transfers")
@@ -2088,7 +2090,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
       token_transfers =
         for i <- 0..50 do
-          %TokenTransfer{tt | token_ids: [i], amount: i}
+          %{tt | token_ids: [i], amount: i}
         end
 
       filter = %{"type" => "ERC-1155", "filter" => "to"}
@@ -2132,7 +2134,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
       token_transfers_1 =
         for i <- 0..24 do
-          %TokenTransfer{tt_1 | token_ids: [i], amount: i}
+          %{tt_1 | token_ids: [i], amount: i}
         end
 
       transaction_2 = insert(:transaction, input: "0xabcd010203040506") |> with_block()
@@ -2151,7 +2153,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
       token_transfers_2 =
         for i <- 25..49 do
-          %TokenTransfer{tt_2 | token_ids: [i], amount: i}
+          %{tt_2 | token_ids: [i], amount: i}
         end
 
       tt_3 =
@@ -2197,7 +2199,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
       token_transfers_1 =
         for i <- 0..24 do
-          %TokenTransfer{tt_1 | token_ids: [i], amount: i}
+          %{tt_1 | token_ids: [i], amount: i}
         end
 
       transaction_2 = insert(:transaction, input: "0xabcd010203040506") |> with_block()
@@ -2216,7 +2218,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
       token_transfers_2 =
         for i <- 25..50 do
-          %TokenTransfer{tt_2 | token_ids: [i], amount: i}
+          %{tt_2 | token_ids: [i], amount: i}
         end
 
       request = get(conn, "/api/v2/addresses/#{address.hash}/token-transfers")
@@ -2385,6 +2387,105 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       request = get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions")
 
       assert response = json_response(request, 200)
+      assert response["meta"]["status"] == 2
+
+      assert response["meta"]["message"] ==
+               "Some internal transactions within this block range have not yet been processed"
+    end
+
+    test "tolerates pending blocks within the chain head tolerance on the first page", %{conn: conn} do
+      address = insert(:address)
+
+      block = insert(:block)
+      insert_address_internal_transaction(address, block)
+
+      # the pending block lies between the two returned internal transactions, inside the
+      # tolerance window, so it is ignored
+      pending_block = insert(:block, number: block.number + 1)
+      insert(:pending_block_operation, block_hash: pending_block.hash, block_number: pending_block.number)
+      insert_address_internal_transaction(address, insert(:block, number: block.number + 2))
+      insert(:block, number: block.number + pending_head_tolerance())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions")
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 2
+      assert response["meta"]["status"] == 1
+      assert is_nil(response["meta"]["message"])
+    end
+
+    test "returns pending status for a pending block exactly tolerance blocks behind the chain head", %{conn: conn} do
+      address = insert(:address)
+
+      block = insert(:block)
+      insert_address_internal_transaction(address, block)
+
+      # the pending block is above the newest returned internal transaction, but it is not
+      # inside the tolerance window, so the open-ended first page still covers it
+      pending_block = insert(:block, number: block.number + 1)
+      insert(:pending_block_operation, block_hash: pending_block.hash, block_number: pending_block.number)
+      insert(:block, number: pending_block.number + pending_head_tolerance())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions")
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 1
+      assert response["meta"]["status"] == 2
+
+      assert response["meta"]["message"] ==
+               "Some internal transactions within this block range have not yet been processed"
+
+      # a following page is bounded by its paging parameters, so only its own block range is checked
+      request =
+        get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions", %{
+          "block_number" => "#{pending_block.number}",
+          "transaction_index" => "0",
+          "index" => "0"
+        })
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 1
+      assert response["meta"]["status"] == 1
+      assert is_nil(response["meta"]["message"])
+    end
+
+    test "checks only the block range of the first page when tolerance is disabled", %{conn: conn} do
+      configuration = Application.get_env(:explorer, PendingOperationsHelper)
+
+      Application.put_env(
+        :explorer,
+        PendingOperationsHelper,
+        Keyword.put(configuration, :internal_transactions_pending_head_tolerance, 0)
+      )
+
+      on_exit(fn -> Application.put_env(:explorer, PendingOperationsHelper, configuration) end)
+
+      address = insert(:address)
+
+      block = insert(:block)
+      insert_address_internal_transaction(address, block)
+
+      # a pending block above the page is outside the checked range
+      pending_block = insert(:block, number: block.number + 1)
+      insert(:pending_block_operation, block_hash: pending_block.hash, block_number: pending_block.number)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions")
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 1
+      assert response["meta"]["status"] == 1
+      assert is_nil(response["meta"]["message"])
+
+      # a pending block inside the page is reported even right at the chain head. The pending
+      # block lies between two returned internal transactions rather than holding one, since
+      # with block-level pending operations the internal transactions of a pending block are
+      # not returned at all
+      insert_address_internal_transaction(address, insert(:block, number: pending_block.number + 1))
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions")
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 2
       assert response["meta"]["status"] == 2
 
       assert response["meta"]["message"] ==
@@ -3574,6 +3675,39 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                  }
                ]
              } = json_response
+    end
+
+    test "paginates tokens with balances close to the uint256 maximum", %{conn: conn} do
+      address = insert(:address)
+      max_uint256 = Bitwise.bsl(1, 256) - 1
+
+      ctbs_erc_721 =
+        for offset <- 50..0//-1 do
+          token = insert(:token, type: "ERC-721")
+
+          insert(:address_current_token_balance_with_token_id_and_fixed_token_type,
+            address: address,
+            token_type: "ERC-721",
+            token_id: nil,
+            token_contract_address_hash: token.contract_address_hash,
+            value: max_uint256 - offset
+          )
+          |> Repo.preload([:token])
+        end
+
+      filter = %{"type" => "ERC-721"}
+      request = get(conn, "/api/v2/addresses/#{address.hash}/tokens", filter)
+      assert response = json_response(request, 200)
+
+      assert %{"value" => value} = response["next_page_params"]
+      assert value |> to_string() |> String.length() == 78
+
+      request_2nd_page =
+        get(conn, "/api/v2/addresses/#{address.hash}/tokens", Map.merge(response["next_page_params"], filter))
+
+      assert response_2nd_page = json_response(request_2nd_page, 200)
+
+      check_paginated_response(response, response_2nd_page, ctbs_erc_721)
     end
 
     test "get tokens", %{conn: conn} do
@@ -4927,6 +5061,33 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       check_paginated_response(response, response_2nd_page, token_instances)
     end
 
+    test "paginates ERC-721 nft with token ids close to the uint256 maximum", %{conn: conn, endpoint: endpoint} do
+      address = insert(:address)
+      erc_721_token = insert(:token, type: "ERC-721")
+      max_uint256 = Bitwise.bsl(1, 256) - 1
+
+      token_instances =
+        for offset <- 50..0//-1 do
+          insert(:token_instance,
+            owner_address_hash: address.hash,
+            token_contract_address_hash: erc_721_token.contract_address_hash,
+            token_id: max_uint256 - offset
+          )
+          |> Repo.preload([:token])
+        end
+
+      request = get(conn, endpoint.(address.hash))
+      assert response = json_response(request, 200)
+
+      assert %{"token_id" => token_id} = response["next_page_params"]
+      assert token_id |> to_string() |> String.length() == 78
+
+      request_2nd_page = get(conn, endpoint.(address.hash), response["next_page_params"])
+      assert response_2nd_page = json_response(request_2nd_page, 200)
+
+      check_paginated_response(response, response_2nd_page, token_instances)
+    end
+
     test "next_page_params does not leak original type filter", %{conn: conn, endpoint: endpoint} do
       address = insert(:address)
 
@@ -4947,7 +5108,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
             token_contract_address_hash: token.contract_address_hash
           )
 
-        %Instance{ti | current_token_balance: ctb}
+        %{ti | current_token_balance: ctb}
       end
 
       response =
@@ -4983,7 +5144,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
               token_contract_address_hash: token.contract_address_hash
             )
 
-          %Instance{ti | current_token_balance: current_token_balance}
+          %{ti | current_token_balance: current_token_balance}
         end
         |> Enum.sort_by(&{&1.token_contract_address_hash, &1.token_id}, :desc)
 
@@ -5019,7 +5180,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
               token_contract_address_hash: token.contract_address_hash
             )
 
-          %Instance{ti | current_token_balance: current_token_balance}
+          %{ti | current_token_balance: current_token_balance}
         end
         |> Enum.sort_by(&{&1.token_contract_address_hash, &1.token_id}, :desc)
 
@@ -5069,7 +5230,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
               token_contract_address_hash: token.contract_address_hash
             )
 
-          %Instance{ti | current_token_balance: current_token_balance}
+          %{ti | current_token_balance: current_token_balance}
         end
         |> Enum.sort_by(&{&1.token_contract_address_hash, &1.token_id}, :desc)
 
@@ -5129,7 +5290,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
               token_contract_address_hash: token.contract_address_hash
             )
 
-          %Instance{ti | current_token_balance: current_token_balance}
+          %{ti | current_token_balance: current_token_balance}
         end
         |> Enum.sort_by(&{&1.token_contract_address_hash, &1.token_id}, :desc)
 
@@ -5326,7 +5487,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       token = insert(:token, type: "ERC-1155")
@@ -5350,7 +5511,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       token = insert(:token, type: "ERC-404")
@@ -5374,7 +5535,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       request =
@@ -5450,7 +5611,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       token = insert(:token, type: "ERC-1155")
@@ -5475,7 +5636,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       token = insert(:token, type: "ERC-404")
@@ -5500,7 +5661,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       request =
@@ -5574,7 +5735,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       token = insert(:token, type: "ERC-1155")
@@ -5598,7 +5759,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       token = insert(:token, type: "ERC-404")
@@ -5622,7 +5783,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       request = conn |> get("/api/v2/addresses/#{address.hash}/nft/collections", %{type: "ERC-721"})
@@ -5671,7 +5832,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       token = insert(:token, type: "ERC-1155")
@@ -5697,7 +5858,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       token = insert(:token, type: "ERC-404")
@@ -5723,7 +5884,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           )
           |> Repo.preload([:token])
 
-        %Instance{ti | current_token_balance: current_token_balance}
+        %{ti | current_token_balance: current_token_balance}
       end
 
       request = conn |> get("/api/v2/addresses/#{address.hash}/nft/collections", %{type: "ERC-721"})
@@ -5797,7 +5958,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                 )
                 |> Repo.preload([:token])
 
-              %Instance{ti | current_token_balance: current_token_balance}
+              %{ti | current_token_balance: current_token_balance}
             end
             |> Enum.sort_by(&{&1.token_contract_address_hash, &1.token_id}, :desc)
 
@@ -5843,7 +6004,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                 )
                 |> Repo.preload([:token])
 
-              %Instance{ti | current_token_balance: current_token_balance}
+              %{ti | current_token_balance: current_token_balance}
             end
             |> Enum.sort_by(& &1.token_id, :desc)
 
@@ -5890,7 +6051,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                 )
                 |> Repo.preload([:token])
 
-              %Instance{ti | current_token_balance: current_token_balance}
+              %{ti | current_token_balance: current_token_balance}
             end
             |> Enum.sort_by(& &1.token_id, :desc)
 
@@ -5922,7 +6083,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                 )
                 |> Repo.preload([:token])
 
-              %Instance{ti | current_token_balance: current_token_balance}
+              %{ti | current_token_balance: current_token_balance}
             end
             |> Enum.sort_by(& &1.token_id, :desc)
 
@@ -5979,7 +6140,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                 )
                 |> Repo.preload([:token])
 
-              %Instance{ti | current_token_balance: current_token_balance}
+              %{ti | current_token_balance: current_token_balance}
             end
             |> Enum.sort_by(& &1.token_id, :desc)
 
@@ -6011,7 +6172,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                 )
                 |> Repo.preload([:token])
 
-              %Instance{ti | current_token_balance: current_token_balance}
+              %{ti | current_token_balance: current_token_balance}
             end
             |> Enum.sort_by(& &1.token_id, :desc)
 
@@ -6245,6 +6406,25 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
     end
   end
 
+  defp pending_head_tolerance do
+    Application.get_env(:explorer, PendingOperationsHelper)[:internal_transactions_pending_head_tolerance]
+  end
+
+  defp insert_address_internal_transaction(address, block) do
+    transaction =
+      :transaction
+      |> insert()
+      |> with_block(block)
+
+    insert(:internal_transaction,
+      transaction: transaction,
+      index: 1,
+      block_number: block.number,
+      transaction_index: transaction.index,
+      from_address: address
+    )
+  end
+
   defp compare_item(%Address{} = address, json) do
     assert Address.checksum(address.hash) == json["hash"]
     assert to_string(address.transactions_count) == json["transactions_count"]
@@ -6328,7 +6508,14 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
   end
 
   defp compare_item(%Withdrawal{} = withdrawal, json) do
-    assert withdrawal.index == json["index"]
+    assert expected_withdrawal_index(withdrawal) == json["index"]
+  end
+
+  if @chain_type == :bera do
+    # on Bera chain type the index is a decimal rendered as a string
+    defp expected_withdrawal_index(withdrawal), do: to_string(withdrawal.index)
+  else
+    defp expected_withdrawal_index(withdrawal), do: withdrawal.index
   end
 
   defp compare_item(%Instance{token: %Token{} = token} = instance, json) do

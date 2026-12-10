@@ -21,7 +21,7 @@ defmodule Explorer.Mixfile do
       lockfile: "../../mix.lock",
       package: package(),
       start_permanent: Mix.env() == :prod,
-      version: "12.0.4",
+      version: "12.2.0",
       elixirc_options: [
         no_warn_undefined: [
           BlockScoutWeb.Routers.WebRouter.Helpers,
@@ -76,7 +76,7 @@ defmodule Explorer.Mixfile do
       {:comeonin, "~> 5.3"},
       # For Absinthe to load data in batches
       {:dataloader, "~> 2.0.0"},
-      {:decimal, "~> 2.0"},
+      {:decimal, "~> 3.0"},
       {:dialyxir, "~> 1.1", only: [:dev, :test], runtime: false},
       # `override: true` for `ex_machina` compatibility
       {:ecto, "~> 3.3", override: true},
@@ -93,7 +93,7 @@ defmodule Explorer.Mixfile do
       {:junit_formatter, ">= 0.0.0", only: [:test], runtime: false},
       {:libcluster, "~> 3.5"},
       # Log errors and application output to separate files
-      {:logger_file_backend, "~> 0.0.10"},
+      {:logger_file_backend, "~> 0.1.1"},
       {:logger_json, "~> 7.0"},
       {:math, "~> 0.7.0"},
       # `mock` pins `meck ~> 0.9.2`, which fails to compile on OTP 29 (bare `catch`
@@ -109,7 +109,7 @@ defmodule Explorer.Mixfile do
       {:prometheus_ex, "~> 5.1.0", override: true},
       # bypass optional dependency
       {:plug_cowboy, "~> 2.2", only: [:dev, :test]},
-      {:que, "~> 0.12.0"},
+      {:que, "~> 0.13.0"},
       {:sobelow, ">= 0.7.0", only: [:dev, :test], runtime: false},
       # Tracing
       {:spandex, "~> 3.0"},
@@ -120,9 +120,11 @@ defmodule Explorer.Mixfile do
       # Attach `:prometheus_ecto` to `:ecto`
       {:telemetry, "~> 1.4.1"},
       # `Timex.Duration` for `Explorer.Chain.Cache.Counters.AverageBlockTime.average_block_time/0`
-      {:timex, "~> 3.7.1"},
+      {:timex, "~> 4.0.0"},
+      # Validation of the Superchain config file content
+      {:toml, "~> 0.7"},
       {:con_cache, "~> 1.0"},
-      {:tesla, "~> 1.22.0"},
+      {:tesla, "~> 1.23.0"},
       {:cbor, "~> 1.0"},
       {:cloak_ecto, "~> 1.3.0"},
       {:redix, "~> 1.1"},

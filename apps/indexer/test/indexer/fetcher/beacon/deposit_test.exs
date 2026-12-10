@@ -3,18 +3,19 @@ defmodule Indexer.Fetcher.Beacon.DepositTest do
   use EthereumJSONRPC.Case
   use Explorer.DataCase, async: false
 
-  import ExUnit.CaptureLog, only: [capture_log: 1]
   import Mox
-  import Ecto.Query
-
-  alias Explorer.Chain.Beacon.Deposit
-  alias Indexer.Fetcher.Beacon.Deposit.Supervisor, as: DepositSupervisor
-  alias Indexer.Fetcher.Beacon.Deposit, as: DepositFetcher
 
   setup :verify_on_exit!
   setup :set_mox_global
 
   if Application.compile_env(:explorer, :chain_type) == :ethereum do
+    import ExUnit.CaptureLog, only: [capture_log: 1]
+    import Ecto.Query
+
+    alias Explorer.Chain.Beacon.Deposit
+    alias Indexer.Fetcher.Beacon.Deposit.Supervisor, as: DepositSupervisor
+    alias Indexer.Fetcher.Beacon.Deposit, as: DepositFetcher
+
     setup do
       initial_supervisor_env = Application.get_env(:indexer, DepositSupervisor)
       initial_chain_id = Application.get_env(:indexer, :chain_id)
@@ -341,6 +342,46 @@ defmodule Indexer.Fetcher.Beacon.DepositTest do
                  %Deposit{transaction_hash: ^log_b_transaction_hash}
                ] =
                  Repo.all(from(d in Deposit, order_by: [asc: :index]))
+      end
+
+      test "processes logs stored with `compressed_data` only" do
+        state = Map.put(@state, :batch_size, 5)
+
+        deposit_contract_address = insert(:address, hash: "0x00000000219ab540356cbb839cbe05303d7705fa")
+
+        transaction_a = insert(:transaction) |> with_block()
+
+        # `data` is `NULL` for logs imported by v12+, the payload is in `compressed_data` only
+        log_a =
+          insert(:beacon_deposit_log,
+            address: deposit_contract_address,
+            deposit_index: 0,
+            transaction: transaction_a,
+            block: transaction_a.block,
+            data: nil
+          )
+
+        transaction_b = insert(:transaction) |> with_block()
+
+        log_b =
+          insert(:beacon_deposit_log,
+            address: deposit_contract_address,
+            deposit_index: 1,
+            transaction: transaction_b,
+            block: transaction_b.block,
+            data: nil
+          )
+
+        DepositFetcher.handle_info(:process_logs, state)
+
+        log_a_transaction_hash = log_a.transaction_hash
+        log_b_transaction_hash = log_b.transaction_hash
+
+        # deposit indexes are decoded from the log payload
+        assert [
+                 %Deposit{index: 0, transaction_hash: ^log_a_transaction_hash},
+                 %Deposit{index: 1, transaction_hash: ^log_b_transaction_hash}
+               ] = Repo.all(from(d in Deposit, order_by: [asc: :index]))
       end
 
       test "fallbacks to fetch data from the node when non-sequential logs are detected (logs starts not from 0, between batches)",

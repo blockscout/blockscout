@@ -9,6 +9,8 @@ defmodule BlockScoutWeb.API.V2.Helper do
   alias Explorer.Chain.{Address, Address.Reputation}
   alias Explorer.Chain.SmartContract.Proxy
   alias Explorer.Chain.Transaction.History.TransactionStats
+  alias Explorer.Market
+  alias Explorer.Market.Token
 
   import BlockScoutWeb.Account.AuthController, only: [current_user: 1]
   import BlockScoutWeb.Models.GetAddressTags, only: [get_address_tags: 3]
@@ -158,9 +160,11 @@ defmodule BlockScoutWeb.API.V2.Helper do
       end
   end
 
-  # We treat contracts with minimal proxy or similar standards as verified if all their implementations are verified
+  # We treat contracts with minimal proxy or similar standards as verified if all their implementations are verified.
+  # Only proxy types whose resolvers match the whole executable bytecode are listed here: `:minimal_proxy` is
+  # detected by a partial bytecode match, so the rest of its code is unknown and it can't be considered verified.
   defp verified_as_proxy?(%{proxy_type: proxy_type, names: names})
-       when proxy_type in [:eip1167, :eip7702, :clone_with_immutable_arguments, :erc7760, :minimal_proxy] do
+       when proxy_type in [:eip1167, :eip7702, :clone_with_immutable_arguments, :erc7760] do
     !Enum.empty?(names) && Enum.all?(names)
   end
 
@@ -291,4 +295,68 @@ defmodule BlockScoutWeb.API.V2.Helper do
       inner_map -> Map.get(inner_map, key2)
     end
   end
+
+  @doc """
+    Loads the native coin exchange rates for the dates of the given timestamps
+    with a single query.
+
+    Timestamps of the current UTC date are skipped, since the market history has
+    no closing price for a date that is not over yet.
+
+    ## Parameters
+    - `timestamps`: The timestamps (e.g. block timestamps) to load the rates for.
+      `nil` items are ignored.
+
+    ## Returns
+    A map from a date to the exchange rate at that date. Dates without market
+    history have no entry.
+  """
+  @spec historic_exchange_rates([DateTime.t() | nil]) :: %{Date.t() => Token.t()}
+  def historic_exchange_rates(timestamps) do
+    today = Date.utc_today()
+
+    timestamps
+    |> Enum.filter(&historic_exchange_rate_available?(&1, today))
+    |> Enum.map(&DateTime.to_date/1)
+    |> Enum.uniq()
+    |> Market.get_coin_exchange_rates_at_dates(api?: true)
+  end
+
+  @doc """
+    Gets the native coin exchange rate at the date of the given timestamp.
+
+    ## Parameters
+    - `timestamp`: The timestamp to get the rate for.
+    - `historic_exchange_rates`: The rates preloaded with
+      `historic_exchange_rates/1`, or `nil` to query the rate of this single
+      timestamp.
+
+    ## Returns
+    The fiat value of the native coin, or `nil` if the timestamp is `nil`, is of
+    the current UTC date or there is no market history for its date.
+  """
+  @spec historic_exchange_rate(DateTime.t() | nil, %{Date.t() => Token.t()} | nil) :: Decimal.t() | nil
+  def historic_exchange_rate(nil, _historic_exchange_rates), do: nil
+
+  def historic_exchange_rate(timestamp, nil) do
+    if historic_exchange_rate_available?(timestamp, Date.utc_today()) do
+      Market.get_coin_exchange_rate_at_date(timestamp, api?: true).fiat_value
+    end
+  end
+
+  def historic_exchange_rate(timestamp, historic_exchange_rates) do
+    # Do not rely on the preloaded map to contain only the dates that are over.
+    with true <- historic_exchange_rate_available?(timestamp, Date.utc_today()),
+         %{fiat_value: fiat_value} <- Map.get(historic_exchange_rates, DateTime.to_date(timestamp)) do
+      fiat_value
+    else
+      _ -> nil
+    end
+  end
+
+  # The closing price of a date is final only when the date is over (in UTC).
+  defp historic_exchange_rate_available?(%DateTime{} = timestamp, today),
+    do: Date.before?(DateTime.to_date(timestamp), today)
+
+  defp historic_exchange_rate_available?(_timestamp, _today), do: false
 end

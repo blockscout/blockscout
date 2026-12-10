@@ -1,5 +1,174 @@
 # Changelog
 
+## 12.2.0
+
+### 🚀 Features
+
+- Add historic and current exchange rates to user operations API ([#15176](https://github.com/blockscout/blockscout/issues/15176))
+- Broadcast full transactions on websocket feed topics ([#15175](https://github.com/blockscout/blockscout/issues/15175))
+- Account for burn address balances in token supply ([#15089](https://github.com/blockscout/blockscout/issues/15089))
+- Add Bera chain type ([#15126](https://github.com/blockscout/blockscout/issues/15126))
+- Import blocks with EIP-8430 transactions ([#15052](https://github.com/blockscout/blockscout/issues/15052))
+
+### 🐛 Bug Fixes
+
+- Refresh total supply after on-demand burn address balance backfill ([#15203](https://github.com/blockscout/blockscout/pull/15203))
+- Bound the scan of unchecked blocks in empty blocks sanitizer ([#15201](https://github.com/blockscout/blockscout/pull/15201))
+- Fix chain type CI failures for stability, rsk and zksync ([#15199](https://github.com/blockscout/blockscout/pull/15199))
+- Prefer SystemConfig batcherHash over Superchain genesis batcher ([#15197](https://github.com/blockscout/blockscout/pull/15197))
+- Parse OP withdrawals nonce paging cursor as integer ([#15196](https://github.com/blockscout/blockscout/pull/15196))
+- Discover contract creation data on demand before eth-bytecode-db verification ([#14809](https://github.com/blockscout/blockscout/pull/14809))
+- Handle payload-less WebSocket ping and pong frames ([#15148](https://github.com/blockscout/blockscout/issues/15148))
+- Skip post-merge PoS blocks in Clique block transformer ([#15150](https://github.com/blockscout/blockscout/issues/15150))
+- Mark contract creation transactions when address already has code ([#15173](https://github.com/blockscout/blockscout/issues/15173))
+- Do not queue ERC-7984 token balances for fetching ([#15170](https://github.com/blockscout/blockscout/issues/15170))
+- Withdrawals paging by index-only cursor on Bera chain type ([#15163](https://github.com/blockscout/blockscout/issues/15163))
+- Token search on 20-char names; Geth tracer and misc cleanups ([#15111](https://github.com/blockscout/blockscout/issues/15111))
+- Return no signed authorizations for a pending transaction ([#15104](https://github.com/blockscout/blockscout/issues/15104))
+- Keep type and fee fields of transactions after a reorg ([#15095](https://github.com/blockscout/blockscout/issues/15095))
+- Handle empty gameCount() response in OP DisputeGame fetcher ([#15109](https://github.com/blockscout/blockscout/issues/15109))
+- Treat incomplete trace batch responses as errors for all variants ([#15100](https://github.com/blockscout/blockscout/issues/15100))
+- Treat incomplete Geth trace batch responses as errors ([#15091](https://github.com/blockscout/blockscout/issues/15091))
+- Apply direction filter in address internal transactions CSV export ([#15090](https://github.com/blockscout/blockscout/issues/15090))
+- Do not broadcast a coin balance again when it is refetched with the same value ([#15087](https://github.com/blockscout/blockscout/issues/15087))
+- Sanitize ERC-404 tokens indexed as ERC-721/ERC-20 ([#15062](https://github.com/blockscout/blockscout/issues/15062))
+- Do not skip blocks in coin balances compactor on pending transaction operations ([#15081](https://github.com/blockscout/blockscout/issues/15081))
+- Import coin balances when a block timestamp can't be fetched ([#15079](https://github.com/blockscout/blockscout/issues/15079))
+- Add ENS and metadata to WebSocket transactions and token transfers ([#15059](https://github.com/blockscout/blockscout/issues/15059))
+- Set primary address name on contract re-verification ([#15058](https://github.com/blockscout/blockscout/issues/15058))
+
+### ⚡ Performance
+
+- Serve sorted smart-contracts list from verified addresses indexes ([#15171](https://github.com/blockscout/blockscout/issues/15171))
+- Fetch nephew blocks without transactions in UnclesWithoutIndex ([#15153](https://github.com/blockscout/blockscout/issues/15153))
+- Serve /api/v2/tokens list from two partial tokens indexes ([#15146](https://github.com/blockscout/blockscout/issues/15146))
+- Compact unchanged coin balance rows ([#15065](https://github.com/blockscout/blockscout/issues/15065), [#15181](https://github.com/blockscout/blockscout/pull/15181), [#15182](https://github.com/blockscout/blockscout/pull/15182))
+- Skip unchanged rows in address_coin_balances_daily upsert ([#15078](https://github.com/blockscout/blockscout/issues/15078))
+- Push down paging cursor in coin balance history query ([#15063](https://github.com/blockscout/blockscout/issues/15063))
+
+### ⚙️ Miscellaneous Tasks
+
+- Publish DB schema with SchemaSpy on release ([#15206](https://github.com/blockscout/blockscout/pull/15206))
+- Use explicit step for descending ranges in MissingBlockRange ([#15174](https://github.com/blockscout/blockscout/issues/15174))
+- Reduce number of indexer CI warnings ([#15169](https://github.com/blockscout/blockscout/issues/15169))
+- Declare project license and check dependency licenses in CI ([#15164](https://github.com/blockscout/blockscout/issues/15164))
+- Lower Credo duplicated-code threshold and dedupe Arbitrum task scheduling ([#15152](https://github.com/blockscout/blockscout/issues/15152))
+- Update vulnerable deps and adapt code to Decimal 3 ([#15151](https://github.com/blockscout/blockscout/issues/15151))
+- Remove Optimism interop messages ([#15144](https://github.com/blockscout/blockscout/issues/15144))
+- Auto close prs with no cla signed ([#15139](https://github.com/blockscout/blockscout/issues/15139))
+- Refactor runtime user setup in Dockerfiles ([#15143](https://github.com/blockscout/blockscout/issues/15143))
+- Remove neon chain type ([#15138](https://github.com/blockscout/blockscout/issues/15138))
+- Refactor release tasks and remove unused Distillery config ([#15137](https://github.com/blockscout/blockscout/issues/15137))
+- AddressIdToAddressHash in-memory cache ([#15064](https://github.com/blockscout/blockscout/issues/15064), [#15202](https://github.com/blockscout/blockscout/pull/15202))
+- Refactor market source helpers ([#15135](https://github.com/blockscout/blockscout/issues/15135))
+- Refactor IPFS link validation in token metadata retriever ([#15130](https://github.com/blockscout/blockscout/issues/15130))
+- Refactor reCAPTCHA disabled flag handling in CSV export ([#15129](https://github.com/blockscout/blockscout/issues/15129))
+- Refactor gettxinfo RPC API endpoint ([#15128](https://github.com/blockscout/blockscout/issues/15128))
+- Skip code lookup for empty-init creates in Geth JS tracer
+- Rewrite gas encoding in Geth JS tracer
+- Actualize READMEs and minor corrections ([#15102](https://github.com/blockscout/blockscout/issues/15102))
+
+### New ENV variables
+
+| Variable                                            | Description                                                                                                                                                                                     | Parameters                                                          |
+|-----------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------|
+| `DISABLE_TRANSACTION_BROADCAST_ENRICHMENT`              | If `true`, disables ENS and metadata enrichment for transaction and token-transfer WebSocket broadcasts. Implemented in [#15059](https://github.com/blockscout/blockscout/pull/15059).                                                                                                                                                                                                                                                            | Version: v12.2.0\+ <br />Default: `false` <br />Applications: API                                                                                                                                                                                                                                                                                                                  |
+| `TRANSACTION_BROADCAST_TYPE`                            | Type of data sent in transaction socket events. May be `count` for transaction counts or `transaction` for full transaction objects on the real-time feed topics. Implemented in [#15175](https://github.com/blockscout/blockscout/pull/15175).                                                                                                                                                                                                  | Version: v12.2.0\+ <br />Default: `count` <br />Applications: API                                                                                                                                                                                                                                                                                                                 |
+| `TRANSACTION_BROADCAST_BATCH_SIZE`                      | Maximum number of transactions in each real-time transaction feed WebSocket message. Implemented in [#15175](https://github.com/blockscout/blockscout/pull/15175).                                                                                                                                                                                                                                                                                  | Version: v12.2.0\+ <br />Default: `100` <br />Applications: API                                                                                                                                                                                                                                                                                                                   |
+| `INDEXER_DISABLE_COIN_BALANCES_COMPACTOR`                     | If `true`, disables the coin balances compactor. Implemented in [#15065](https://github.com/blockscout/blockscout/pull/15065).                                                                                                                                                                                                                                                                                                                                                                                                     | Version: v12.2.0\+ <br />Default: `false` <br />Applications: Indexer                                         |
+| `INDEXER_COIN_BALANCES_COMPACTOR_BATCH_SIZE`                   | Number of blocks processed by the coin balances compactor in one batch. Implemented in [#15065](https://github.com/blockscout/blockscout/pull/15065).                                                                                                                                                                                                                                                                                                                                                                              | Version: v12.2.0\+ <br />Default: `100` <br />Applications: Indexer                                           |
+| `INDEXER_COIN_BALANCES_COMPACTOR_INTERVAL`                     | Pause between the batches of the coin balances compactor. [Time format](/setup/env-variables/backend-env-variables#time-format). Implemented in [#15065](https://github.com/blockscout/blockscout/pull/15065).                                                                                                                                                                                                                                                                                                                    | Version: v12.2.0\+ <br />Default: `100ms` <br />Applications: Indexer                                            |
+| `INDEXER_COIN_BALANCES_COMPACTOR_HEAD_OFFSET`                  | Number of blocks below the chain head that the compactor leaves alone. Cannot be set below `1000`. Implemented in [#15065](https://github.com/blockscout/blockscout/pull/15065).                                                                                                                                                                                                                                                                                                                                                 | Version: v12.2.0\+ <br />Default: `1000` <br />Applications: Indexer                                           |
+| `MIGRATION_SANITIZE_ERC404_TOKENS_ENABLED` | Enables the migration that identifies and corrects ERC-404 tokens previously indexed as ERC-20 or ERC-721. Implemented in [#15062](https://github.com/blockscout/blockscout/pull/15062). | Version: v12.2.0\+ <br />Default: `false` <br />Applications: Indexer |
+| `MIGRATION_SANITIZE_ERC404_TOKENS_BATCH_SIZE` | Number of ERC-404 candidate tokens processed in each batch. Implemented in [#15062](https://github.com/blockscout/blockscout/pull/15062). | Version: v12.2.0\+ <br />Default: `1` <br />Applications: Indexer |
+| `MIGRATION_SANITIZE_ERC404_TOKENS_CONCURRENCY` | Number of ERC-404 candidate token batches processed concurrently. Implemented in [#15062](https://github.com/blockscout/blockscout/pull/15062). | Version: v12.2.0\+ <br />Default: `1` <br />Applications: Indexer |
+| `MIGRATION_SANITIZE_ERC404_TOKENS_TIMEOUT` | Timeout between processing ERC-404 candidate token batches. Follows the [time format](/setup/env-variables/backend-env-variables#time-format). Implemented in [#15062](https://github.com/blockscout/blockscout/pull/15062). | Version: v12.2.0\+ <br />Default: `0s` <br />Applications: Indexer |
+| `MIGRATION_SANITIZE_ERC404_TOKENS_ROWS_BATCH_SIZE` | Number of token transfer and current token balance rows processed in each batch when converting an ERC-404 token. Implemented in [#15062](https://github.com/blockscout/blockscout/pull/15062). | Version: v12.2.0\+ <br />Default: `1000` <br />Applications: Indexer |
+| `MIGRATION_SANITIZE_ERC404_TOKENS_FROM_BLOCK` | First block to search for uncataloged ERC-404 event logs that need to be re-fetched. Implemented in [#15062](https://github.com/blockscout/blockscout/pull/15062). | Version: v12.2.0\+ <br />Default: `0` <br />Applications: Indexer |
+| `CACHE_ADDRESS_ID_MAX_SIZE`                                | Max number of entries in each direction of the `address_hash <-> address_id` cache; `0` disables it. Implemented in [#15064](https://github.com/blockscout/blockscout/pull/15064).                                                                                                                                                                                                       | Version: v12.2.0\+ <br />Default: `1000000` <br />Applications: API, Indexer        |
+
+
+## 12.1.0
+
+### 🚀 Features
+
+- Add MARKET_DEFILLAMA_API_KEY for the DefiLlama market source ([#15030](https://github.com/blockscout/blockscout/issues/15030))
+- Take DisputeGameFactory address from Superchain config and let configured OP values win over SystemConfig getters ([#15015](https://github.com/blockscout/blockscout/issues/15015))
+- Add search by pool id ([#15005](https://github.com/blockscout/blockscout/issues/15005))
+- Support include_zero_value in address internal transactions CSV export ([#15008](https://github.com/blockscout/blockscout/issues/15008))
+- Exclude configured addresses from the top accounts list ([#15007](https://github.com/blockscout/blockscout/issues/15007))
+
+### 🐛 Bug Fixes
+
+- Address internal transactions pending test with block-level pending operations ([#15125](https://github.com/blockscout/blockscout/pull/15125))
+- Handle empty gameCount() response in OP DisputeGame fetcher ([#15109](https://github.com/blockscout/blockscout/pull/15109))
+- Vacuum and reindex token_transfers after EIP-7708 sanitizing ([#15101](https://github.com/blockscout/blockscout/pull/15101))
+- Skip SQL queries in Hot smart-contracts API when the functionality is disabled ([#15088](https://github.com/blockscout/blockscout/pull/15088))
+- Prevent verified source and proxy status from being attributed to contracts with different code ([#15086](https://github.com/blockscout/blockscout/pull/15086))
+- Delete zero-value internal transactions of the border block ([#15051](https://github.com/blockscout/blockscout/issues/15051))
+- Ignore void proofs in OP withdrawal status ([#15049](https://github.com/blockscout/blockscout/issues/15049))
+- Pin validated IP addresses in SafeFetch to prevent DNS rebinding ([#15046](https://github.com/blockscout/blockscout/issues/15046))
+- Allow disabling indexer fetchers with environment variables ([#15039](https://github.com/blockscout/blockscout/issues/15039))
+- Ignore EIP-7708 system address Transfer logs as ERC-20 token transfers ([#15042](https://github.com/blockscout/blockscout/issues/15042))
+- Cast method ids before ContractMethods cache lookup ([#15045](https://github.com/blockscout/blockscout/issues/15045))
+- Handle rpc errors in EmptyBlocksSanitizer ([#15044](https://github.com/blockscout/blockscout/issues/15044))
+- Tolerate pending internal transactions at chain head in API v2 ([#15040](https://github.com/blockscout/blockscout/issues/15040))
+- Validate extension and content of local config files ([#15035](https://github.com/blockscout/blockscout/issues/15035))
+- Limit token instance metadata size before storing it ([#15027](https://github.com/blockscout/blockscout/issues/15027))
+- Prefer FULL match from any source in eth-bytecode-db search-all response ([#15028](https://github.com/blockscout/blockscout/issues/15028))
+- Treat EVM halt errors as contract failures in token metadata fetchers ([#15023](https://github.com/blockscout/blockscout/issues/15023))
+- Limit data processed by PendingTransactionsSanitizer at once ([#15021](https://github.com/blockscout/blockscout/issues/15021))
+- Add missing log fields preparations ([#15019](https://github.com/blockscout/blockscout/issues/15019))
+- Skip scam token filter in advanced filter when tokens are included ([#15020](https://github.com/blockscout/blockscout/issues/15020))
+- Avoid seq scan in address token transfers existence check ([#15018](https://github.com/blockscout/blockscout/issues/15018))
+- Decode revert reasons of contract creations by contract_methods candidates ([#15016](https://github.com/blockscout/blockscout/issues/15016))
+- Fix BufferedTask timer accumulate ([#15013](https://github.com/blockscout/blockscout/issues/15013))
+- Make CryptoCompare an opt-in price history source ([#15012](https://github.com/blockscout/blockscout/issues/15012))
+- Record null rounds hit by the realtime fetcher instead of erroring on Filecoin ([#15011](https://github.com/blockscout/blockscout/issues/15011))
+- Store Arbitrum rollup block confirmations in a dedicated table ([#14940](https://github.com/blockscout/blockscout/issues/14940))
+
+### 🚜 Refactor
+
+- Generate default HeavyDbIndexOperation callbacks in __before_compile__ ([#15017](https://github.com/blockscout/blockscout/issues/15017))
+
+### ⚡ Performance
+
+- Fix new_contracts and missing_archival_token_balances counters query plans ([#15112](https://github.com/blockscout/blockscout/pull/15112))
+- Optimize logs filter by topics ([#15124](https://github.com/blockscout/blockscout/pull/15124))
+- Remove redundant transactions preload in getLogs ([#15029](https://github.com/blockscout/blockscout/issues/15029))
+
+### ⚙️ Miscellaneous Tasks
+
+- Add Contributor Licence Agreement ([#15110](https://github.com/blockscout/blockscout/pull/15110))
+- Update LICENCE to v1.1 ([#15108](https://github.com/blockscout/blockscout/pull/15108))
+- Eliminate compiler warnings in explorer and block_scout_web tests ([#15050](https://github.com/blockscout/blockscout/issues/15050))
+- Stabilize explorer tests ([#15048](https://github.com/blockscout/blockscout/issues/15048))
+- Flaky exchange rate channel test (race with market history cache restart) ([#15057](https://github.com/blockscout/blockscout/issues/15057))
+- Disable Hot smart-contracts functionality by default ([#15034](https://github.com/blockscout/blockscout/issues/15034))
+- Migrate CryptoRank market source to the v3 API ([#15014](https://github.com/blockscout/blockscout/issues/15014))
+- Update Erlang OTP 28 -> 29 ([#15010](https://github.com/blockscout/blockscout/issues/15010))
+- Bump Elixir version to 1.20.5 ([#14994](https://github.com/blockscout/blockscout/issues/14994))
+
+### New ENV variables
+
+| Variable                                            | Description                                                                                                                                                                                     | Parameters                                                          |
+|-----------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|---------------------------------------------------------------------|
+| `INDEXER_DISABLE_CONTRACT_CODE_FETCHER`                       | If `true`, `Indexer.Fetcher.ContractCode` fetcher doesn't run. Implemented in [#15039](https://github.com/blockscout/blockscout/pull/15039).                                                                                                                                                                                                                                                                                                                                                                                    | Version: v12.1.0\+ <br />Default: `false` <br />Applications: Indexer                                      |
+| `INDEXER_DISABLE_CURRENT_TOKEN_BALANCES_FETCHER`              | If `true`, `Indexer.Fetcher.TokenBalance.Current` fetcher doesn't run. Implemented in [#15039](https://github.com/blockscout/blockscout/pull/15039).                                                                                                                                                                                                                                                                                                                                                                             | Version: v12.1.0\+ <br />Default: `false` <br />Applications: Indexer                                      |
+| `INDEXER_DISABLE_PENDING_TRANSACTIONS_SANITIZER`              | If `true`, `Indexer.PendingTransactionsSanitizer` doesn't run. Implemented in [#15039](https://github.com/blockscout/blockscout/pull/15039).                                                                                                                                                                                                                                                                                                                                                                                    | Version: v12.1.0\+ <br />Default: `false` <br />Applications: Indexer                                      |
+| `INDEXER_DISABLE_SIGNED_AUTHORIZATION_STATUS_FETCHER`         | If `true`, `Indexer.Fetcher.SignedAuthorizationStatus` fetcher doesn't run. Implemented in [#15039](https://github.com/blockscout/blockscout/pull/15039).                                                                                                                                                                                                                                                                                                                                                                         | Version: v12.1.0\+ <br />Default: `false` <br />Applications: Indexer                                      |
+| `INDEXER_DISABLE_TOKEN_FETCHER`                               | If `true`, `Indexer.Fetcher.Token` fetcher doesn't run. Implemented in [#15039](https://github.com/blockscout/blockscout/pull/15039).                                                                                                                                                                                                                                                                                                                                                                                            | Version: v12.1.0\+ <br />Default: `false` <br />Applications: Indexer                                      |
+| `INDEXER_DISABLE_TOKEN_UI_MULTIPLIER_UPDATER_FETCHER`         | If `true`, `Indexer.Fetcher.TokenUIMultiplierUpdater` doesn't run. Multiplier changes imported while disabled are not recovered. Implemented in [#15039](https://github.com/blockscout/blockscout/pull/15039).                                                                                                                                                                                                                                                                                                               | Version: v12.1.0\+ <br />Default: `false` <br />Applications: Indexer                                      |
+| `INDEXER_DISABLE_UNCLE_BLOCK_FETCHER`                         | If `true`, `Indexer.Fetcher.UncleBlock` fetcher doesn't run. Implemented in [#15039](https://github.com/blockscout/blockscout/pull/15039).                                                                                                                                                                                                                                                                                                                                                                                       | Version: v12.1.0\+ <br />Default: `false` <br />Applications: Indexer                                      |
+| `INDEXER_DISABLE_UNCLES_WITHOUT_INDEX_FETCHER`                | If `true`, `Indexer.Temporary.UnclesWithoutIndex` fetcher doesn't run. Implemented in [#15039](https://github.com/blockscout/blockscout/pull/15039).                                                                                                                                                                                                                                                                                                                                                                             | Version: v12.1.0\+ <br />Default: `false` <br />Applications: Indexer                                      |
+| `MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_BATCH_SIZE` | Number of EIP-7708 system-address token transfers to delete in each batch. Implemented in [#15042](https://github.com/blockscout/blockscout/pull/15042). | Version: v12.1.0\+ <br />Default: `500` <br />Applications: Indexer |
+| `MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_CONCURRENCY` | Number of parallel batches processing EIP-7708 system-address token transfers. Implemented in [#15042](https://github.com/blockscout/blockscout/pull/15042). | Version: v12.1.0\+ <br />Default: `1` <br />Applications: Indexer |
+| `MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_TIMEOUT` | Timeout between processing batches of EIP-7708 system-address token transfers. Follows the [time format](/setup/env-variables/backend-env-variables#time-format). Implemented in [#15042](https://github.com/blockscout/blockscout/pull/15042). | Version: v12.1.0\+ <br />Default: `0s` <br />Applications: Indexer |
+| `INDEXER_TOKEN_INSTANCE_METADATA_MAX_SIZE`                    | Maximum size in bytes for token instance metadata. The minimum value is `1`; payloads larger than this limit are stored as an error. Implemented in [#15027](https://github.com/blockscout/blockscout/pull/15027).                                                                                                                                                                                                                                                                                                                | Version: v12.1.0\+ <br />Default: `10485760` <br />Applications: Indexer                                     |
+| `MIGRATION_SANITIZE_INCORRECT_WETH_BLOCKS_BATCH_SIZE`            | Number of blocks processed in each range by the incorrect WETH token transfer sanitizer. Implemented in [#14987](https://github.com/blockscout/blockscout/pull/14987).                                                                                                                                                                                               | Version: v12.1.0\+ <br />Default: `10000` <br />Applications: Indexer        |
+| `TOP_ADDRESSES_EXCLUDED_ADDRESSES`                             | Comma-separated list of address hashes to exclude from the Top Accounts list (`/api/v2/addresses` and the old UI accounts page). Invalid addresses cause startup to fail. Implemented in [#15007](https://github.com/blockscout/blockscout/pull/15007). | Version: v12.1.0\+ <br />Default: (empty) <br />Applications: API |
+
+
 ## 12.0.4
 
 ### 🐛 Bug Fixes
@@ -2391,7 +2560,7 @@
 - Add request to /cache/{tx_hash} of transaction interpreter ([#11279](https://github.com/blockscout/blockscout/issues/11279))
 - Switch DB requests from replica to master in case of replica inaccessibility ([#11020](https://github.com/blockscout/blockscout/issues/11020))
 - Add gzip encoding option ([#11292](https://github.com/blockscout/blockscout/issues/11292))
-- Add Stylus verification support ([#11183](https://github.com/blockscout/blockscout/issues/11183))
+- Add Stylus smart-contracts verification support ([#11183](https://github.com/blockscout/blockscout/issues/11183))
 - Multiple json rpc urls ([#10934](https://github.com/blockscout/blockscout/issues/10934))
 - Gas prices with base fee if no transactions ([#11132](https://github.com/blockscout/blockscout/issues/11132))
 - Zilliqa consensus data related to block  ([#10699](https://github.com/blockscout/blockscout/issues/10699))
@@ -4228,7 +4397,7 @@
 - [#7439](https://github.com/blockscout/blockscout/pull/7439) - Define batch size for token balance fetcher via runtime env var
 - [#7298](https://github.com/blockscout/blockscout/pull/7298) - Add changes to support force email verification
 - [#7422](https://github.com/blockscout/blockscout/pull/7422) - Refactor state changes
-- [#7416](https://github.com/blockscout/blockscout/pull/7416) - Add option to disable reCAPTCHA
+- [#7416](https://github.com/blockscout/blockscout/pull/7416) - Allow turning reCAPTCHA off through the `RE_CAPTCHA_DISABLED` env variable
 - [#6694](https://github.com/blockscout/blockscout/pull/6694) - Add withdrawals support (EIP-4895)
 - [#7355](https://github.com/blockscout/blockscout/pull/7355) - Add endpoint for token info import
 - [#7393](https://github.com/blockscout/blockscout/pull/7393) - Realtime fetcher max gap
@@ -6286,7 +6455,7 @@ fixed menu hovers in dark mode desktop view
 - [#2617](https://github.com/blockscout/blockscout/pull/2617) - skip cache update if there are no blocks inserted
 - [#2611](https://github.com/blockscout/blockscout/pull/2611) - fix js dependency vulnerabilities
 - [#2594](https://github.com/blockscout/blockscout/pull/2594) - do not start genesis data fetching periodically
-- [#2590](https://github.com/blockscout/blockscout/pull/2590) - restore backward compatibility with old releases
+- [#2590](https://github.com/blockscout/blockscout/pull/2590) - restore backward support with old releases
 - [#2577](https://github.com/blockscout/blockscout/pull/2577) - Need recompile column in the env vars table
 - [#2574](https://github.com/blockscout/blockscout/pull/2574) - limit request body in json rpc error
 - [#2566](https://github.com/blockscout/blockscout/pull/2566) - upgrade absinthe phoenix
