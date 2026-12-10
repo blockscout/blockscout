@@ -3,7 +3,9 @@ defmodule BlockScoutWeb.API.RPC.EthControllerTest do
   use BlockScoutWeb.ConnCase, async: false
 
   alias Explorer.Chain.Cache.Counters.AverageBlockTime
+  alias Explorer.Chain.Import
   alias Explorer.Repo
+  alias Explorer.Utility.DeferredImportQueue
 
   @first_topic_hex_string_1 "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65"
   @first_topic_hex_string_2 "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -119,6 +121,77 @@ defmodule BlockScoutWeb.API.RPC.EthControllerTest do
                |> json_response(200)
 
       assert %{"result" => [%{"data" => "0x010101"}]} = response
+    end
+
+    test "returns an error when the range has deferred logs", %{conn: conn, api_params: api_params} do
+      address = insert(:address)
+      block = insert(:block, number: 10)
+      transaction = insert(:transaction, from_address: address) |> with_block(block)
+      insert(:log, block: block, block_number: block.number, address: address, transaction: transaction)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [11], Import.timestamps())
+
+      params =
+        params(api_params, [%{"address" => to_string(address.hash), "fromBlock" => "0xa", "toBlock" => "0xb"}])
+
+      assert %{
+               "error" => %{
+                 "code" => -32000,
+                 "message" => "Some logs within this block range have not yet been processed"
+               }
+             } =
+               conn
+               |> post("/api/eth-rpc", params)
+               |> json_response(200)
+
+      # the `latest` tag is resolved to the max consensus block number
+      insert(:block, number: 11)
+      params = params(api_params, [%{"address" => to_string(address.hash), "fromBlock" => "0xa"}])
+
+      assert %{"error" => %{"code" => -32000}} =
+               conn
+               |> post("/api/eth-rpc", params)
+               |> json_response(200)
+
+      # the deferred height is outside of the range
+      params =
+        params(api_params, [%{"address" => to_string(address.hash), "fromBlock" => "0xa", "toBlock" => "0xa"}])
+
+      assert %{"result" => [%{"blockNumber" => "0xa"}]} =
+               conn
+               |> post("/api/eth-rpc", params)
+               |> json_response(200)
+    end
+
+    test "returns an error when the block with the given hash has deferred logs", %{
+      conn: conn,
+      api_params: api_params
+    } do
+      address = insert(:address)
+      block = insert(:block)
+      other_block = insert(:block)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [block.number], Import.timestamps())
+
+      params = params(api_params, [%{"address" => to_string(address.hash), "blockHash" => to_string(block.hash)}])
+
+      assert %{
+               "error" => %{
+                 "code" => -32000,
+                 "message" => "Some logs within this block range have not yet been processed"
+               }
+             } =
+               conn
+               |> post("/api/eth-rpc", params)
+               |> json_response(200)
+
+      params =
+        params(api_params, [%{"address" => to_string(address.hash), "blockHash" => to_string(other_block.hash)}])
+
+      assert %{"result" => []} =
+               conn
+               |> post("/api/eth-rpc", params)
+               |> json_response(200)
     end
 
     test "with a matching address and matching topic", %{conn: conn, api_params: api_params} do

@@ -16,6 +16,8 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
 
   Also, this fetcher contains a common handling function which is also called by the realtime and catchup block fetchers
   (see `fetch_zrc2_token_transfers_and_adapters` code) to handle the ZRC-2 transfer events in catchup and realtime mode.
+  `Indexer.Fetcher.DeferredImportQueue` handles the events of the logs it imports with
+  `fetch_block_zrc2_token_transfers_and_adapters`.
 
   The historic handler goes through the `logs` and `transactions` database tables (in the reverse block number order)
   and fills the `zilliqa_zrc2_token_transfers` and `zilliqa_zrc2_token_adapters` tables. If ZRC-2 token adapter is already known
@@ -137,9 +139,9 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
   @doc """
   Implements the handler loop.
 
-  If we didn't reach the FIRST_BLOCK, get the logs and transactions of the `block_number_to_analyze` block,
-  call the `fetch_zrc2_token_transfers_and_adapters` function for this block, call the
-  `move_zrc2_token_transfers_to_token_transfers` function, and go to the next block (in the reverse order).
+  If we didn't reach the FIRST_BLOCK, call the `fetch_block_zrc2_token_transfers_and_adapters` function
+  for the `block_number_to_analyze` block, call the `move_zrc2_token_transfers_to_token_transfers` function,
+  and go to the next block (in the reverse order).
 
   If we reached the FIRST_BLOCK, we just call the `move_zrc2_token_transfers_to_token_transfers` function
   and go to the next iteration (and so on indefinitely).
@@ -177,20 +179,7 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
           :ok
       end
 
-      transfer_events = [
-        @zrc2_transfer_success_event,
-        @zrc2_transfer_from_success_event,
-        @zrc2_minted_event,
-        @zrc2_burnt_event,
-        TokenTransfer.constant()
-      ]
-
-      logs = Zrc2TokenTransfer.read_block_logs(block_number_to_analyze, transfer_events)
-      transactions = Zrc2TokenTransfer.read_transfer_transactions(logs, @zrc2_transfer_success_event)
-
-      block_numbers_to_analyze = Range.new(block_number_to_analyze, block_number_to_analyze)
-
-      fetch_zrc2_token_transfers_and_adapters(logs, transactions, block_numbers_to_analyze, __MODULE__)
+      fetch_block_zrc2_token_transfers_and_adapters(block_number_to_analyze, __MODULE__)
       move_zrc2_token_transfers_to_token_transfers()
 
       LastFetchedCounter.upsert(%{counter_type: @counter_type, value: block_number_to_analyze - 1})
@@ -220,6 +209,35 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
 
   @doc """
   Fetches ZRC-2 token transfers and adapter contract addresses for ZRC-2 tokens
+  by the logs and transactions of the consensus block with the given number,
+  read from the database.
+
+  ## Parameters
+  - `block_number`: The number of the block.
+  - `calling_module`: The calling module for logging purposes and for prioritization
+                      of async import of tokens and balances.
+
+  ## Returns
+  - `:ok`
+  """
+  @spec fetch_block_zrc2_token_transfers_and_adapters(non_neg_integer(), module()) :: :ok
+  def fetch_block_zrc2_token_transfers_and_adapters(block_number, calling_module) do
+    transfer_events = [
+      @zrc2_transfer_success_event,
+      @zrc2_transfer_from_success_event,
+      @zrc2_minted_event,
+      @zrc2_burnt_event,
+      TokenTransfer.constant()
+    ]
+
+    logs = Zrc2TokenTransfer.read_block_logs(block_number, transfer_events)
+    transactions = Zrc2TokenTransfer.read_transfer_transactions(logs, @zrc2_transfer_success_event)
+
+    fetch_zrc2_token_transfers_and_adapters(logs, transactions, Range.new(block_number, block_number), calling_module)
+  end
+
+  @doc """
+  Fetches ZRC-2 token transfers and adapter contract addresses for ZRC-2 tokens
   by the given list of logs and transactions from a certain block range.
 
   ## Parameters
@@ -230,7 +248,7 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
                       of async import of tokens and balances.
 
   ## Returns
-  - Nothing.
+  - `:ok`
   """
   @spec fetch_zrc2_token_transfers_and_adapters(
           [
@@ -254,8 +272,8 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
           ],
           Range.t(),
           module()
-        ) :: no_return()
-  def fetch_zrc2_token_transfers_and_adapters([], _transactions, _block_numbers, _calling_module), do: nil
+        ) :: :ok
+  def fetch_zrc2_token_transfers_and_adapters([], _transactions, _block_numbers, _calling_module), do: :ok
 
   def fetch_zrc2_token_transfers_and_adapters(logs, transactions, block_numbers, calling_module) do
     zrc2_logs = filter_zrc2_logs(logs)
@@ -411,7 +429,7 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
   # - `calling_module`: The calling module for logging purposes.
   #
   # ## Returns
-  # - Nothing.
+  # - `:ok`
   @spec fetch_zrc2_token_adapters(
           [
             %{
@@ -435,7 +453,7 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
           Range.t(),
           %{Hash.t() => Hash.t()},
           module()
-        ) :: no_return()
+        ) :: :ok
   defp fetch_zrc2_token_adapters(
          logs,
          transactions,
@@ -469,6 +487,8 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
           timeout: :infinity
         })
     end
+
+    :ok
   end
 
   # Checks if log is a valid ZRC-2 transfer log with correct event signature and method ID

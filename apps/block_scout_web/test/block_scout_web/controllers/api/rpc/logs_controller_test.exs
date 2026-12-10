@@ -3,7 +3,9 @@ defmodule BlockScoutWeb.API.RPC.LogsControllerTest do
   use BlockScoutWeb.ConnCase
 
   alias BlockScoutWeb.API.RPC.LogsController
-  alias Explorer.Chain.{Log, Transaction}
+  alias Explorer.Chain.{Import, Log, Transaction}
+  alias Explorer.Repo
+  alias Explorer.Utility.DeferredImportQueue
 
   @first_topic_hex_string_1 "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65"
   @first_topic_hex_string_2 "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
@@ -677,6 +679,87 @@ defmodule BlockScoutWeb.API.RPC.LogsControllerTest do
       assert response["status"] == "1"
       assert response["message"] == "OK"
       assert :ok = ExJsonSchema.Validator.validate(getlogs_schema(), response)
+    end
+
+    test "marks the logs as not processed when a height of the range has deferred logs", %{conn: conn} do
+      contract_address = insert(:contract_address)
+
+      transaction =
+        %Transaction{block: block} =
+        :transaction
+        |> insert(to_address: contract_address)
+        |> with_block()
+
+      insert(:log,
+        address: contract_address,
+        transaction: transaction,
+        block: block,
+        block_number: transaction.block_number
+      )
+
+      DeferredImportQueue.enqueue(Repo, :logs, [block.number + 1], Import.timestamps())
+
+      params = %{
+        "module" => "logs",
+        "action" => "getLogs",
+        "fromBlock" => "#{block.number}",
+        "toBlock" => "#{block.number + 1}",
+        "address" => "#{contract_address.hash}"
+      }
+
+      assert %{"result" => [%{"address" => address}]} =
+               response =
+               conn
+               |> get("/api", params)
+               |> json_response(200)
+
+      assert address == to_string(contract_address.hash)
+      assert response["status"] == "2"
+      assert response["message"] == "Some logs within this block range have not yet been processed"
+      assert :ok = ExJsonSchema.Validator.validate(getlogs_schema(), response)
+    end
+
+    test "marks an empty result as not processed when a height of the range has deferred logs", %{conn: conn} do
+      DeferredImportQueue.enqueue(Repo, :logs, [7], Import.timestamps())
+
+      params = %{
+        "module" => "logs",
+        "action" => "getLogs",
+        "fromBlock" => "5",
+        "toBlock" => "10",
+        "address" => "0x8bf38d4764929064f2d4d3a56520a76ab3df415b"
+      }
+
+      assert response =
+               conn
+               |> get("/api", params)
+               |> json_response(200)
+
+      assert response["result"] == []
+      assert response["status"] == "2"
+      assert response["message"] == "Some logs within this block range have not yet been processed"
+      assert :ok = ExJsonSchema.Validator.validate(getlogs_schema(), response)
+    end
+
+    test "ignores the deferred logs outside of the range", %{conn: conn} do
+      DeferredImportQueue.enqueue(Repo, :logs, [4, 11], Import.timestamps())
+
+      params = %{
+        "module" => "logs",
+        "action" => "getLogs",
+        "fromBlock" => "5",
+        "toBlock" => "10",
+        "address" => "0x8bf38d4764929064f2d4d3a56520a76ab3df415b"
+      }
+
+      assert response =
+               conn
+               |> get("/api", params)
+               |> json_response(200)
+
+      assert response["result"] == []
+      assert response["status"] == "0"
+      assert response["message"] == "No logs found"
     end
   end
 

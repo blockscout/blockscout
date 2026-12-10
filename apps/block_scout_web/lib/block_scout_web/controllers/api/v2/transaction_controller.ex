@@ -53,7 +53,8 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
     BlobView,
     Ethereum.DepositController,
     Ethereum.DepositView,
-    InternalTransactionsPendingStatusHelper
+    InternalTransactionsPendingStatusHelper,
+    LogsPendingStatusHelper
   }
 
   alias BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation, as: TransactionInterpretationService
@@ -777,6 +778,7 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
         {"Event logs for the specified transaction, with pagination.", "application/json",
          paginated_response(
            items: Schemas.Log,
+           include_pending_status?: true,
            next_page_params_example: %{
              "index" => 124,
              "block_number" => 21_925_703
@@ -813,7 +815,8 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
         transaction: transaction,
         transaction_hash: transaction_hash,
         logs: logs |> maybe_preload_ens_and_metadata(),
-        next_page_params: next_page_params
+        next_page_params: next_page_params,
+        pending_status?: LogsPendingStatusHelper.transaction_logs_pending?(transaction.block_number)
       })
     end
   end

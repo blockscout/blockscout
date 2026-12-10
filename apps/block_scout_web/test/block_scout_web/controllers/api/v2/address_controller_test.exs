@@ -16,6 +16,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
     Address,
     Address.CoinBalance,
     Block,
+    Import,
     InternalTransaction,
     Log,
     PendingOperationsHelper,
@@ -30,6 +31,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
   alias Explorer.Account.{Identity, WatchlistAddress}
   alias Explorer.Chain.Address.CurrentTokenBalance
   alias Explorer.Chain.Beacon.Deposit, as: BeaconDeposit
+  alias Explorer.Utility.DeferredImportQueue
   alias Indexer.Fetcher.OnDemand.ContractCode, as: ContractCodeOnDemand
   alias Plug.Conn
 
@@ -3020,8 +3022,65 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       assert response = json_response(request, 200)
       assert Enum.count(response["items"]) == 1
       assert response["next_page_params"] == nil
+      assert response["meta"] == %{"status" => 1, "message" => nil}
 
       compare_item(log, Enum.at(response["items"], 0))
+    end
+
+    test "reports not processed logs when the scope of the page has deferred logs", %{conn: conn} do
+      address = insert(:address)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      insert(:log,
+        transaction: transaction,
+        transaction_index: transaction.index,
+        index: 1,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        address: address
+      )
+
+      # the first page reaches the chain head
+      DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number + 1], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs")
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 1
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
+    end
+
+    test "doesn't report not processed logs below the page", %{conn: conn} do
+      address = insert(:address)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      insert(:log,
+        transaction: transaction,
+        transaction_index: transaction.index,
+        index: 1,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        address: address
+      )
+
+      DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number - 1], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs")
+
+      assert response = json_response(request, 200)
+      assert response["meta"] == %{"status" => 1, "message" => nil}
     end
 
     # for some reasons test does not work if run as single test

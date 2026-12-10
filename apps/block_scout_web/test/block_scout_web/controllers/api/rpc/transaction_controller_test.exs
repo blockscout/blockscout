@@ -4,6 +4,10 @@ defmodule BlockScoutWeb.API.RPC.TransactionControllerTest do
 
   import Mox
 
+  alias Explorer.Chain.Import
+  alias Explorer.Repo
+  alias Explorer.Utility.DeferredImportQueue
+
   @moduletag capture_log: true
 
   @chain_type Application.compile_env(:explorer, :chain_type)
@@ -728,6 +732,35 @@ defmodule BlockScoutWeb.API.RPC.TransactionControllerTest do
 
       assert %{"status" => "0", "result" => nil} = response
       assert response["message"] =~ "Transaction not found"
+    end
+
+    test "marks the result as not processed while the logs of the block of the transaction are deferred", %{
+      conn: conn
+    } do
+      block = insert(:block, number: 10)
+      transaction = :transaction |> insert() |> with_block(block, status: :ok)
+      insert(:log, transaction: transaction, block: block, block_number: block.number)
+
+      params = Map.put(@gettxinfo_params, "txhash", to_string(transaction.hash))
+
+      # the deferred heights of the neighbor blocks don't affect the response
+      DeferredImportQueue.enqueue(Repo, :logs, [9, 11], Import.timestamps())
+
+      assert %{"status" => "1", "message" => "OK", "result" => %{"logs" => [_]}} =
+               conn |> get("/api", params) |> json_response(200)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [10], Import.timestamps())
+
+      response = conn |> get("/api", params) |> json_response(200)
+
+      assert %{
+               "status" => "2",
+               "message" => "Some logs within this block range have not yet been processed",
+               "result" => %{"hash" => hash, "logs" => [_]}
+             } = response
+
+      assert hash == to_string(transaction.hash)
+      assert ExJsonSchema.Validator.valid?(resolve_schema(), response)
     end
 
     test "returns the transaction with its logs for a successful transaction", %{conn: conn} do

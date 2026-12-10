@@ -1,0 +1,175 @@
+# SPDX-License-Identifier: LicenseRef-Blockscout
+defmodule Explorer.Utility.DeferredImportQueue do
+  @moduledoc """
+  Keeps block numbers whose data of some kind was not written by the block
+  import, because the table the data belongs to was locked by a conflicting
+  operation (`VACUUM FULL`, `ALTER TABLE`, etc., see
+  `Explorer.Chain.Import.WriteLock`).
+
+  A row `(block_number, kind)` means "the data of `kind` for the consensus
+  block at this height is incomplete or stale and must be re-imported". The
+  rows are consumed by `Indexer.Fetcher.DeferredImportQueue` once the table is
+  writable again. While a row exists, the API reports the data of this kind
+  within the height as not yet processed.
+
+  Kinds:
+  - `:logs` - the logs of the block were not inserted, or the logs of a block
+    that lost consensus were not deleted.
+
+  `kind` is stored as a string, so a new kind needs no migration.
+  """
+
+  use Explorer.Schema
+
+  alias Explorer.{Chain, Repo}
+  alias Explorer.Chain.{Block, Import}
+
+  @kinds [:logs]
+
+  @pending_messages %{
+    logs: "Some logs within this block range have not yet been processed"
+  }
+
+  @type kind :: :logs
+
+  @primary_key false
+  typed_schema "deferred_import_queue" do
+    field(:block_number, :integer, primary_key: true)
+    field(:kind, Ecto.Enum, values: @kinds, primary_key: true)
+
+    timestamps()
+  end
+
+  @doc """
+  Returns all the known kinds of deferred data.
+  """
+  @spec kinds() :: [kind()]
+  def kinds, do: Ecto.Enum.values(__MODULE__, :kind)
+
+  @doc """
+  Returns the message reported by the API while the data of `kind` within the
+  requested block range is in the queue.
+  """
+  @spec pending_message(kind()) :: String.t()
+  def pending_message(kind), do: Map.fetch!(@pending_messages, kind)
+
+  @doc """
+  Adds the given block numbers to the queue of `kind` using the given repo, so
+  it can be called within an import transaction.
+
+  The existing rows keep their `inserted_at`, which is used for the age metric,
+  and get the new `updated_at`.
+  """
+  @spec enqueue(Ecto.Repo.t(), kind(), [non_neg_integer()], Import.timestamps()) :: :ok
+  def enqueue(_repo, _kind, [], _timestamps), do: :ok
+
+  def enqueue(repo, kind, block_numbers, %{inserted_at: inserted_at, updated_at: updated_at}) do
+    params =
+      block_numbers
+      |> Enum.uniq()
+      # Enforce DeferredImportQueue ShareLocks order (see docs: sharelocks.md)
+      |> Enum.sort()
+      |> Enum.map(&%{block_number: &1, kind: kind, inserted_at: inserted_at, updated_at: updated_at})
+
+    repo.insert_all(__MODULE__, params,
+      conflict_target: [:block_number, :kind],
+      on_conflict: {:replace, [:updated_at]}
+    )
+
+    :ok
+  end
+
+  @doc """
+  Returns up to `limit` block numbers of the queue of `kind`, starting from the
+  highest one.
+
+  Only the heights with a consensus block that doesn't wait for a refetch are
+  returned: the other heights are re-imported by the catchup fetcher first, and
+  must not fill up the batch meanwhile.
+  """
+  @spec batch(kind(), pos_integer()) :: [non_neg_integer()]
+  def batch(kind, limit) do
+    __MODULE__
+    |> join(:inner, [q], b in Block,
+      on: b.number == q.block_number and b.consensus == true and b.refetch_needed == false
+    )
+    |> where([q], q.kind == ^kind)
+    |> order_by([q], desc: q.block_number)
+    |> limit(^limit)
+    |> select([q], q.block_number)
+    |> Repo.all()
+  end
+
+  @doc """
+  Removes the given block numbers from the queue of `kind` using the given repo.
+  """
+  @spec dequeue(Ecto.Repo.t(), kind(), [non_neg_integer()]) :: :ok
+  def dequeue(_repo, _kind, []), do: :ok
+
+  def dequeue(repo, kind, block_numbers) do
+    __MODULE__
+    |> where([q], q.kind == ^kind and q.block_number in ^block_numbers)
+    |> repo.delete_all()
+
+    :ok
+  end
+
+  @doc """
+  Checks whether any of the given block numbers is in the queue of `kind`.
+
+  ## Options
+  - `:api?` - read from the replica.
+  """
+  @spec block_numbers_pending?(kind(), [non_neg_integer()], Keyword.t()) :: boolean()
+  def block_numbers_pending?(kind, block_numbers, options \\ [])
+
+  def block_numbers_pending?(_kind, [], _options), do: false
+
+  def block_numbers_pending?(kind, block_numbers, options) do
+    repo = Chain.select_repo(options)
+
+    __MODULE__
+    |> where([q], q.kind == ^kind and q.block_number in ^block_numbers)
+    |> repo.exists?()
+  end
+
+  @doc """
+  Checks whether any block number within the given range is in the queue of
+  `kind`. A `nil` bound means the range is not bounded from that side.
+
+  ## Options
+  - `:api?` - read from the replica.
+  """
+  @spec block_range_pending?(kind(), non_neg_integer() | nil, non_neg_integer() | nil, Keyword.t()) :: boolean()
+  def block_range_pending?(kind, min_block_number, max_block_number, options \\ []) do
+    repo = Chain.select_repo(options)
+
+    __MODULE__
+    |> where([q], q.kind == ^kind)
+    |> where_block_range(min_block_number, max_block_number)
+    |> repo.exists?()
+  end
+
+  @doc """
+  Returns the number of the rows in the queue of `kind` and the oldest
+  `inserted_at` among them (`nil` when the queue is empty).
+  """
+  @spec stats(kind()) :: {non_neg_integer(), DateTime.t() | nil}
+  def stats(kind) do
+    __MODULE__
+    |> where([q], q.kind == ^kind)
+    |> select([q], {count(q.block_number), min(q.inserted_at)})
+    |> Repo.one()
+  end
+
+  defp where_block_range(query, nil, nil), do: query
+
+  defp where_block_range(query, min_block_number, nil),
+    do: where(query, [q], q.block_number >= ^min_block_number)
+
+  defp where_block_range(query, nil, max_block_number),
+    do: where(query, [q], q.block_number <= ^max_block_number)
+
+  defp where_block_range(query, min_block_number, max_block_number),
+    do: where(query, [q], q.block_number >= ^min_block_number and q.block_number <= ^max_block_number)
+end

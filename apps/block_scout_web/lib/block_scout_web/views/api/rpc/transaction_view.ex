@@ -3,6 +3,7 @@ defmodule BlockScoutWeb.API.RPC.TransactionView do
   use BlockScoutWeb, :view
 
   alias BlockScoutWeb.API.RPC.RPCView
+  alias BlockScoutWeb.API.V2.LogsPendingStatusHelper
   alias Explorer.Chain.Transaction
   @log_topic_fields ~w(first_topic second_topic third_topic fourth_topic)a
 
@@ -15,7 +16,7 @@ defmodule BlockScoutWeb.API.RPC.TransactionView do
     RPCView.render("show.json", data: prepare_error(error))
   end
 
-  def render("gettxinfo.json", %{transaction: transaction, logs: logs} = assigns) do
+  def render("gettxinfo.json", %{transaction: transaction, logs: logs, logs_pending?: logs_pending?} = assigns) do
     result =
       transaction
       |> transaction_info(assigns.block_height)
@@ -24,7 +25,11 @@ defmodule BlockScoutWeb.API.RPC.TransactionView do
         "next_page_params" => assigns.next_page_params
       })
 
-    RPCView.render("show.json", data: result)
+    if logs_pending? do
+      RPCView.render("pending.json", data: result, message: LogsPendingStatusHelper.pending_message())
+    else
+      RPCView.render("show.json", data: result)
+    end
   end
 
   def render("error.json", assigns) do

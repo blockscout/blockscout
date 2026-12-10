@@ -450,6 +450,9 @@ config :explorer, Explorer.Chain.Cache.OptimismFinalizationPeriod, enabled: Conf
 config :explorer, Explorer.Repo.LockTimeout,
   timeout: ConfigHelper.parse_time_env_var("API_OPTIONAL_QUERIES_LOCK_TIMEOUT", "100ms")
 
+config :explorer, Explorer.Chain.Import.WriteLock,
+  lock_timeout: ConfigHelper.parse_time_env_var("INDEXER_TABLE_WRITE_LOCK_TIMEOUT", "1s")
+
 config :explorer, Explorer.Chain.Cache.Counters.AddressCounters,
   ttl: ConfigHelper.parse_time_env_var("CACHE_ADDRESS_COUNTERS_TTL", "2h"),
   max_dirty_markers: ConfigHelper.parse_integer_env_var("CACHE_ADDRESS_COUNTERS_MAX_DIRTY_MARKERS", 1_000_000, min: 1)
@@ -1451,6 +1454,9 @@ config :indexer, Indexer.Fetcher.CoinBalance.Compactor.Supervisor,
 config :indexer, Indexer.Fetcher.EmptyBlocksSanitizer.Supervisor,
   disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_EMPTY_BLOCKS_SANITIZER")
 
+config :indexer, Indexer.Fetcher.DeferredImportQueue.Supervisor,
+  disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_DEFERRED_IMPORT_QUEUE_FETCHER")
+
 config :indexer, Indexer.Block.Realtime.Supervisor,
   enabled: !ConfigHelper.parse_bool_env_var("DISABLE_REALTIME_INDEXER")
 
@@ -1526,6 +1532,10 @@ config :indexer, Indexer.Fetcher.CoinBalance.Compactor,
   # block that failed to import gets into `missing_block_ranges` only with the next forward scan of the missing
   # ranges collector, a minute later. 1000 blocks cover that minute down to a block time of about 60 ms.
   head_offset: ConfigHelper.parse_integer_env_var("INDEXER_COIN_BALANCES_COMPACTOR_HEAD_OFFSET", 1000, min: 1000)
+
+config :indexer, Indexer.Fetcher.DeferredImportQueue,
+  batch_size: ConfigHelper.parse_integer_env_var("INDEXER_DEFERRED_IMPORT_QUEUE_BATCH_SIZE", 20),
+  interval: ConfigHelper.parse_time_env_var("INDEXER_DEFERRED_IMPORT_QUEUE_INTERVAL", "10s")
 
 config :indexer, Indexer.Block.Realtime.Fetcher,
   max_gap: ConfigHelper.parse_integer_env_var("INDEXER_REALTIME_FETCHER_MAX_GAP", 1_000),

@@ -49,6 +49,7 @@ defmodule Indexer.Supervisor do
     BlockReward,
     ContractCode,
     CurrentTokenBalanceImporter,
+    DeferredImportQueue,
     EmptyBlocksSanitizer,
     InternalTransaction,
     PendingBlockOperationsSanitizer,
@@ -256,6 +257,7 @@ defmodule Indexer.Supervisor do
 
         # Out-of-band fetchers
         {EmptyBlocksSanitizer.Supervisor, [[json_rpc_named_arguments: json_rpc_named_arguments]]},
+        {DeferredImportQueue.Supervisor, [[block_fetcher: block_fetcher]]},
         {PendingTransactionsSanitizer, [[json_rpc_named_arguments: json_rpc_named_arguments]]},
         {TokenTotalSupplyUpdater, [[]]},
         {TokenUIMultiplierUpdater, [[]]},
