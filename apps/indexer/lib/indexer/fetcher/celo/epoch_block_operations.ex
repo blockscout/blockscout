@@ -11,6 +11,7 @@ defmodule Indexer.Fetcher.Celo.EpochBlockOperations do
   alias Explorer.Chain.{Block, Import}
   alias Explorer.Chain.Celo.{Epoch, Helper}
   alias Explorer.Chain.Celo.Reader.EpochManager
+  alias Explorer.Utility.DeferredImportQueue
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Transform.Addresses
 
@@ -85,12 +86,20 @@ defmodule Indexer.Fetcher.Celo.EpochBlockOperations do
     end
   end
 
+  # The epochs whose processing blocks have deferred logs are skipped (see
+  # `logs_pending?/1`), otherwise they would be polled again and again
   @impl BufferedTask
   def init(initial, reducer, _json_rpc_named_arguments) do
     {:ok, final} =
       Epoch.stream_unfetched_epochs(
         initial,
-        reducer,
+        fn epoch, acc ->
+          if epoch |> Repo.preload([:start_processing_block, :end_processing_block]) |> logs_pending?() do
+            acc
+          else
+            reducer.(epoch, acc)
+          end
+        end,
         true
       )
 
@@ -110,6 +119,7 @@ defmodule Indexer.Fetcher.Celo.EpochBlockOperations do
       :start_processing_block,
       :end_processing_block
     ])
+    |> Enum.reject(&logs_pending?/1)
     |> Enum.each(fn epoch ->
       epoch
       |> fetch(json_rpc_named_arguments)
@@ -117,6 +127,22 @@ defmodule Indexer.Fetcher.Celo.EpochBlockOperations do
 
     :ok
   end
+
+  # The epoch rewards are derived from the logs of the processing blocks, so the
+  # epoch is not processed while these logs are deferred (see
+  # `Explorer.Utility.DeferredImportQueue`). It stays unfetched and is picked up
+  # again by the poll once the logs are imported.
+  defp logs_pending?(%Epoch{start_processing_block: %Block{number: start_number}} = epoch) do
+    end_number =
+      case epoch.end_processing_block do
+        %Block{number: number} -> number
+        _ -> start_number
+      end
+
+    DeferredImportQueue.block_range_pending?(:logs, start_number, end_number)
+  end
+
+  defp logs_pending?(_epoch), do: false
 
   defp fetch(epoch, json_rpc_named_arguments) do
     election_rewards_params = fetch_election_rewards_params(epoch, json_rpc_named_arguments)

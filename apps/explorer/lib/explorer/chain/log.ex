@@ -93,6 +93,8 @@ defmodule Explorer.Chain.Log do
   require Explorer.Chain.Log.Schema
   require Logger
 
+  import Explorer.QueryHelper, only: [select_ctid: 1, join_on_ctid: 2]
+
   alias ABI.{Event, FunctionSelector}
   alias Explorer.{Chain, Repo}
   alias Explorer.Chain.{Block, ContractMethod, Hash, Log, TokenTransfer, Transaction}
@@ -938,6 +940,33 @@ defmodule Explorer.Chain.Log do
       {:ok, address_hash} -> address_hash
       :error -> nil
     end
+  end
+
+  @doc """
+  Builds a query which deletes the logs of the blocks with the given numbers.
+
+  The logs are locked with `FOR UPDATE` in the order of the primary key before
+  the deletion, see docs: sharelocks.md.
+  """
+  @spec delete_by_block_numbers_query([non_neg_integer()]) :: Ecto.Query.t()
+  def delete_by_block_numbers_query(block_numbers) do
+    ordered_query =
+      __MODULE__
+      |> where([l], l.block_number in ^block_numbers)
+      |> select([l], select_ctid(l))
+      |> then(fn query ->
+        if LogHelper.primary_key_updated?() do
+          order_by(query, [l], [l.transaction_index, l.index, l.block_number])
+        else
+          order_by(query, [l], [l.transaction_hash, l.index, l.block_hash])
+        end
+      end)
+      |> lock("FOR UPDATE")
+
+    from(l in __MODULE__,
+      inner_join: ordered_log in subquery(ordered_query),
+      on: join_on_ctid(l, ordered_log)
+    )
   end
 
   @doc """
