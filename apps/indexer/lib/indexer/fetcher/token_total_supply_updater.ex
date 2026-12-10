@@ -5,9 +5,15 @@ defmodule Indexer.Fetcher.TokenTotalSupplyUpdater do
 
   Tokens with a mint or burn are queued through `add_tokens/1`. On every tick
   at most `batch_size` of them are taken from the head of the queue and their
-  total supply is read from the node, one `eth_call` per token. The rest wait
-  for the following ticks, so the number of requests sent to the node per tick
-  stays capped however many tokens are queued.
+  total supply is read from the node. The rest wait for the following ticks,
+  so the number of tokens read per tick stays capped however many tokens are
+  queued.
+
+  The cap counts tokens, not requests. A token normally takes one `eth_call`,
+  but the reader may retry a failed call, and a read the node cannot answer
+  for the pinned block is repeated at the latest block, see
+  `Explorer.Token.MetadataRetriever.get_total_supply_of/2`. A tick can thus
+  send more requests than `batch_size`.
 
   Tokens are served in the order they were first queued. A token queued again
   while it waits keeps its place and only gets its block number raised, so a
