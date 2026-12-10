@@ -1437,7 +1437,8 @@ config :indexer, Indexer.Fetcher.TokenUpdater,
   metadata_updater_milliseconds_interval: ConfigHelper.parse_time_env_var("TOKEN_METADATA_UPDATE_INTERVAL", "48h")
 
 config :indexer, Indexer.Fetcher.TokenTotalSupplyUpdater,
-  disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_CATALOGED_TOKEN_UPDATER_FETCHER")
+  disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_CATALOGED_TOKEN_UPDATER_FETCHER"),
+  batch_size: ConfigHelper.parse_integer_env_var("INDEXER_TOKEN_TOTAL_SUPPLY_UPDATER_BATCH_SIZE", 50, min: 1)
 
 config :indexer, Indexer.Fetcher.TokenUIMultiplierUpdater,
   disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_TOKEN_UI_MULTIPLIER_UPDATER_FETCHER")

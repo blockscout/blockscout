@@ -1,7 +1,17 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 defmodule Indexer.Fetcher.TokenTotalSupplyUpdater do
   @moduledoc """
-  Periodically updates tokens total_supply
+  Periodically updates tokens total_supply.
+
+  Tokens with a mint or burn are queued through `add_tokens/1`. On every tick
+  at most `batch_size` of them are taken from the head of the queue and their
+  total supply is read from the node, one `eth_call` per token. The rest wait
+  for the following ticks, so the number of requests sent to the node per tick
+  stays capped however many tokens are queued.
+
+  Tokens are served in the order they were first queued. A token queued again
+  while it waits keeps its place and only gets its block number raised, so a
+  token with a mint or burn in every block is not pushed back forever.
   """
 
   use GenServer
@@ -15,6 +25,12 @@ defmodule Indexer.Fetcher.TokenTotalSupplyUpdater do
   alias Timex.Duration
 
   @default_update_interval :timer.seconds(10)
+  @default_batch_size 50
+
+  @typep state :: %{
+           blocks: %{String.t() => non_neg_integer()},
+           queue: :queue.queue(String.t())
+         }
 
   def start_link(_) do
     if disabled?() do
@@ -36,7 +52,7 @@ defmodule Indexer.Fetcher.TokenTotalSupplyUpdater do
   def init(_) do
     schedule_next_update()
 
-    {:ok, %{}}
+    {:ok, %{blocks: %{}, queue: :queue.new()}}
   end
 
   @doc """
@@ -47,6 +63,8 @@ defmodule Indexer.Fetcher.TokenTotalSupplyUpdater do
     `block_number` is the latest block with a mint or burn of the token. The
     total supply is read at that block or later, so it includes the mint or
     burn even when the block is not imported yet at the time of the read.
+    A token that is already queued keeps its place in the queue and the
+    highest of its block numbers.
 
   ## Returns
   - `:ok`
@@ -57,11 +75,27 @@ defmodule Indexer.Fetcher.TokenTotalSupplyUpdater do
   end
 
   def handle_cast({:add_tokens, tokens}, state) do
-    {:noreply,
-     Map.merge(state, Map.new(tokens), fn _contract_address_hash, block_a, block_b -> max(block_a, block_b) end)}
+    new_state =
+      Enum.reduce(tokens, state, fn {contract_address_hash, block_number}, %{blocks: blocks, queue: queue} ->
+        case blocks do
+          %{^contract_address_hash => queued_block_number} ->
+            # already waiting: keeps its place in the queue
+            %{blocks: Map.put(blocks, contract_address_hash, max(queued_block_number, block_number)), queue: queue}
+
+          _ ->
+            %{
+              blocks: Map.put(blocks, contract_address_hash, block_number),
+              queue: :queue.in(contract_address_hash, queue)
+            }
+        end
+      end)
+
+    {:noreply, new_state}
   end
 
-  def handle_info(:update, tokens) do
+  def handle_info(:update, state) do
+    {tokens, new_state} = take_batch(state, batch_size(), [])
+
     tokens
     |> Enum.reduce(%{}, fn {contract_address_hash, mint_or_burn_block_number}, acc ->
       with {:ok, address_hash} <- Chain.string_to_address_hash(contract_address_hash),
@@ -76,7 +110,31 @@ defmodule Indexer.Fetcher.TokenTotalSupplyUpdater do
 
     schedule_next_update()
 
-    {:noreply, %{}}
+    {:noreply, new_state}
+  end
+
+  # Takes up to `count` tokens from the head of the queue, in the order they
+  # were queued, and returns them with the state that is left.
+  @spec take_batch(state(), non_neg_integer(), [{String.t(), non_neg_integer()}]) ::
+          {[{String.t(), non_neg_integer()}], state()}
+  defp take_batch(state, 0, acc), do: {Enum.reverse(acc), state}
+
+  defp take_batch(%{blocks: blocks, queue: queue} = state, count, acc) do
+    case :queue.out(queue) do
+      {{:value, contract_address_hash}, rest_queue} ->
+        {block_number, rest_blocks} = Map.pop(blocks, contract_address_hash)
+
+        take_batch(%{blocks: rest_blocks, queue: rest_queue}, count - 1, [{contract_address_hash, block_number} | acc])
+
+      {:empty, _queue} ->
+        {Enum.reverse(acc), state}
+    end
+  end
+
+  # The maximum number of tokens whose total supply is read per tick.
+  @spec batch_size() :: pos_integer()
+  defp batch_size do
+    Application.get_env(:indexer, __MODULE__, [])[:batch_size] || @default_batch_size
   end
 
   defp schedule_next_update do
