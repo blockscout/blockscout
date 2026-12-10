@@ -48,6 +48,7 @@
 
 ### ⚙️ Miscellaneous Tasks
 
+- Capped and batched token total supply updates ([#15208](https://github.com/blockscout/blockscout/pull/15208))
 - Publish DB schema with SchemaSpy on release ([#15206](https://github.com/blockscout/blockscout/pull/15206))
 - Use explicit step for descending ranges in MissingBlockRange ([#15174](https://github.com/blockscout/blockscout/issues/15174))
 - Reduce number of indexer CI warnings ([#15169](https://github.com/blockscout/blockscout/issues/15169))
