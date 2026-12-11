@@ -31,6 +31,17 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
   end
 
   describe "kinds" do
+    test "the ZRC-2 kind is processed only on Zilliqa" do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      Application.put_env(:explorer, :chain_type, :default)
+      assert DeferredImportQueue.kinds() == [:logs]
+
+      Application.put_env(:explorer, :chain_type, :zilliqa)
+      assert DeferredImportQueue.kinds() == [:logs, :zilliqa_zrc2_tokens]
+    end
+
     test "the rows of other kinds are not visible for :logs" do
       DeferredImportQueue.enqueue(Repo, :logs, [10], timestamps(DateTime.utc_now()))
       insert_raw_row(10, "other")
@@ -39,7 +50,6 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
       insert(:block, number: 10, consensus: true)
       insert(:block, number: 20, consensus: true)
 
-      assert DeferredImportQueue.kinds() == [:logs]
       assert DeferredImportQueue.batch(:logs, 10) == [10]
       assert DeferredImportQueue.block_numbers_pending?(:logs, [20]) == false
       assert DeferredImportQueue.block_range_pending?(:logs, 15, nil) == false
@@ -67,6 +77,22 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
       assert DeferredImportQueue.batch(:logs, 2) == [12, 11]
       assert DeferredImportQueue.batch(:logs, 10) == [12, 11, 10]
     end
+
+    test "doesn't return the heights still queued for the kinds the data of the kind is derived from" do
+      insert(:block, number: 10, consensus: true)
+      insert(:block, number: 11, consensus: true)
+
+      DeferredImportQueue.enqueue(Repo, :zilliqa_zrc2_tokens, [10, 11], timestamps(DateTime.utc_now()))
+      DeferredImportQueue.enqueue(Repo, :logs, [11], timestamps(DateTime.utc_now()))
+
+      # the ZRC-2 token transfers are derived from the logs, so they wait for the logs of the height
+      assert DeferredImportQueue.batch(:zilliqa_zrc2_tokens, 10) == [10]
+      assert DeferredImportQueue.batch(:logs, 10) == [11]
+
+      DeferredImportQueue.dequeue(Repo, :logs, [11])
+
+      assert DeferredImportQueue.batch(:zilliqa_zrc2_tokens, 10) == [11, 10]
+    end
   end
 
   describe "pending checks" do
@@ -83,6 +109,16 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
       refute DeferredImportQueue.block_range_pending?(:logs, 101, nil)
       assert DeferredImportQueue.block_range_pending?(:logs, 90, 110, api?: true)
       refute DeferredImportQueue.block_range_pending?(:logs, 90, 99, api?: true)
+    end
+
+    test "highest_block_number/3 supports an open upper bound" do
+      DeferredImportQueue.enqueue(Repo, :logs, [90], timestamps(DateTime.utc_now()))
+      DeferredImportQueue.enqueue(Repo, :zilliqa_zrc2_tokens, [95, 110], timestamps(DateTime.utc_now()))
+
+      assert DeferredImportQueue.highest_block_number(:logs, nil) == 100
+      assert DeferredImportQueue.highest_block_number(:logs, 100, api?: true) == 100
+      assert DeferredImportQueue.highest_block_number(:logs, 99) == 90
+      assert DeferredImportQueue.highest_block_number(:logs, 89) == nil
     end
 
     test "block_numbers_pending?/3" do

@@ -5,6 +5,10 @@ defmodule BlockScoutWeb.API.V2.LogsPendingStatusHelper do
   the logs within the requested scope are not yet processed: the block import
   deferred them while the `logs` table was locked (see
   `Explorer.Utility.DeferredImportQueue`).
+
+  The queue is read before the logs: the deferred logs imported between the two
+  reads are then reported as not yet processed, while the opposite order would
+  report a response missing them as complete.
   """
 
   alias Explorer.PagingOptions
@@ -30,19 +34,36 @@ defmodule BlockScoutWeb.API.V2.LogsPendingStatusHelper do
   end
 
   @doc """
-  Checks whether the scope of a page of the address logs contains heights with
-  not yet processed logs.
+  Returns the highest height with not yet processed logs which may belong to
+  the scope of the requested page of the address logs: the height of the
+  cursor of the page or below it, any height on the first page. `nil` means
+  there is no such height.
 
-  - an empty page carries no block range, so the whole queue is checked;
-  - the first page reaches the chain head, so everything from the lowest block
-    of the page is checked;
-  - the following pages check the block range of the page.
+  It is read before the page, see the module docs, and the page is checked with
+  `address_logs_pending?/3` once it is read.
   """
-  @spec address_logs_pending?(list(), PagingOptions.t() | nil) :: boolean()
-  def address_logs_pending?(logs, paging_options) do
-    {min_block_number, max_block_number} = block_range_to_check(logs, paging_options)
+  @spec highest_pending_block_number(PagingOptions.t() | nil) :: non_neg_integer() | nil
+  def highest_pending_block_number(paging_options) do
+    DeferredImportQueue.highest_block_number(:logs, cursor_block_number(paging_options), @api_true)
+  end
 
-    block_range_pending?(min_block_number, max_block_number)
+  @doc """
+  Checks whether the scope of a page of the address logs contains a height with
+  not yet processed logs, given `highest_pending_block_number/1` read before
+  the page.
+
+  The scope spans from the cursor of the page (the chain head on the first
+  page) down to the lowest block of the page, or down to the genesis on the
+  last page: the logs of the heights below its lowest block would belong to
+  it.
+  """
+  @spec address_logs_pending?(non_neg_integer() | nil, list(), map() | nil) :: boolean()
+  def address_logs_pending?(nil, _logs, _next_page_params), do: false
+
+  def address_logs_pending?(_highest_pending_block_number, _logs, nil), do: true
+
+  def address_logs_pending?(highest_pending_block_number, logs, _next_page_params) do
+    highest_pending_block_number >= logs |> Enum.map(& &1.block_number) |> Enum.min()
   end
 
   @doc """
@@ -54,23 +75,8 @@ defmodule BlockScoutWeb.API.V2.LogsPendingStatusHelper do
     DeferredImportQueue.block_range_pending?(:logs, from_block, to_block, @api_true)
   end
 
-  defp block_range_to_check(logs, paging_options) do
-    case logs |> Enum.map(& &1.block_number) |> Enum.reject(&is_nil/1) do
-      [] ->
-        {nil, nil}
-
-      block_numbers ->
-        {min_block_number, max_block_number} = Enum.min_max(block_numbers)
-
-        if first_page?(paging_options) do
-          {min_block_number, nil}
-        else
-          {min_block_number, max_block_number}
-        end
-    end
-  end
-
-  defp first_page?(%PagingOptions{key: nil}), do: true
-  defp first_page?(nil), do: true
-  defp first_page?(_paging_options), do: false
+  # The page of the address logs starts right below its `{block_number, index}`
+  # cursor, so the logs of the cursor block may belong to the page as well
+  defp cursor_block_number(%PagingOptions{key: {block_number, _index}}), do: block_number
+  defp cursor_block_number(_paging_options), do: nil
 end

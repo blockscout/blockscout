@@ -1168,7 +1168,7 @@ defmodule Explorer.EthRPC do
   @spec eth_get_transaction_receipt(String.t()) :: {:ok, map() | nil} | {:error, error()}
   def eth_get_transaction_receipt(transaction_hash_string) do
     necessity_by_association =
-      %{block: :optional, logs: :optional}
+      %{block: :optional}
       |> Map.merge(chain_type_transaction_necessity_by_association())
 
     validate_and_render_transaction(transaction_hash_string, &render_transaction_receipt/1,
@@ -1187,13 +1187,16 @@ defmodule Explorer.EthRPC do
 
   # The `logs` and `logsBloom` of the receipt are built from the logs of the
   # transaction, so they would be incomplete while the logs of its block are
-  # deferred.
+  # deferred. The logs are read after the check: the logs imported in between
+  # then can't be missed by the receipt.
   defp render_transaction_receipt(transaction) do
     with :ok <- check_transaction_logs_processed(transaction) do
       {:ok, status} = Status.dump(transaction.status)
 
+      %Transaction{logs: logs} = Chain.select_repo(api?: true).preload(transaction, :logs)
+
       logs =
-        transaction.logs
+        logs
         |> Log.preload_block()
         |> Log.preload_transaction()
         |> Log.preload_address()

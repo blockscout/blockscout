@@ -805,6 +805,8 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
         |> Keyword.merge(paging_options(params))
         |> Keyword.merge(@api_true)
 
+      pending_status? = LogsPendingStatusHelper.transaction_logs_pending?(transaction.block_number)
+
       logs_plus_one = Chain.transaction_to_logs(transaction_hash, full_options)
 
       {logs, next_page_params} = paginate_list(logs_plus_one, params, full_options[:paging_options])
@@ -816,7 +818,7 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
         transaction_hash: transaction_hash,
         logs: logs |> maybe_preload_ens_and_metadata(),
         next_page_params: next_page_params,
-        pending_status?: LogsPendingStatusHelper.transaction_logs_pending?(transaction.block_number)
+        pending_status?: pending_status?
       })
     end
   end

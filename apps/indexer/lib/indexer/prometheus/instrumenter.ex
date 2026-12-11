@@ -76,7 +76,8 @@ defmodule Indexer.Prometheus.Instrumenter do
   @gauge [
     name: :deferred_import_queue_oldest_entry_age_seconds,
     labels: [:kind],
-    help: "Age of the oldest entry of the given kind in the deferred import queue in seconds"
+    help: "Age of the oldest entry of the given kind in the deferred import queue in seconds",
+    duration_unit: false
   ]
   @gauge [
     name: :erc20_token_balances_realtime_indexing_delay_seconds,

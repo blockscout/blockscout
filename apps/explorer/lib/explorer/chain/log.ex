@@ -130,6 +130,12 @@ defmodule Explorer.Chain.Log do
                             &1
                         end)).()
 
+  # The order the logs import sorts the logs in, see `Explorer.Chain.Import.Runner.Logs`
+  @import_order (case @chain_identity do
+                   {:optimism, :celo} -> [:block_number, :index]
+                   _ -> [:block_number, :transaction_index, :index]
+                 end)
+
   @typedoc """
    * `address` - address of contract that generate the event
    * `block_hash` - hash of the block
@@ -1271,8 +1277,10 @@ defmodule Explorer.Chain.Log do
   @doc """
   Builds a query which deletes the logs of the blocks with the given numbers.
 
-  The logs are locked with `FOR UPDATE` in the order of the primary key before
-  the deletion, see docs: sharelocks.md.
+  The logs are locked with `FOR UPDATE` before the deletion in the order the
+  logs import sorts them (see `Explorer.Chain.Import.Runner.Logs`), whatever
+  the primary key is, so that the deletion can't deadlock with the import, see
+  docs: sharelocks.md.
   """
   @spec delete_by_block_numbers_query([non_neg_integer()]) :: Ecto.Query.t()
   def delete_by_block_numbers_query(block_numbers) do
@@ -1280,13 +1288,7 @@ defmodule Explorer.Chain.Log do
       __MODULE__
       |> where([l], l.block_number in ^block_numbers)
       |> select([l], select_ctid(l))
-      |> then(fn query ->
-        if LogHelper.primary_key_updated?() do
-          order_by(query, [l], [l.transaction_index, l.index, l.block_number])
-        else
-          order_by(query, [l], [l.transaction_hash, l.index, l.block_hash])
-        end
-      end)
+      |> order_by(^@import_order)
       |> lock("FOR UPDATE")
 
     from(l in __MODULE__,

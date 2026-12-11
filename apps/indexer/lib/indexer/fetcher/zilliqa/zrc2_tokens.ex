@@ -16,8 +16,8 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
 
   Also, this fetcher contains a common handling function which is also called by the realtime and catchup block fetchers
   (see `fetch_zrc2_token_transfers_and_adapters` code) to handle the ZRC-2 transfer events in catchup and realtime mode.
-  `Indexer.Fetcher.DeferredImportQueue` handles the events of the logs it imports with
-  `fetch_block_zrc2_token_transfers_and_adapters`.
+  The events of the logs imported by `Indexer.Fetcher.DeferredImportQueue` are handled with
+  `fetch_block_zrc2_token_transfers_and_adapters`, see `Indexer.Fetcher.DeferredImportQueue.ZilliqaZrc2Tokens`.
 
   The historic handler goes through the `logs` and `transactions` database tables (in the reverse block number order)
   and fills the `zilliqa_zrc2_token_transfers` and `zilliqa_zrc2_token_adapters` tables. If ZRC-2 token adapter is already known

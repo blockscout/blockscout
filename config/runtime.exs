@@ -1534,7 +1534,7 @@ config :indexer, Indexer.Fetcher.CoinBalance.Compactor,
   head_offset: ConfigHelper.parse_integer_env_var("INDEXER_COIN_BALANCES_COMPACTOR_HEAD_OFFSET", 1000, min: 1000)
 
 config :indexer, Indexer.Fetcher.DeferredImportQueue,
-  batch_size: ConfigHelper.parse_integer_env_var("INDEXER_DEFERRED_IMPORT_QUEUE_BATCH_SIZE", 20),
+  batch_size: ConfigHelper.parse_integer_env_var("INDEXER_DEFERRED_IMPORT_QUEUE_BATCH_SIZE", 20, min: 1),
   interval: ConfigHelper.parse_time_env_var("INDEXER_DEFERRED_IMPORT_QUEUE_INTERVAL", "10s")
 
 config :indexer, Indexer.Block.Realtime.Fetcher,

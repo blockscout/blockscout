@@ -8,7 +8,7 @@ defmodule BlockScoutWeb.API.RPC.LogsController do
   def getlogs(conn, params) do
     with {:required_params, {:ok, fetched_params}} <- fetch_required_params(params),
          {:format, {:ok, validated_params}} <- to_valid_format(fetched_params) do
-      render_logs(conn, list_logs(validated_params), validated_params)
+      render_logs(conn, validated_params)
     else
       {:required_params, {:error, missing_params}} ->
         error = "Required query parameters missing: #{Enum.join(missing_params, ", ")}"
@@ -21,11 +21,12 @@ defmodule BlockScoutWeb.API.RPC.LogsController do
 
   # While the logs of some heights within the requested range are deferred
   # (see `Explorer.Utility.DeferredImportQueue`), the response is marked with
-  # status "2", including an empty one.
-  defp render_logs(conn, logs_result, %{from_block: from_block, to_block: to_block}) do
+  # status "2", including an empty one. The queue is checked before the logs are
+  # read, see `BlockScoutWeb.API.V2.LogsPendingStatusHelper`.
+  defp render_logs(conn, %{from_block: from_block, to_block: to_block} = validated_params) do
     pending? = LogsPendingStatusHelper.block_range_pending?(from_block, to_block)
 
-    case {logs_result, pending?} do
+    case {list_logs(validated_params), pending?} do
       {{:ok, logs}, false} ->
         render(conn, :getlogs, %{logs: logs})
 
