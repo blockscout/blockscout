@@ -44,12 +44,6 @@ defmodule BlockScoutWeb.API.V2.TokenController do
       tokens_sorting: 1
     ]
 
-  import Explorer.MicroserviceInterfaces.BENS,
-    only: [maybe_preload_ens_to_instance: 1]
-
-  import Explorer.MicroserviceInterfaces.Metadata,
-    only: [maybe_preload_metadata_to_instance: 1]
-
   import Explorer.Chain.Address.MetadataPreloader,
     only: [maybe_preload_ens_and_metadata: 1, maybe_preload_ens_and_metadata: 2]
 
@@ -517,8 +511,7 @@ defmodule BlockScoutWeb.API.V2.TokenController do
       conn
       |> put_status(200)
       |> render(:token_instance, %{
-        token_instance:
-          updated_token_instance |> maybe_preload_ens_to_instance() |> maybe_preload_metadata_to_instance(),
+        token_instance: maybe_preload_ens_and_metadata(updated_token_instance),
         token: token
       })
     end

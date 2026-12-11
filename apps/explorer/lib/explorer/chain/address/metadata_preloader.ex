@@ -189,24 +189,6 @@ defmodule Explorer.Chain.Address.MetadataPreloader do
   end
 
   @doc """
-  Preloads ENS name to Instance.t()
-  """
-  @spec preload_ens_to_instance(Instance.t()) :: Instance.t()
-  def preload_ens_to_instance(instance) do
-    [instance_with_ens] = preload_ens_to_list([instance])
-    instance_with_ens
-  end
-
-  @doc """
-  Preloads metadata to Instance.t()
-  """
-  @spec preload_metadata_to_instance(Instance.t()) :: Instance.t()
-  def preload_metadata_to_instance(instance) do
-    [instance_with_metadata] = preload_metadata_to_list([instance])
-    instance_with_metadata
-  end
-
-  @doc """
     Preload ENS info to search result, using get_address/1
   """
   @spec preload_ens_info_to_search_results(list) :: list
