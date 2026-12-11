@@ -1152,7 +1152,7 @@ defmodule Explorer.Token.MetadataRetriever do
   defp fetch_json_from_uri({:error, error}, _ipfs_params, _token_id, _hex_token_id, _from_base_uri?) do
     error = to_string(error)
 
-    if error =~ "execution reverted" or error =~ @vm_execution_error do
+    if contract_failure?({:error, error}) do
       {:error, @vm_execution_error}
     else
       Logger.warning(["Unknown metadata format error #{inspect(error)}."], fetcher: :token_instances)
