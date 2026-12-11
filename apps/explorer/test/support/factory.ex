@@ -1346,7 +1346,9 @@ defmodule Explorer.Factory do
       # 85 bytes of placeholder data, the length of a named sender's authorization.
       sender_auth: %Data{bytes: :binary.copy(<<1>>, 85)},
       payer_auth: %Data{bytes: <<>>},
-      account_changes: []
+      account_changes: [],
+      resolved_payer_address_hash: address_hash(),
+      committed_phases_count: 1
     }
   end
 
