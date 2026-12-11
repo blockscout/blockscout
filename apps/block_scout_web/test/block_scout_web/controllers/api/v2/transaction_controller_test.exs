@@ -10,9 +10,10 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
   import Mox
 
   alias Explorer.Account.{Identity, WatchlistAddress}
-  alias Explorer.Chain.{Address, InternalTransaction, Log, Token, TokenTransfer, Transaction, Wei}
+  alias Explorer.Chain.{Address, Import, InternalTransaction, Log, Token, TokenTransfer, Transaction, Wei}
   alias Explorer.Chain.Beacon.Deposit, as: BeaconDeposit
   alias Explorer.{Repo, TestHelper}
+  alias Explorer.Utility.DeferredImportQueue
 
   setup do
     Supervisor.terminate_child(Explorer.Supervisor, Explorer.Chain.Cache.Transactions.child_id())
@@ -906,6 +907,26 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       assert response = json_response(request, 200)
       assert response["items"] == []
       assert response["next_page_params"] == nil
+      assert response["meta"] == %{"status" => 1, "message" => nil}
+    end
+
+    test "reports not processed logs when the block of the transaction has deferred logs", %{conn: conn} do
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number], Import.timestamps())
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/logs")
+
+      assert response = json_response(request, 200)
+      assert response["items"] == []
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
     end
 
     test "return relevant log", %{conn: conn} do

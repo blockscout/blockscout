@@ -16,6 +16,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
     Address,
     Address.CoinBalance,
     Block,
+    Import,
     InternalTransaction,
     Log,
     PendingOperationsHelper,
@@ -30,6 +31,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
   alias Explorer.Account.{Identity, WatchlistAddress}
   alias Explorer.Chain.Address.CurrentTokenBalance
   alias Explorer.Chain.Beacon.Deposit, as: BeaconDeposit
+  alias Explorer.Utility.DeferredImportQueue
   alias Indexer.Fetcher.OnDemand.ContractCode, as: ContractCodeOnDemand
   alias Plug.Conn
 
@@ -3020,8 +3022,155 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       assert response = json_response(request, 200)
       assert Enum.count(response["items"]) == 1
       assert response["next_page_params"] == nil
+      assert response["meta"] == %{"status" => 1, "message" => nil}
 
       compare_item(log, Enum.at(response["items"], 0))
+    end
+
+    test "reports not processed logs when the scope of the page has deferred logs", %{conn: conn} do
+      address = insert(:address)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      insert(:log,
+        transaction: transaction,
+        transaction_index: transaction.index,
+        index: 1,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        address: address
+      )
+
+      # the first page reaches the chain head
+      DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number + 1], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs")
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 1
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
+    end
+
+    test "reports not processed logs below the last page", %{conn: conn} do
+      address = insert(:address)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      insert(:log,
+        transaction: transaction,
+        transaction_index: transaction.index,
+        index: 1,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        address: address
+      )
+
+      # the deferred logs below the last page would belong to it
+      DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number - 1], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs")
+
+      assert response = json_response(request, 200)
+      assert response["next_page_params"] == nil
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
+    end
+
+    test "doesn't report not processed logs below a page followed by another page", %{conn: conn} do
+      address = insert(:address)
+      block = insert_logs_of_two_pages(address)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [block.number - 1], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs")
+
+      assert response = json_response(request, 200)
+      assert response["next_page_params"]
+      assert response["meta"] == %{"status" => 1, "message" => nil}
+
+      # the deferred logs belong to the last page
+      request_2nd_page = get(conn, "/api/v2/addresses/#{address.hash}/logs", response["next_page_params"])
+
+      assert response_2nd_page = json_response(request_2nd_page, 200)
+      assert response_2nd_page["next_page_params"] == nil
+      assert response_2nd_page["meta"]["status"] == 2
+    end
+
+    test "reports not processed logs between the cursor and the page", %{conn: conn} do
+      address = insert(:address)
+      block = insert_logs_of_two_pages(address)
+
+      # the previous page ends above the logs of the address
+      cursor_block_number = block.number + 10
+      paging_params = %{"block_number" => cursor_block_number, "index" => 0}
+
+      # the deferred logs above the cursor belong to the previous pages
+      DeferredImportQueue.enqueue(Repo, :logs, [cursor_block_number + 1], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs", paging_params)
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 50
+      assert response["next_page_params"]
+      assert response["meta"] == %{"status" => 1, "message" => nil}
+
+      DeferredImportQueue.enqueue(Repo, :logs, [block.number + 5], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs", paging_params)
+
+      assert response = json_response(request, 200)
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
+    end
+
+    test "doesn't report not processed logs of the cursor block when the cursor index is zero", %{conn: conn} do
+      address = insert(:address)
+      block = insert_logs_of_two_pages(address)
+
+      # the previous page ends with the first log of a block above the logs of the address
+      cursor_block_number = block.number + 10
+      DeferredImportQueue.enqueue(Repo, :logs, [0, cursor_block_number], Import.timestamps())
+
+      request =
+        get(conn, "/api/v2/addresses/#{address.hash}/logs", %{"block_number" => cursor_block_number, "index" => 0})
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 50
+      assert response["meta"] == %{"status" => 1, "message" => nil}
+
+      # the page after a log with a positive index contains the logs of its block with lower indices
+      request =
+        get(conn, "/api/v2/addresses/#{address.hash}/logs", %{"block_number" => cursor_block_number, "index" => 1})
+
+      assert response = json_response(request, 200)
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
+
+      # the page after the first log of the genesis is empty
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs", %{"block_number" => 0, "index" => 0})
+
+      assert response = json_response(request, 200)
+      assert response["items"] == []
+      assert response["meta"] == %{"status" => 1, "message" => nil}
     end
 
     # for some reasons test does not work if run as single test
@@ -6423,6 +6572,27 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       transaction_index: transaction.index,
       from_address: address
     )
+  end
+
+  # Inserts one log more than fits a page, all within one block, and returns the block
+  defp insert_logs_of_two_pages(address) do
+    transaction =
+      :transaction
+      |> insert()
+      |> with_block()
+
+    Enum.each(0..50, fn index ->
+      insert(:log,
+        transaction: transaction,
+        transaction_index: transaction.index,
+        index: index,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        address: address
+      )
+    end)
+
+    transaction.block
   end
 
   defp compare_item(%Address{} = address, json) do

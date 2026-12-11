@@ -17,7 +17,8 @@ defmodule Indexer.PendingTransactionsSanitizer do
   import EthereumJSONRPC.Receipt, only: [to_elixir: 1]
 
   alias Ecto.Changeset
-  alias Explorer.Chain.{Block, Transaction}
+  alias Explorer.Chain.{Block, Log, Transaction}
+  alias Explorer.Chain.Import.WriteLock
   alias Explorer.Repo
 
   defstruct interval: nil,
@@ -178,7 +179,36 @@ defmodule Indexer.PendingTransactionsSanitizer do
 
   defp delete_pending_transactions([]), do: :ok
 
+  # The deletion cascades to `logs` (`logs.transaction_hash` foreign key), so the
+  # `logs` table lock is probed first: while the table is locked by a
+  # conflicting lock (e.g. `VACUUM FULL`), the transactions are not deleted and
+  # not kept locked, the next run deletes them.
   defp delete_pending_transactions(hashes) do
+    Repo.transaction(
+      fn ->
+        case WriteLock.acquire(Repo, Log, nowait: true) do
+          :ok -> do_delete_pending_transactions(hashes)
+          :locked -> Repo.rollback(:locked)
+        end
+      end,
+      timeout: :infinity
+    )
+    |> case do
+      {:ok, deleted_count} ->
+        Logger.debug(
+          "#{deleted_count} of #{length(hashes)} pending transactions are deleted from Blockscout DB because they don't exist in the node anymore",
+          fetcher: :pending_transactions_to_refetch
+        )
+
+      {:error, :locked} ->
+        Logger.info(
+          "Deletion of #{length(hashes)} pending transactions is skipped, logs table is locked. They will be deleted in the next run",
+          fetcher: :pending_transactions_to_refetch
+        )
+    end
+  end
+
+  defp do_delete_pending_transactions(hashes) do
     # The transactions included into a block since the receipts were fetched are not deleted.
     locked_query =
       from(
@@ -200,10 +230,7 @@ defmodule Indexer.PendingTransactionsSanitizer do
         timeout: :infinity
       )
 
-    Logger.debug(
-      "#{deleted_count} of #{length(hashes)} pending transactions are deleted from Blockscout DB because they don't exist in the node anymore",
-      fetcher: :pending_transactions_to_refetch
-    )
+    deleted_count
   end
 
   defp fetch_block_and_invalidate(hash, %{"blockHash" => block_hash} = receipt) do

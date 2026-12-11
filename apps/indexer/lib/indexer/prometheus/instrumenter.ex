@@ -69,6 +69,17 @@ defmodule Indexer.Prometheus.Instrumenter do
   @gauge [name: :multichain_search_db_export_counters_queue_count, help: "Size of the counters export queue"]
   @gauge [name: :multichain_search_db_export_token_info_queue_count, help: "Size of the token info export queue"]
   @gauge [
+    name: :deferred_import_queue_count,
+    labels: [:kind],
+    help: "Number of block heights whose data of the given kind waits in the deferred import queue"
+  ]
+  @gauge [
+    name: :deferred_import_queue_oldest_entry_age_seconds,
+    labels: [:kind],
+    help: "Age of the oldest entry of the given kind in the deferred import queue in seconds",
+    duration_unit: false
+  ]
+  @gauge [
     name: :erc20_token_balances_realtime_indexing_delay_seconds,
     labels: [:percentile],
     help: "Realtime token balances indexing delay in seconds by percentile"
@@ -306,6 +317,20 @@ defmodule Indexer.Prometheus.Instrumenter do
   @spec multichain_search_db_export_token_info_queue_count(integer()) :: :ok
   def multichain_search_db_export_token_info_queue_count(value),
     do: Gauge.set([name: :multichain_search_db_export_token_info_queue_count], value)
+
+  @doc """
+  Defines the metric for the number of block heights of the given kind in the deferred import queue.
+  """
+  @spec deferred_import_queue_count(atom(), non_neg_integer()) :: :ok
+  def deferred_import_queue_count(kind, value),
+    do: Gauge.set([name: :deferred_import_queue_count, labels: [kind]], value)
+
+  @doc """
+  Defines the metric for the age of the oldest entry of the given kind in the deferred import queue (in seconds).
+  """
+  @spec deferred_import_queue_oldest_entry_age_seconds(atom(), non_neg_integer()) :: :ok
+  def deferred_import_queue_oldest_entry_age_seconds(kind, value),
+    do: Gauge.set([name: :deferred_import_queue_oldest_entry_age_seconds, labels: [kind]], value)
 
   @spec erc20_token_balances_realtime_indexing_delay_seconds(map()) :: :ok
   def erc20_token_balances_realtime_indexing_delay_seconds(percentiles) do

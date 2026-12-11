@@ -5,6 +5,7 @@ defmodule Indexer.Fetcher.DisabledFetchersTest do
 
   alias Indexer.Fetcher.{
     ContractCode,
+    DeferredImportQueue,
     SignedAuthorizationStatus,
     Token,
     TokenBalance,
@@ -28,7 +29,8 @@ defmodule Indexer.Fetcher.DisabledFetchersTest do
     {"INDEXER_DISABLE_UNCLES_WITHOUT_INDEX_FETCHER", UnclesWithoutIndex.Supervisor},
     {"INDEXER_DISABLE_CATALOGED_TOKEN_UPDATER_FETCHER", TokenTotalSupplyUpdater},
     {"INDEXER_DISABLE_TOKEN_UI_MULTIPLIER_UPDATER_FETCHER", TokenUIMultiplierUpdater},
-    {"INDEXER_DISABLE_PENDING_TRANSACTIONS_SANITIZER", PendingTransactionsSanitizer}
+    {"INDEXER_DISABLE_PENDING_TRANSACTIONS_SANITIZER", PendingTransactionsSanitizer},
+    {"INDEXER_DISABLE_DEFERRED_IMPORT_QUEUE_FETCHER", DeferredImportQueue.Supervisor}
   ]
 
   # Sets `disabled?: true` for the given configuration key and restores the
@@ -158,6 +160,12 @@ defmodule Indexer.Fetcher.DisabledFetchersTest do
       disable(PendingTransactionsSanitizer)
 
       assert PendingTransactionsSanitizer.start_link(json_rpc_named_arguments: []) == :ignore
+    end
+
+    test "DeferredImportQueue does not start when it is disabled" do
+      disable(DeferredImportQueue.Supervisor)
+
+      assert DeferredImportQueue.Supervisor.start_link([]) == :ignore
     end
   end
 end
