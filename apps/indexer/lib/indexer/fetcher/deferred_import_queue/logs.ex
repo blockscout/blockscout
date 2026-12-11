@@ -17,10 +17,10 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
   alias Explorer.Chain.{Block, Import, Log}
   alias Explorer.Chain.Import.Runner.Logs, as: LogsRunner
   alias Explorer.Repo
+  alias Explorer.Utility.DeferredImportQueue
   alias Indexer.Block.Fetcher, as: BlockFetcher
   alias Indexer.Block.Fetcher.Receipts
   alias Indexer.Fetcher.Celo.EpochLogs, as: CeloEpochLogs
-  alias Indexer.Fetcher.Zilliqa.Zrc2Tokens
   alias Indexer.Transform.Blocks, as: TransformBlocks
 
   require Logger
@@ -48,6 +48,11 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
   DB. When the node doesn't know a block (`result: nil`), the stored block is
   from a stale fork: it is marked for refetch, and the height is left in the
   queue. Any other error of a block request fails the whole batch.
+
+  A fetched block is marked for refetch and left in the queue in the same way
+  when its receipts don't match it (a transaction of the block has no receipt,
+  or a log of the receipts belongs to another block): its stored logs must not
+  be replaced with the logs of another block.
   """
   @spec prepare([non_neg_integer()], BlockFetcher.t(module())) :: {:ok, prepared()} | {:error, term()}
   def prepare(block_numbers, %BlockFetcher{json_rpc_named_arguments: json_rpc_named_arguments} = block_fetcher) do
@@ -69,6 +74,10 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
   lose consensus until the transaction ends. The heights whose consensus block
   changed since `prepare/2` are skipped and stay in the queue.
 
+  On Zilliqa, the processed heights are queued for the `:zilliqa_zrc2_tokens`
+  kind in the same transaction, so that the ZRC-2 token transfers and adapters
+  are derived from their logs.
+
   ## Returns
   - `{:ok, block_numbers}` - the processed heights.
   - `{:error, reason}` - the logs import failed.
@@ -85,28 +94,11 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
     if kept_hashes_by_number == %{} do
       {:ok, []}
     else
-      replace_logs(repo, kept_hashes_by_number, logs)
+      with {:ok, block_numbers} <- replace_logs(repo, kept_hashes_by_number, logs) do
+        :ok = queue_derived_data(repo, block_numbers)
+        {:ok, block_numbers}
+      end
     end
-  end
-
-  @doc """
-  Runs the actions required after the logs of the given heights are committed.
-
-  On Zilliqa, the ZRC-2 token transfers and adapters are derived from the
-  committed logs. The block fetcher derives them only from the logs returned by
-  its own import, so it skipped the deferred logs, and a refetch of the blocks
-  wouldn't help: their re-import doesn't return the logs which are already
-  stored.
-  """
-  @spec after_commit([non_neg_integer()]) :: :ok
-  def after_commit([]), do: :ok
-
-  def after_commit(block_numbers) do
-    if chain_type() == :zilliqa do
-      Enum.each(block_numbers, &Zrc2Tokens.fetch_block_zrc2_token_transfers_and_adapters(&1, __MODULE__))
-    end
-
-    :ok
   end
 
   defp fetch_logs(hashes_by_number, block_fetcher, json_rpc_named_arguments) do
@@ -116,8 +108,11 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
          fetched_hashes = MapSet.new(blocks_params, &normalize_hash(&1.hash)),
          {fetched_hashes_by_number, missing_hashes_by_number} =
            Map.split_with(hashes_by_number, fn {_number, hash} -> MapSet.member?(fetched_hashes, hash) end),
-         :ok <- refetch_missing_blocks(missing_hashes_by_number),
-         {:ok, %{logs: receipt_logs}} <- Receipts.fetch(block_fetcher, transactions_params) do
+         :ok <- refetch_blocks(missing_hashes_by_number, "are unknown to the node"),
+         {:ok, %{logs: receipt_logs} = receipts} <- Receipts.fetch(block_fetcher, transactions_params),
+         {valid_hashes_by_number, mismatched_hashes_by_number} =
+           split_by_receipts(fetched_hashes_by_number, transactions_params, receipts),
+         :ok <- refetch_blocks(mismatched_hashes_by_number, "don't match their receipts") do
       celo_epoch_logs =
         blocks_params
         |> TransformBlocks.transform_blocks()
@@ -125,10 +120,39 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
 
       {:ok,
        %{
-         hashes_by_number: fetched_hashes_by_number,
+         hashes_by_number: valid_hashes_by_number,
          logs: BlockFetcher.maybe_set_new_log_index(receipt_logs) ++ celo_epoch_logs
        }}
     end
+  end
+
+  # Splits the fetched blocks into the blocks their receipts match and the other
+  # ones. The receipts don't match a block when a transaction of the block has no
+  # receipt, or a log of the receipts belongs to another block: e.g. the receipts
+  # are fetched by the block number (`ETHEREUM_JSONRPC_RECEIPTS_BY_BLOCK=true`)
+  # from a node having another block at this height, or a transaction got into
+  # another block. A log is related to the block of its transaction.
+  defp split_by_receipts(hashes_by_number, transactions_params, %{logs: logs, receipts: receipts}) do
+    receipt_transaction_hashes = MapSet.new(receipts, &normalize_hash(&1.transaction_hash))
+    block_number_by_transaction_hash = Map.new(transactions_params, &{normalize_hash(&1.hash), &1.block_number})
+
+    numbers_without_receipts =
+      transactions_params
+      |> Enum.reject(&MapSet.member?(receipt_transaction_hashes, normalize_hash(&1.hash)))
+      |> Enum.map(& &1.block_number)
+
+    numbers_with_foreign_logs =
+      logs
+      |> Enum.map(fn log ->
+        {Map.get(block_number_by_transaction_hash, normalize_hash(log.transaction_hash), log.block_number),
+         normalize_hash(log.block_hash)}
+      end)
+      |> Enum.reject(fn {number, block_hash} -> Map.get(hashes_by_number, number) == block_hash end)
+      |> Enum.map(fn {number, _block_hash} -> number end)
+
+    mismatched_numbers = MapSet.new(numbers_without_receipts ++ numbers_with_foreign_logs)
+
+    Map.split_with(hashes_by_number, fn {number, _hash} -> not MapSet.member?(mismatched_numbers, number) end)
   end
 
   # Only the blocks the node doesn't know (`result: nil`) are refetched. Any
@@ -141,20 +165,20 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
     end
   end
 
-  defp refetch_missing_blocks(missing_hashes_by_number) when missing_hashes_by_number == %{}, do: :ok
+  defp refetch_blocks(hashes_by_number, _reason) when hashes_by_number == %{}, do: :ok
 
-  defp refetch_missing_blocks(missing_hashes_by_number) do
-    block_numbers = Map.keys(missing_hashes_by_number)
-
+  defp refetch_blocks(hashes_by_number, reason) do
     Logger.info(fn ->
       [
-        "The node doesn't have the consensus blocks ",
-        inspect(missing_hashes_by_number),
-        " with deferred logs, marking them for refetch"
+        "The consensus blocks ",
+        inspect(hashes_by_number),
+        " with deferred logs ",
+        reason,
+        ", marking them for refetch"
       ]
     end)
 
-    Block.set_refetch_needed(block_numbers)
+    Block.set_refetch_needed(Map.keys(hashes_by_number))
   end
 
   defp replace_logs(repo, hashes_by_number, logs) do
@@ -173,6 +197,21 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
     else
       {:error, step, reason, _changes_so_far} -> {:error, {step, reason}}
       {:error, reason} -> {:error, reason}
+    end
+  end
+
+  # On Zilliqa, the ZRC-2 token transfers and adapters are derived from the
+  # imported logs by the `:zilliqa_zrc2_tokens` kind, see
+  # `Indexer.Fetcher.DeferredImportQueue.ZilliqaZrc2Tokens`. The block fetcher
+  # derives them only from the logs returned by its own import, so it skipped the
+  # deferred logs, and a refetch of the blocks wouldn't help: their re-import
+  # doesn't return the logs which are already stored. The heights are queued in
+  # the transaction of the logs import, so the derivation can't be lost.
+  defp queue_derived_data(repo, block_numbers) do
+    if chain_type() == :zilliqa do
+      DeferredImportQueue.enqueue(repo, :zilliqa_zrc2_tokens, block_numbers, Import.timestamps())
+    else
+      :ok
     end
   end
 

@@ -9,28 +9,37 @@ defmodule Explorer.Utility.DeferredImportQueue do
   A row `(block_number, kind)` means "the data of `kind` for the consensus
   block at this height is incomplete or stale and must be re-imported". The
   rows are consumed by `Indexer.Fetcher.DeferredImportQueue` once the table is
-  writable again. While a row exists, the API reports the data of this kind
-  within the height as not yet processed.
+  writable again.
 
   Kinds:
   - `:logs` - the logs of the block were not inserted, or the logs of a block
-    that lost consensus were not deleted.
+    that lost consensus were not deleted. While a row exists, the API reports
+    the logs within the height as not yet processed.
+  - `:zilliqa_zrc2_tokens` - (Zilliqa) the ZRC-2 token transfers and adapters
+    are not yet derived from the logs which `Indexer.Fetcher.DeferredImportQueue`
+    imported at this height. The rows are added in the transaction of the logs
+    import, so the derivation is retried until it succeeds.
 
   `kind` is stored as a string, so a new kind needs no migration.
   """
 
   use Explorer.Schema
+  use Utils.RuntimeEnvHelper, chain_type: [:explorer, :chain_type]
 
   alias Explorer.{Chain, Repo}
   alias Explorer.Chain.{Block, Import}
 
-  @kinds [:logs]
+  @kinds [:logs, :zilliqa_zrc2_tokens]
 
   @pending_messages %{
     logs: "Some logs within this block range have not yet been processed"
   }
 
-  @type kind :: :logs
+  # The kinds whose data is derived from the data of other kinds: their heights
+  # are processed only after the heights of these kinds, see `batch/2`
+  @derived_from %{zilliqa_zrc2_tokens: [:logs]}
+
+  @type kind :: :logs | :zilliqa_zrc2_tokens
 
   @primary_key false
   typed_schema "deferred_import_queue" do
@@ -41,16 +50,19 @@ defmodule Explorer.Utility.DeferredImportQueue do
   end
 
   @doc """
-  Returns all the known kinds of deferred data.
+  Returns the kinds of deferred data which can be queued on the current chain
+  type: `:zilliqa_zrc2_tokens` only on Zilliqa.
   """
   @spec kinds() :: [kind()]
-  def kinds, do: Ecto.Enum.values(__MODULE__, :kind)
+  def kinds do
+    if chain_type() == :zilliqa, do: @kinds, else: List.delete(@kinds, :zilliqa_zrc2_tokens)
+  end
 
   @doc """
   Returns the message reported by the API while the data of `kind` within the
   requested block range is in the queue.
   """
-  @spec pending_message(kind()) :: String.t()
+  @spec pending_message(:logs) :: String.t()
   def pending_message(kind), do: Map.fetch!(@pending_messages, kind)
 
   @doc """
@@ -85,15 +97,18 @@ defmodule Explorer.Utility.DeferredImportQueue do
 
   Only the heights with a consensus block that doesn't wait for a refetch are
   returned: the other heights are re-imported by the catchup fetcher first, and
-  must not fill up the batch meanwhile.
+  must not fill up the batch meanwhile. Nor are the heights still queued for a
+  kind the data of `kind` is derived from: the data would be derived from the
+  stale data of that kind.
   """
   @spec batch(kind(), pos_integer()) :: [non_neg_integer()]
   def batch(kind, limit) do
-    __MODULE__
+    from(q in __MODULE__, as: :queue)
     |> join(:inner, [q], b in Block,
       on: b.number == q.block_number and b.consensus == true and b.refetch_needed == false
     )
     |> where([q], q.kind == ^kind)
+    |> exclude_heights_queued_for(Map.get(@derived_from, kind, []))
     |> order_by([q], desc: q.block_number)
     |> limit(^limit)
     |> select([q], q.block_number)
@@ -151,6 +166,24 @@ defmodule Explorer.Utility.DeferredImportQueue do
   end
 
   @doc """
+  Returns the highest block number of the queue of `kind` which is not greater
+  than `max_block_number` (`nil` means no bound), or `nil` when there is none.
+
+  ## Options
+  - `:api?` - read from the replica.
+  """
+  @spec highest_block_number(kind(), non_neg_integer() | nil, Keyword.t()) :: non_neg_integer() | nil
+  def highest_block_number(kind, max_block_number, options \\ []) do
+    repo = Chain.select_repo(options)
+
+    __MODULE__
+    |> where([q], q.kind == ^kind)
+    |> where_block_range(nil, max_block_number)
+    |> select([q], max(q.block_number))
+    |> repo.one()
+  end
+
+  @doc """
   Returns the number of the rows in the queue of `kind` and the oldest
   `inserted_at` among them (`nil` when the queue is empty).
   """
@@ -160,6 +193,20 @@ defmodule Explorer.Utility.DeferredImportQueue do
     |> where([q], q.kind == ^kind)
     |> select([q], {count(q.block_number), min(q.inserted_at)})
     |> Repo.one()
+  end
+
+  defp exclude_heights_queued_for(query, []), do: query
+
+  defp exclude_heights_queued_for(query, kinds) do
+    where(
+      query,
+      [q],
+      not exists(
+        from(other in __MODULE__,
+          where: other.block_number == parent_as(:queue).block_number and other.kind in ^kinds
+        )
+      )
+    )
   end
 
   defp where_block_range(query, nil, nil), do: query

@@ -63,7 +63,7 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
 
       assert block_hash == block.hash
       assert transaction_hash == transaction.hash
-      assert Repo.aggregate(Queue, :count) == 0
+      refute Queue.block_numbers_pending?(:logs, [block.number])
 
       assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :done
     end
@@ -114,6 +114,68 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
       assert Repo.aggregate(Queue, :count) == 1
     end
 
+    test "marks the block for refetch when the receipts by its number are of another block", %{
+      block_fetcher: block_fetcher
+    } do
+      initial_receipts_by_block? = Application.get_env(:ethereum_jsonrpc, :receipts_by_block?)
+      Application.put_env(:ethereum_jsonrpc, :receipts_by_block?, true)
+      on_exit(fn -> Application.put_env(:ethereum_jsonrpc, :receipts_by_block?, initial_receipts_by_block?) end)
+
+      block = insert(:block, consensus: true, refetch_needed: false)
+      transaction = :transaction |> insert() |> with_block(block, index: 0)
+      insert(:log, block: block, block_number: block.number, transaction: transaction, index: 7)
+
+      enqueue([block.number])
+
+      EthereumJSONRPC.Mox
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getBlockByHash"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: block_json(block, [transaction_json(transaction, block)])}]}
+      end)
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getBlockReceipts", params: [number]}], _options ->
+        assert number == EthereumJSONRPC.integer_to_quantity(block.number)
+
+        # the node has an empty block at this height
+        {:ok, [%{id: id, jsonrpc: "2.0", result: []}]}
+      end)
+
+      assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
+
+      # the stored logs are kept, and the height waits for the refetch
+      assert [%Log{index: 7}] = Repo.all(from(log in Log, where: log.block_number == ^block.number))
+      assert %Block{refetch_needed: true} = Repo.get(Block, block.hash)
+      assert [%Queue{block_number: block_number}] = Repo.all(Queue)
+      assert block_number == block.number
+    end
+
+    test "marks the block for refetch when the logs of its receipts are of another block", %{
+      block_fetcher: block_fetcher
+    } do
+      block = insert(:block, consensus: true, refetch_needed: false)
+      transaction = :transaction |> insert() |> with_block(block, index: 0)
+      insert(:log, block: block, block_number: block.number, transaction: transaction, index: 7)
+
+      enqueue([block.number])
+
+      # the node has the transaction in another block at this height
+      other_block = %Block{block | hash: block_hash()}
+
+      EthereumJSONRPC.Mox
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getBlockByHash"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: block_json(block, [transaction_json(transaction, block)])}]}
+      end)
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getTransactionReceipt"}], _options ->
+        receipt = receipt_json(transaction, other_block, [log_json(transaction, other_block, 0)])
+        {:ok, [%{id: id, jsonrpc: "2.0", result: receipt}]}
+      end)
+
+      assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
+
+      assert [%Log{index: 7}] = Repo.all(from(log in Log, where: log.block_number == ^block.number))
+      assert %Block{refetch_needed: true} = Repo.get(Block, block.hash)
+      assert [%Queue{block_number: block_number}] = Repo.all(Queue)
+      assert block_number == block.number
+    end
+
     test "skips the height whose consensus block changed while the logs were fetched", %{
       block_fetcher: block_fetcher
     } do
@@ -160,6 +222,19 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
       assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :error
       assert Repo.aggregate(Queue, :count) == 1
     end
+
+    test "reports the age of the oldest queued height in seconds", %{block_fetcher: block_fetcher} do
+      inserted_at = DateTime.add(DateTime.utc_now(), -100, :second)
+
+      # no consensus block at the height, so nothing is processed
+      :ok = Queue.enqueue(Repo, :logs, [1], %{inserted_at: inserted_at, updated_at: inserted_at})
+
+      assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :done
+
+      age = :prometheus_gauge.value(:deferred_import_queue_oldest_entry_age_seconds, [:logs])
+
+      assert age >= 100 and age < 200
+    end
   end
 
   describe "next_tick/3" do
@@ -195,7 +270,7 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
 
     @zrc2_minted_event "0x845020906442ad0651b44a75d9767153912bfa586416784cf8ead41b37b1dbf5"
 
-    describe "process_kind/2 for :logs on Zilliqa" do
+    describe "process_kind/2 on Zilliqa" do
       test "derives the ZRC-2 token transfers from the imported logs", %{block_fetcher: block_fetcher} do
         # the logs are read by their first topic, which the optimized format keeps
         # only in `first_topic_id`
@@ -225,6 +300,13 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
 
         assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
 
+        # the derivation is queued with the logs import
+        assert [%Queue{block_number: block_number, kind: :zilliqa_zrc2_tokens}] = Repo.all(Queue)
+        assert block_number == block.number
+        assert Repo.all(Zrc2TokenTransfer) == []
+
+        assert DeferredImportQueue.process_kind(:zilliqa_zrc2_tokens, block_fetcher) == :more
+
         # the adapter of the ZRC-2 token is unknown, so the transfer waits for it
         # in `zilliqa_zrc2_token_transfers`
         assert [
@@ -244,6 +326,9 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
         assert Decimal.equal?(amount, 1000)
         assert block_hash == block.hash
         refute Repo.get!(Block, block.hash).refetch_needed
+        assert Repo.all(Queue) == []
+
+        assert DeferredImportQueue.process_kind(:zilliqa_zrc2_tokens, block_fetcher) == :done
       end
     end
 

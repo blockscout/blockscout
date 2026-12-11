@@ -10,11 +10,15 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
      from the highest one;
   2. a short transaction checks that the table of the kind is writable
      (`NOWAIT`), so the node is not requested while the table is still locked;
-  3. the step of the kind prepares the data (requests the node) outside of any
-     transaction;
+  3. the step of the kind prepares the data outside of any transaction (e.g.
+     requests the node);
   4. a short transaction takes the table lock (`NOWAIT`), writes the prepared
-     data by the step and removes the processed heights from the queue;
-  5. the step runs its post-commit actions.
+     data by the step and removes the processed heights from the queue.
+
+  So a height stays in the queue until its data is written. The data derived
+  from the written data is queued for its own kind within the same transaction
+  (the `:logs` step queues the heights for `:zilliqa_zrc2_tokens`), so it can't
+  be lost either.
 
   While any kind has more queued heights, the next tick starts immediately.
   Otherwise the next tick waits for the configured interval, doubled for every
@@ -27,7 +31,7 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
 
   A new kind is added with a new value of `Explorer.Utility.DeferredImportQueue`
   `kind`, a `step/1` clause and the step module implementing `table/0`,
-  `prepare/2`, `apply/2` and `after_commit/1`.
+  `prepare/2` and `apply/2`.
   """
 
   use GenServer
@@ -39,7 +43,7 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   alias Explorer.Repo
   alias Explorer.Utility.DeferredImportQueue, as: Queue
   alias Indexer.Block.Fetcher, as: BlockFetcher
-  alias Indexer.Fetcher.DeferredImportQueue.Logs
+  alias Indexer.Fetcher.DeferredImportQueue.{Logs, ZilliqaZrc2Tokens}
   alias Indexer.Prometheus.Instrumenter
 
   @default_interval :timer.seconds(10)
@@ -161,9 +165,7 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   defp process_batch(kind, step, block_numbers, block_fetcher) do
     with :ok <- probe(step),
          {:ok, prepared} <- prepare(kind, step, block_numbers, block_fetcher),
-         {:ok, processed} <- write(kind, step, prepared) do
-      step.after_commit(processed)
-
+         :ok <- write(kind, step, prepared) do
       :more
     end
   end
@@ -211,8 +213,8 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
       timeout: @transaction_timeout
     )
     |> case do
-      {:ok, processed} ->
-        {:ok, processed}
+      {:ok, _processed} ->
+        :ok
 
       {:error, :locked} ->
         :locked
@@ -224,6 +226,7 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   end
 
   defp step(:logs), do: Logs
+  defp step(:zilliqa_zrc2_tokens), do: ZilliqaZrc2Tokens
 
   defp update_metrics(kind) do
     {count, oldest_inserted_at} = Queue.stats(kind)

@@ -82,10 +82,12 @@ defmodule BlockScoutWeb.API.RPC.TransactionController do
   # Responds with the transaction and the requested page of its logs, or with an
   # error when no transaction has the given hash. While the logs of the block of
   # the transaction are deferred (see `Explorer.Utility.DeferredImportQueue`),
-  # the response is marked with status "2".
+  # the response is marked with status "2". The queue is checked before the logs
+  # are read, see `BlockScoutWeb.API.V2.LogsPendingStatusHelper`.
   defp render_transaction_info(conn, transaction_hash, params) do
     case Chain.hash_to_transaction(transaction_hash, DenormalizationHelper.extend_block_necessity([], :required)) do
       {:ok, transaction} ->
+        logs_pending? = LogsPendingStatusHelper.transaction_logs_pending?(transaction.block_number)
         paging_options = paging_options(params)
         logs = Chain.transaction_to_logs(transaction_hash, Keyword.merge(paging_options, @api_true))
         {logs, next_page} = split_list_by_page(logs, paging_options[:paging_options])
@@ -95,7 +97,7 @@ defmodule BlockScoutWeb.API.RPC.TransactionController do
           block_height: Chain.block_height(),
           logs: logs,
           next_page_params: next_page_params(next_page, logs, params),
-          logs_pending?: LogsPendingStatusHelper.transaction_logs_pending?(transaction.block_number)
+          logs_pending?: logs_pending?
         })
 
       {:error, :not_found} ->
