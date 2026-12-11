@@ -12,6 +12,7 @@
 
 ### 🐛 Bug Fixes
 
+- Prevent deadlock in heavy DB index operations ([#15205](https://github.com/blockscout/blockscout/pull/15205))
 - Refresh total supply after on-demand burn address balance backfill ([#15203](https://github.com/blockscout/blockscout/pull/15203))
 - Bound the scan of unchecked blocks in empty blocks sanitizer ([#15201](https://github.com/blockscout/blockscout/pull/15201))
 - Fix chain type CI failures for stability, rsk and zksync ([#15199](https://github.com/blockscout/blockscout/pull/15199))
