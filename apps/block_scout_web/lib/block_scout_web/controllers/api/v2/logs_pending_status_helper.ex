@@ -35,16 +35,20 @@ defmodule BlockScoutWeb.API.V2.LogsPendingStatusHelper do
 
   @doc """
   Returns the highest height with not yet processed logs which may belong to
-  the scope of the requested page of the address logs: the height of the
-  cursor of the page or below it, any height on the first page. `nil` means
-  there is no such height.
+  the scope of the requested page of the address logs: below the cursor of the
+  page, including the cursor block when the cursor index is positive (the page
+  then contains the logs of this block with lower indices), any height on the
+  first page. `nil` means there is no such height, as for the `{0, 0}` cursor,
+  whose page is empty.
 
   It is read before the page, see the module docs, and the page is checked with
   `address_logs_pending?/3` once it is read.
   """
   @spec highest_pending_block_number(PagingOptions.t() | nil) :: non_neg_integer() | nil
+  def highest_pending_block_number(%PagingOptions{key: {0, 0}}), do: nil
+
   def highest_pending_block_number(paging_options) do
-    DeferredImportQueue.highest_block_number(:logs, cursor_block_number(paging_options), @api_true)
+    DeferredImportQueue.highest_block_number(:logs, max_block_number(paging_options), @api_true)
   end
 
   @doc """
@@ -53,9 +57,9 @@ defmodule BlockScoutWeb.API.V2.LogsPendingStatusHelper do
   the page.
 
   The scope spans from the cursor of the page (the chain head on the first
-  page) down to the lowest block of the page, or down to the genesis on the
-  last page: the logs of the heights below its lowest block would belong to
-  it.
+  page), see `highest_pending_block_number/1`, down to the lowest block of the
+  page, or down to the genesis on the last page: the logs of the heights below
+  its lowest block would belong to it.
   """
   @spec address_logs_pending?(non_neg_integer() | nil, list(), map() | nil) :: boolean()
   def address_logs_pending?(nil, _logs, _next_page_params), do: false
@@ -75,8 +79,11 @@ defmodule BlockScoutWeb.API.V2.LogsPendingStatusHelper do
     DeferredImportQueue.block_range_pending?(:logs, from_block, to_block, @api_true)
   end
 
-  # The page of the address logs starts right below its `{block_number, index}`
-  # cursor, so the logs of the cursor block may belong to the page as well
-  defp cursor_block_number(%PagingOptions{key: {block_number, _index}}), do: block_number
-  defp cursor_block_number(_paging_options), do: nil
+  # The highest height of the page of the address logs with the given
+  # `{block_number, index}` cursor: the page starts right below the cursor, so
+  # it contains the logs of the cursor block with lower indices, if any, see
+  # `Explorer.Chain.address_to_logs/3`
+  defp max_block_number(%PagingOptions{key: {block_number, 0}}), do: block_number - 1
+  defp max_block_number(%PagingOptions{key: {block_number, _index}}), do: block_number
+  defp max_block_number(_paging_options), do: nil
 end

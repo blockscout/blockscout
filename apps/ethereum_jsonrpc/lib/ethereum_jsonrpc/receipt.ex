@@ -76,6 +76,7 @@ defmodule EthereumJSONRPC.Receipt do
   @type params :: %{
           unquote_splicing(@chain_type_fields),
           optional(:gas_price) => non_neg_integer(),
+          block_hash: EthereumJSONRPC.hash() | nil,
           cumulative_gas_used: non_neg_integer(),
           gas_used: non_neg_integer(),
           created_contract_address_hash: EthereumJSONRPC.hash(),
@@ -109,6 +110,7 @@ defmodule EthereumJSONRPC.Receipt do
       ...>   }
       ...> )
       %{
+        block_hash: "0xe52d77084cab13a4e724162bcd8c6028e5ecfaa04d091ee476e96b9958ed6b47",
         created_contract_address_hash: "0xffc87239eb0267bc3ca2cd51d12fbf278e02ccb4",
         cumulative_gas_used: 269607,
         gas_used: 269607,
@@ -161,6 +163,7 @@ defmodule EthereumJSONRPC.Receipt do
       ...>   }
       ...> )
       %{
+        block_hash: "0x4e3a3754410177e6937ef1f84bba68ea139e8d1a2258c5f85db9f1cd715a1bdd",
         created_contract_address_hash: nil,
         cumulative_gas_used: 21001,
         gas_used: 21001,
@@ -208,6 +211,8 @@ defmodule EthereumJSONRPC.Receipt do
     status = elixir_to_status(elixir)
 
     %{
+      # lets the consumers check that the receipt belongs to the expected block
+      block_hash: Map.get(elixir, "blockHash"),
       cumulative_gas_used: cumulative_gas_used,
       gas_used: gas_used,
       created_contract_address_hash: created_contract_address_hash,
