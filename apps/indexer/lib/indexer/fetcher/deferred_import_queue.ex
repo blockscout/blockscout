@@ -5,7 +5,8 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   locked by a conflicting lock (`VACUUM FULL`, `ALTER TABLE`, etc.), see
   `Explorer.Chain.Import.WriteLock` and `Explorer.Utility.DeferredImportQueue`.
 
-  On every tick each kind of the queue is processed by `process_kind/2`:
+  Each kind of the queue is processed in its own loop, one batch at a time, by
+  `process_kind/2`:
   1. a batch of the queued heights with a consensus block is selected, starting
      from the highest one;
   2. a short transaction checks that the table of the kind is writable
@@ -20,9 +21,10 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   (the `:logs` step queues the heights for `:zilliqa_zrc2_tokens`), so it can't
   be lost either.
 
-  While any kind has more queued heights, the next tick starts immediately.
-  Otherwise the next tick waits for the configured interval, doubled for every
-  consecutive failure (locked table or error) of the kind, up to 2 minutes.
+  While a kind has more queued heights, its next batch starts immediately.
+  Otherwise the next batch of the kind waits for the configured interval,
+  doubled for every consecutive failure (locked table or error) of the kind, up
+  to 2 minutes. The loops of the kinds don't affect each other's delays.
 
   `INDEXER_DISABLE_DEFERRED_IMPORT_QUEUE_FETCHER=true` disables only this
   fetcher: the block import keeps deferring the data while its table is locked,
@@ -85,21 +87,27 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   def init(opts) when is_list(opts) do
     %BlockFetcher{} = block_fetcher = Keyword.fetch!(opts, :block_fetcher)
 
-    send(self(), :process)
+    Enum.each(Queue.kinds(), &send(self(), {:process, &1}))
 
     {:ok, %__MODULE__{block_fetcher: block_fetcher}}
   end
 
   @impl GenServer
-  def handle_info(:process, %__MODULE__{block_fetcher: block_fetcher, backoff: backoff, results: previous} = state) do
-    results = Map.new(Queue.kinds(), &{&1, process_kind(&1, block_fetcher)})
+  def handle_info(
+        {:process, kind},
+        %__MODULE__{block_fetcher: block_fetcher, backoff: backoff, results: results} = state
+      ) do
+    result = process_kind(kind, block_fetcher)
 
-    log_processed_queues(results, previous)
+    # logs once when the queue of the kind becomes processed
+    if result == :done and Map.get(results, kind, :done) != :done do
+      Logger.info(fn -> ["The deferred ", to_string(kind), " import queue is processed"] end)
+    end
 
-    {delay, backoff} = next_tick(results, backoff, interval())
-    Process.send_after(self(), :process, delay)
+    {delay, exponent} = next_attempt(result, Map.get(backoff, kind, 0), interval())
+    Process.send_after(self(), {:process, kind}, delay)
 
-    {:noreply, %__MODULE__{state | backoff: backoff, results: results}}
+    {:noreply, %__MODULE__{state | backoff: Map.put(backoff, kind, exponent), results: Map.put(results, kind, result)}}
   end
 
   @doc """
@@ -128,31 +136,20 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   end
 
   @doc """
-  Calculates the delay of the next tick and the new backoff exponents of the
-  kinds from the results of the current tick.
+  Calculates the delay of the next batch of a kind and its new backoff exponent
+  from the result of its current batch.
 
-  The next tick starts immediately when any kind has more queued heights.
-  Otherwise the delay is the minimum over the kinds of `interval * 2^k`
-  capped by 2 minutes (or by `interval` when it is greater), where `k` is the
-  number of consecutive failures of the kind.
+  The next batch starts immediately when the kind has more queued heights.
+  Otherwise the delay is `interval * 2^k` capped by 2 minutes (or by `interval`
+  when it is greater), where `k` is the number of consecutive failures of the
+  kind.
   """
-  @spec next_tick(%{Queue.kind() => result()}, %{Queue.kind() => non_neg_integer()}, non_neg_integer()) ::
-          {non_neg_integer(), %{Queue.kind() => non_neg_integer()}}
-  def next_tick(results, backoff, interval) do
-    new_backoff =
-      Map.new(results, fn {kind, result} -> {kind, next_backoff_exponent(result, Map.get(backoff, kind, 0))} end)
+  @spec next_attempt(result(), non_neg_integer(), non_neg_integer()) :: {non_neg_integer(), non_neg_integer()}
+  def next_attempt(result, exponent, interval) do
+    new_exponent = next_backoff_exponent(result, exponent)
+    delay = if result == :more, do: 0, else: backoff_delay(interval, new_exponent)
 
-    delay =
-      if Enum.any?(results, fn {_kind, result} -> result == :more end) do
-        0
-      else
-        new_backoff
-        |> Map.values()
-        |> Enum.map(&backoff_delay(interval, &1))
-        |> Enum.min(fn -> interval end)
-      end
-
-    {delay, new_backoff}
+    {delay, new_exponent}
   end
 
   defp next_backoff_exponent(result, exponent) when result in [:locked, :error],
@@ -236,15 +233,6 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
 
     Instrumenter.deferred_import_queue_count(kind, count)
     Instrumenter.deferred_import_queue_oldest_entry_age_seconds(kind, age)
-  end
-
-  # Logs once when the queue of a kind becomes processed
-  defp log_processed_queues(results, previous) do
-    Enum.each(results, fn {kind, result} ->
-      if result == :done and Map.get(previous, kind, :done) != :done do
-        Logger.info(fn -> ["The deferred ", to_string(kind), " import queue is processed"] end)
-      end
-    end)
   end
 
   defp batch_size do

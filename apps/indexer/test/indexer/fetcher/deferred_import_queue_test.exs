@@ -6,6 +6,7 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
   import Mox
 
   alias Explorer.Chain.{Block, Import, Log}
+  alias Explorer.Chain.Cache.CeloCoreContracts
   alias Explorer.Chain.Import.WriteLock
   alias Explorer.Utility.DeferredImportQueue, as: Queue
   alias Indexer.Block.Fetcher, as: BlockFetcher
@@ -147,6 +148,87 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
       assert block_number == block.number
     end
 
+    test "marks only the block with a transaction without a receipt for refetch", %{block_fetcher: block_fetcher} do
+      [{block, transaction}, {other_block, other_transaction}] =
+        Enum.map(1..2, fn _ ->
+          block = insert(:block, consensus: true, refetch_needed: false)
+          transaction = :transaction |> insert() |> with_block(block, index: 0)
+          insert(:log, block: block, block_number: block.number, transaction: transaction, index: 7)
+          {block, transaction}
+        end)
+
+      enqueue([block.number, other_block.number])
+
+      blocks_by_hash = %{
+        to_string(block.hash) => block_json(block, [transaction_json(transaction, block)]),
+        to_string(other_block.hash) => block_json(other_block, [transaction_json(other_transaction, other_block)])
+      }
+
+      other_receipt = receipt_json(other_transaction, other_block, [log_json(other_transaction, other_block, 0)])
+
+      EthereumJSONRPC.Mox
+      |> expect(:json_rpc, fn requests, _options ->
+        {:ok,
+         Enum.map(requests, fn %{id: id, method: "eth_getBlockByHash", params: [hash, true]} ->
+           %{id: id, jsonrpc: "2.0", result: Map.fetch!(blocks_by_hash, hash)}
+         end)}
+      end)
+      # the node has no receipt for the transaction of the first block, e.g. the
+      # block is from a stale fork, which fails the whole request
+      |> expect(:json_rpc, fn requests, _options ->
+        {:ok,
+         Enum.map(requests, fn %{id: id, method: "eth_getTransactionReceipt", params: [hash]} ->
+           %{id: id, jsonrpc: "2.0", result: if(hash == to_string(transaction.hash), do: nil, else: other_receipt)}
+         end)}
+      end)
+      # so the receipts are requested again without the transactions of the first block
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getTransactionReceipt", params: [hash]}], _options ->
+        assert hash == to_string(other_transaction.hash)
+        {:ok, [%{id: id, jsonrpc: "2.0", result: other_receipt}]}
+      end)
+
+      assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
+
+      # the first block keeps its stored logs and waits for the refetch
+      assert [%Log{index: 7}] = Repo.all(from(log in Log, where: log.block_number == ^block.number))
+      assert %Block{refetch_needed: true} = Repo.get(Block, block.hash)
+      assert Queue.block_numbers_pending?(:logs, [block.number])
+
+      # the other block is processed
+      assert [%Log{index: 0}] = Repo.all(from(log in Log, where: log.block_number == ^other_block.number))
+      assert %Block{refetch_needed: false} = Repo.get(Block, other_block.hash)
+      refute Queue.block_numbers_pending?(:logs, [other_block.number])
+    end
+
+    test "marks the block for refetch when the node has no receipts by its number", %{
+      block_fetcher: block_fetcher
+    } do
+      initial_receipts_by_block? = Application.get_env(:ethereum_jsonrpc, :receipts_by_block?)
+      Application.put_env(:ethereum_jsonrpc, :receipts_by_block?, true)
+      on_exit(fn -> Application.put_env(:ethereum_jsonrpc, :receipts_by_block?, initial_receipts_by_block?) end)
+
+      block = insert(:block, consensus: true, refetch_needed: false)
+      transaction = :transaction |> insert() |> with_block(block, index: 0)
+      insert(:log, block: block, block_number: block.number, transaction: transaction, index: 7)
+
+      enqueue([block.number])
+
+      EthereumJSONRPC.Mox
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getBlockByHash"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: block_json(block, [transaction_json(transaction, block)])}]}
+      end)
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getBlockReceipts"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: nil}]}
+      end)
+
+      assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
+
+      assert [%Log{index: 7}] = Repo.all(from(log in Log, where: log.block_number == ^block.number))
+      assert %Block{refetch_needed: true} = Repo.get(Block, block.hash)
+      assert [%Queue{block_number: block_number}] = Repo.all(Queue)
+      assert block_number == block.number
+    end
+
     test "marks the block for refetch when the logs of its receipts are of another block", %{
       block_fetcher: block_fetcher
     } do
@@ -171,6 +253,111 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
       assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
 
       assert [%Log{index: 7}] = Repo.all(from(log in Log, where: log.block_number == ^block.number))
+      assert %Block{refetch_needed: true} = Repo.get(Block, block.hash)
+      assert [%Queue{block_number: block_number}] = Repo.all(Queue)
+      assert block_number == block.number
+    end
+
+    test "marks the block for refetch when a receipt without logs is of another block", %{
+      block_fetcher: block_fetcher
+    } do
+      block = insert(:block, consensus: true, refetch_needed: false)
+      transaction = :transaction |> insert() |> with_block(block, index: 0)
+      insert(:log, block: block, block_number: block.number, transaction: transaction, index: 7)
+
+      enqueue([block.number])
+
+      # the node has the transaction in another block at this height, where it emits no logs
+      other_block = %Block{block | hash: block_hash()}
+
+      EthereumJSONRPC.Mox
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getBlockByHash"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: block_json(block, [transaction_json(transaction, block)])}]}
+      end)
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getTransactionReceipt"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: receipt_json(transaction, other_block, [])}]}
+      end)
+
+      assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
+
+      assert [%Log{index: 7}] = Repo.all(from(log in Log, where: log.block_number == ^block.number))
+      assert %Block{refetch_needed: true} = Repo.get(Block, block.hash)
+      assert [%Queue{block_number: block_number}] = Repo.all(Queue)
+      assert block_number == block.number
+    end
+
+    test "marks the block for refetch when a receipt without logs has no block hash", %{
+      block_fetcher: block_fetcher
+    } do
+      block = insert(:block, consensus: true, refetch_needed: false)
+      transaction = :transaction |> insert() |> with_block(block, index: 0)
+      insert(:log, block: block, block_number: block.number, transaction: transaction, index: 7)
+
+      enqueue([block.number])
+
+      # the receipt can't be checked against the block, e.g. the node considers the transaction pending
+      receipt = %{receipt_json(transaction, block, []) | "blockHash" => nil, "blockNumber" => nil}
+
+      EthereumJSONRPC.Mox
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getBlockByHash"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: block_json(block, [transaction_json(transaction, block)])}]}
+      end)
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getTransactionReceipt"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: receipt}]}
+      end)
+
+      assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
+
+      assert [%Log{index: 7}] = Repo.all(from(log in Log, where: log.block_number == ^block.number))
+      assert %Block{refetch_needed: true} = Repo.get(Block, block.hash)
+      assert [%Queue{block_number: block_number}] = Repo.all(Queue)
+      assert block_number == block.number
+    end
+
+    test "marks the block for refetch when its Celo epoch logs are of another block", %{
+      block_fetcher: block_fetcher
+    } do
+      gas_price_minimum_address_hash = to_string(address_hash())
+      initial_chain_identity = Application.get_env(:explorer, :chain_identity)
+      initial_core_contracts = Application.get_env(:explorer, CeloCoreContracts) || []
+
+      Application.put_env(:explorer, :chain_identity, {:optimism, :celo})
+
+      Application.put_env(
+        :explorer,
+        CeloCoreContracts,
+        Keyword.merge(initial_core_contracts,
+          contracts: %{
+            "addresses" => %{
+              "GasPriceMinimum" => [%{"address" => gas_price_minimum_address_hash, "updated_at_block_number" => 0}]
+            }
+          }
+        )
+      )
+
+      on_exit(fn ->
+        Application.put_env(:explorer, :chain_identity, initial_chain_identity)
+        Application.put_env(:explorer, CeloCoreContracts, initial_core_contracts)
+      end)
+
+      # a block without transactions: only its epoch logs, which are fetched by
+      # the block number, show that the node has another block at this height
+      block = insert(:block, consensus: true, refetch_needed: false)
+      other_block = %Block{block | hash: block_hash()}
+
+      enqueue([block.number])
+
+      EthereumJSONRPC.Mox
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getBlockByHash"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: block_json(block, [])}]}
+      end)
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getLogs"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: [epoch_log_json(other_block, gas_price_minimum_address_hash)]}]}
+      end)
+
+      assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
+
+      assert Repo.all(from(log in Log, where: log.block_number == ^block.number)) == []
       assert %Block{refetch_needed: true} = Repo.get(Block, block.hash)
       assert [%Queue{block_number: block_number}] = Repo.all(Queue)
       assert block_number == block.number
@@ -237,30 +424,42 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
     end
   end
 
-  describe "next_tick/3" do
-    test "starts the next tick immediately while a kind has more heights" do
-      assert {0, %{logs: 0}} = DeferredImportQueue.next_tick(%{logs: :more}, %{logs: 3}, 10_000)
+  describe "next_attempt/3" do
+    test "starts the next batch immediately while the kind has more heights" do
+      assert {0, 0} = DeferredImportQueue.next_attempt(:more, 3, 10_000)
     end
 
     test "waits for the interval when the queue is processed" do
-      assert {10_000, %{logs: 0}} = DeferredImportQueue.next_tick(%{logs: :done}, %{logs: 3}, 10_000)
+      assert {10_000, 0} = DeferredImportQueue.next_attempt(:done, 3, 10_000)
     end
 
     test "backs off on failures up to 2 minutes and resets on success" do
-      {delays, backoff} =
-        Enum.map_reduce([:locked, :error, :locked, :locked, :locked, :locked], %{}, fn result, backoff ->
-          DeferredImportQueue.next_tick(%{logs: result}, backoff, 10_000)
+      {delays, exponent} =
+        Enum.map_reduce([:locked, :error, :locked, :locked, :locked, :locked], 0, fn result, exponent ->
+          DeferredImportQueue.next_attempt(result, exponent, 10_000)
         end)
 
       assert delays == [20_000, 40_000, 80_000, 120_000, 120_000, 120_000]
-      assert {10_000, %{logs: 0}} = DeferredImportQueue.next_tick(%{logs: :done}, backoff, 10_000)
+      assert {10_000, 0} = DeferredImportQueue.next_attempt(:done, exponent, 10_000)
     end
+  end
 
-    test "takes the minimum delay over the kinds" do
-      assert {10_000, %{logs: 0, other: 2}} =
-               DeferredImportQueue.next_tick(%{logs: :done, other: :locked}, %{other: 1}, 10_000)
+  describe "handle_info/2" do
+    test "processes only the given kind and keeps the backoff of the other kinds", %{block_fetcher: block_fetcher} do
+      initial_config = Application.get_env(:indexer, DeferredImportQueue) || []
+      Application.put_env(:indexer, DeferredImportQueue, Keyword.merge(initial_config, interval: 0))
+      on_exit(fn -> Application.put_env(:indexer, DeferredImportQueue, initial_config) end)
 
-      assert {0, _} = DeferredImportQueue.next_tick(%{logs: :more, other: :locked}, %{other: 1}, 10_000)
+      # the logs table is locked, while the queue of the other kind is empty
+      state = %DeferredImportQueue{block_fetcher: block_fetcher, backoff: %{logs: 3}, results: %{logs: :locked}}
+
+      assert {:noreply, %DeferredImportQueue{backoff: backoff, results: results}} =
+               DeferredImportQueue.handle_info({:process, :zilliqa_zrc2_tokens}, state)
+
+      assert backoff == %{logs: 3, zilliqa_zrc2_tokens: 0}
+      assert results == %{logs: :locked, zilliqa_zrc2_tokens: :done}
+      assert_receive {:process, :zilliqa_zrc2_tokens}
+      refute_received {:process, :logs}
     end
   end
 
@@ -400,6 +599,21 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
       "logsBloom" => "0x" <> String.duplicate("0", 512),
       "status" => "0x1",
       "transactionHash" => to_string(transaction.hash),
+      "transactionIndex" => "0x0"
+    }
+  end
+
+  # a block-level Celo log: its transaction hash is the hash of its block
+  defp epoch_log_json(block, address_hash) do
+    %{
+      "address" => address_hash,
+      "blockHash" => to_string(block.hash),
+      "blockNumber" => EthereumJSONRPC.integer_to_quantity(block.number),
+      "data" => "0x01",
+      "logIndex" => "0x0",
+      # GasPriceMinimumUpdated
+      "topics" => ["0x6e53b2f8b69496c2a175588ad1326dbabe2f66df4d82f817aeca52e3474807fb"],
+      "transactionHash" => to_string(block.hash),
       "transactionIndex" => "0x0"
     }
   end

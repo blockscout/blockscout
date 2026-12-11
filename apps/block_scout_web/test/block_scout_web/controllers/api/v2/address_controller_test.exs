@@ -3139,6 +3139,40 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
              }
     end
 
+    test "doesn't report not processed logs of the cursor block when the cursor index is zero", %{conn: conn} do
+      address = insert(:address)
+      block = insert_logs_of_two_pages(address)
+
+      # the previous page ends with the first log of a block above the logs of the address
+      cursor_block_number = block.number + 10
+      DeferredImportQueue.enqueue(Repo, :logs, [0, cursor_block_number], Import.timestamps())
+
+      request =
+        get(conn, "/api/v2/addresses/#{address.hash}/logs", %{"block_number" => cursor_block_number, "index" => 0})
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 50
+      assert response["meta"] == %{"status" => 1, "message" => nil}
+
+      # the page after a log with a positive index contains the logs of its block with lower indices
+      request =
+        get(conn, "/api/v2/addresses/#{address.hash}/logs", %{"block_number" => cursor_block_number, "index" => 1})
+
+      assert response = json_response(request, 200)
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
+
+      # the page after the first log of the genesis is empty
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs", %{"block_number" => 0, "index" => 0})
+
+      assert response = json_response(request, 200)
+      assert response["items"] == []
+      assert response["meta"] == %{"status" => 1, "message" => nil}
+    end
+
     # for some reasons test does not work if run as single test
     test "logs can paginate", %{conn: conn} do
       address = insert(:address)

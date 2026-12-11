@@ -50,9 +50,11 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
   queue. Any other error of a block request fails the whole batch.
 
   A fetched block is marked for refetch and left in the queue in the same way
-  when its receipts don't match it (a transaction of the block has no receipt,
-  or a log of the receipts belongs to another block): its stored logs must not
-  be replaced with the logs of another block.
+  when the data fetched for it doesn't match it (a transaction of the block has
+  no receipt, or a receipt or a log has the hash of another block or none): its
+  stored logs must not be replaced with the logs of another block. A transaction
+  without a receipt doesn't fail the batch: the receipts of the other blocks are
+  requested again without the transactions of its block.
   """
   @spec prepare([non_neg_integer()], BlockFetcher.t(module())) :: {:ok, prepared()} | {:error, term()}
   def prepare(block_numbers, %BlockFetcher{json_rpc_named_arguments: json_rpc_named_arguments} = block_fetcher) do
@@ -109,15 +111,17 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
          {fetched_hashes_by_number, missing_hashes_by_number} =
            Map.split_with(hashes_by_number, fn {_number, hash} -> MapSet.member?(fetched_hashes, hash) end),
          :ok <- refetch_blocks(missing_hashes_by_number, "are unknown to the node"),
-         {:ok, %{logs: receipt_logs} = receipts} <- Receipts.fetch(block_fetcher, transactions_params),
+         {:ok, %{logs: receipt_logs, receipts: receipts}} <- fetch_receipts(block_fetcher, transactions_params),
+         celo_epoch_logs =
+           blocks_params |> TransformBlocks.transform_blocks() |> CeloEpochLogs.fetch(json_rpc_named_arguments),
          {valid_hashes_by_number, mismatched_hashes_by_number} =
-           split_by_receipts(fetched_hashes_by_number, transactions_params, receipts),
-         :ok <- refetch_blocks(mismatched_hashes_by_number, "don't match their receipts") do
-      celo_epoch_logs =
-        blocks_params
-        |> TransformBlocks.transform_blocks()
-        |> CeloEpochLogs.fetch(json_rpc_named_arguments)
-
+           split_by_fetched_data(
+             fetched_hashes_by_number,
+             transactions_params,
+             receipts,
+             receipt_logs ++ celo_epoch_logs
+           ),
+         :ok <- refetch_blocks(mismatched_hashes_by_number, "don't match the receipts or logs fetched for them") do
       {:ok,
        %{
          hashes_by_number: valid_hashes_by_number,
@@ -126,31 +130,78 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
     end
   end
 
-  # Splits the fetched blocks into the blocks their receipts match and the other
-  # ones. The receipts don't match a block when a transaction of the block has no
-  # receipt, or a log of the receipts belongs to another block: e.g. the receipts
-  # are fetched by the block number (`ETHEREUM_JSONRPC_RECEIPTS_BY_BLOCK=true`)
-  # from a node having another block at this height, or a transaction got into
-  # another block. A log is related to the block of its transaction.
-  defp split_by_receipts(hashes_by_number, transactions_params, %{logs: logs, receipts: receipts}) do
-    receipt_transaction_hashes = MapSet.new(receipts, &normalize_hash(&1.transaction_hash))
+  # The node returns `null` for the receipt of a transaction it doesn't have in
+  # its canonical chain (e.g. the block is from a stale fork, which the node still
+  # serves by hash), and such a receipt fails the whole receipts request. The
+  # receipts are requested again without the transactions of its block, so
+  # `split_by_fetched_data/4` marks the block for refetch as a block with a
+  # transaction without a receipt, and the other blocks of the batch go on. Every
+  # retry drops at least one block. Any other error fails the whole batch.
+  defp fetch_receipts(block_fetcher, transactions_params) do
+    with {:error, reasons} when is_list(reasons) <- Receipts.fetch(block_fetcher, transactions_params) do
+      case Enum.flat_map(reasons, &null_receipt_block_number/1) do
+        [] ->
+          {:error, reasons}
+
+        block_numbers ->
+          transactions_params
+          |> Enum.reject(&(&1.block_number in block_numbers))
+          |> then(&fetch_receipts(block_fetcher, &1))
+      end
+    end
+  end
+
+  # The error of a `null` receipt of a transaction, or of `null` receipts of a
+  # block requested by its number (`ETHEREUM_JSONRPC_RECEIPTS_BY_BLOCK=true`),
+  # see `EthereumJSONRPC.Receipts`
+  defp null_receipt_block_number(%{code: -32602, message: "Not Found", data: %{block_number: block_number}}),
+    do: [block_number]
+
+  defp null_receipt_block_number(%{code: -32602, message: "Not Found", data: block_number})
+       when is_integer(block_number),
+       do: [block_number]
+
+  defp null_receipt_block_number(_reason), do: []
+
+  # Splits the fetched blocks into the blocks the fetched receipts and logs match
+  # and the other ones. They don't match a block when a transaction of the block
+  # has no receipt, or a receipt or a log has the hash of another block: e.g. the
+  # receipts are fetched by the block number (`ETHEREUM_JSONRPC_RECEIPTS_BY_BLOCK=true`),
+  # as the Celo epoch logs are, from a node having another block at this height,
+  # or a transaction got into another block. A receipt or a log without a block
+  # hash (e.g. the receipt of a transaction the node considers pending) can't be
+  # checked, so it doesn't match the block either.
+  #
+  # A receipt is related to the block of its transaction. The receipts of other
+  # transactions are skipped: such a block is revealed by the missing receipts of
+  # its own transactions. A log is related to the block of its transaction, a log
+  # without one (a Celo epoch log) to its own block number.
+  defp split_by_fetched_data(hashes_by_number, transactions_params, receipts, logs) do
     block_number_by_transaction_hash = Map.new(transactions_params, &{normalize_hash(&1.hash), &1.block_number})
+    receipt_transaction_hashes = MapSet.new(receipts, &normalize_hash(&1.transaction_hash))
 
     numbers_without_receipts =
       transactions_params
       |> Enum.reject(&MapSet.member?(receipt_transaction_hashes, normalize_hash(&1.hash)))
       |> Enum.map(& &1.block_number)
 
-    numbers_with_foreign_logs =
-      logs
-      |> Enum.map(fn log ->
+    receipt_block_hashes =
+      receipts
+      |> Enum.map(&{Map.get(block_number_by_transaction_hash, normalize_hash(&1.transaction_hash)), &1.block_hash})
+      |> Enum.reject(fn {number, _block_hash} -> is_nil(number) end)
+
+    log_block_hashes =
+      Enum.map(logs, fn log ->
         {Map.get(block_number_by_transaction_hash, normalize_hash(log.transaction_hash), log.block_number),
-         normalize_hash(log.block_hash)}
+         log.block_hash}
       end)
-      |> Enum.reject(fn {number, block_hash} -> Map.get(hashes_by_number, number) == block_hash end)
+
+    numbers_with_foreign_data =
+      (receipt_block_hashes ++ log_block_hashes)
+      |> Enum.reject(fn {number, block_hash} -> Map.get(hashes_by_number, number) == normalize_hash(block_hash) end)
       |> Enum.map(fn {number, _block_hash} -> number end)
 
-    mismatched_numbers = MapSet.new(numbers_without_receipts ++ numbers_with_foreign_logs)
+    mismatched_numbers = MapSet.new(numbers_without_receipts ++ numbers_with_foreign_data)
 
     Map.split_with(hashes_by_number, fn {number, _hash} -> not MapSet.member?(mismatched_numbers, number) end)
   end
