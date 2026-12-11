@@ -38,6 +38,10 @@
 - Add ENS and metadata to WebSocket transactions and token transfers ([#15059](https://github.com/blockscout/blockscout/issues/15059))
 - Set primary address name on contract re-verification ([#15058](https://github.com/blockscout/blockscout/issues/15058))
 
+### 🚜 Refactor
+
+- Use shared contract_failure? in token metadata error check ([#15210](https://github.com/blockscout/blockscout/pull/15210))
+
 ### ⚡ Performance
 
 - Serve sorted smart-contracts list from verified addresses indexes ([#15171](https://github.com/blockscout/blockscout/issues/15171))
@@ -49,6 +53,7 @@
 
 ### ⚙️ Miscellaneous Tasks
 
+- Support internal transactions fetching for Anvil ([#15209](https://github.com/blockscout/blockscout/pull/15209))
 - Capped and batched token total supply updates ([#15208](https://github.com/blockscout/blockscout/pull/15208))
 - Publish DB schema with SchemaSpy on release ([#15206](https://github.com/blockscout/blockscout/pull/15206))
 - Use explicit step for descending ranges in MissingBlockRange ([#15174](https://github.com/blockscout/blockscout/issues/15174))
