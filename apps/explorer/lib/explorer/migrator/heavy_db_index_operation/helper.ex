@@ -14,6 +14,11 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.Helper do
   # the one which hasn't been started, so their completion is recorded in the migration meta.
   @db_operation_finished_meta_key "db_operation_finished"
 
+  # Identifies, together with the key of the table, the lock taken by
+  # `lock_table_for_heavy_db_operations/1`. Two-key advisory locks never clash with the one-key
+  # ones (e.g. the lock of `Explorer.Chain.Cache.Counters.Consolidation`).
+  @heavy_db_operations_lock_class_key :erlang.phash2("heavy_db_index_operation")
+
   @doc """
   Checks the progress of DB index operation by its name.
   """
@@ -533,6 +538,28 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.Helper do
   @spec heavy_db_operation_migration_name_prefix() :: String.t()
   def heavy_db_operation_migration_name_prefix do
     "heavy_indexes_"
+  end
+
+  @doc """
+  Locks the given table for the other heavy DB operations until the end of the current
+  transaction. Must be called inside a transaction.
+
+  A heavy DB operation checks whether it's ready to start and marks itself as started under this
+  lock (see `Explorer.Migrator.HeavyDbIndexOperation`), so these steps of two operations on the
+  same table can't interleave, on the same node or on different ones. It's a transaction-level
+  advisory lock: it is held only while the status is updated, not during the operation itself,
+  and it works through PgBouncer in the transaction pooling mode.
+  """
+  @spec lock_table_for_heavy_db_operations(atom()) :: :ok
+  def lock_table_for_heavy_db_operations(table_name) do
+    # `:erlang.phash2/1` gives the same keys on every node, whatever its architecture or ERTS
+    # version is, and the keys fit into the `integer` arguments of `pg_advisory_xact_lock`.
+    SQL.query!(Repo, "SELECT pg_advisory_xact_lock($1, $2)", [
+      @heavy_db_operations_lock_class_key,
+      :erlang.phash2(to_string(table_name))
+    ])
+
+    :ok
   end
 
   @doc """

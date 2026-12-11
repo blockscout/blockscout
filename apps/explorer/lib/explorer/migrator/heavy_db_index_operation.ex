@@ -20,7 +20,8 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation do
   - `dependent_from_migrations/0` returns `[]`.
   - `update_cache/0` is a no-op.
   - `running_other_heavy_migration_exists?/1` checks `Explorer.Migrator.MigrationStatus`
-    for other heavy migrations on `@table_name`.
+    for the other heavy migrations on `@table_name` the migration has to wait for, see
+    `Explorer.Migrator.MigrationStatus.running_other_heavy_migration_for_table_exists?/2`.
   - `db_index_operation/0`, `check_db_index_operation_progress/0`,
     `db_index_operation_status/0` and `restart_db_index_operation/0` are generated for
     `:create` operations that declare either `@query_string` or `@table_columns`
@@ -38,11 +39,28 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation do
   operation are reported as `:not_completed` and dropped by
   `restart_db_index_operation/0` before the next attempt.
 
+  ## Start of an operation
+
+  An operation is started once it's ready to start: its dependencies are completed and
+  `running_other_heavy_migration_exists?/1` finds no other heavy operation on the table to
+  wait for. The check and the mark of the migration as started are made in one transaction
+  holding a lock on the table (see
+  `Explorer.Migrator.HeavyDbIndexOperation.Helper.lock_table_for_heavy_db_operations/1`),
+  so two operations on the same table are never started at the same time, even on
+  different nodes. The operation itself runs after the transaction.
+
+  The `started` status outlives the process which set it: an operation interrupted by a
+  restart of the application stays started. Such an operation waits only for the
+  operations on the table which were started before it, so if several operations on the
+  table are found started (e.g. they were started by a version which didn't lock the
+  table), they are resumed one by one instead of waiting for each other forever.
+
   ## Restart of an interrupted operation
 
   `restart_db_index_operation/0` is called for an operation in the `:not_completed`
   status only when the operation is ready to start: its dependencies are completed and
-  no other heavy operation is running on the table.
+  no other heavy operation is running on the table. The operation is marked as started
+  before that, the same way as before the operation itself.
   """
 
   alias Explorer.Migrator.HeavyDbIndexOperation.Helper
@@ -141,11 +159,14 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation do
   @callback db_index_operation_status() :: :not_initialized | :not_completed | :completed | :unknown
 
   @doc """
-  Checks if there is any heavy migration (except current migration) currently running for the given table.
+  Checks if the migration with the given name has to wait for another heavy migration on the
+  table before it's started. It's called while the table is locked for the other heavy
+  migrations, see "Start of an operation" in the module docs.
 
   ## Returns
 
-    - `true` if a heavy migration is running.
+    - `true` if another heavy migration on the table is started (and, if the given one is
+      started too, was started before it).
     - `false` otherwise.
   """
   @callback running_other_heavy_migration_exists?(String.t()) :: boolean()
@@ -250,8 +271,7 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation do
                {:index_operation_progress, check_db_index_operation_progress()},
              {:db_index_operation_status, :not_initialized} <-
                {:db_index_operation_status, db_index_operation_status()} do
-          if db_operation_is_ready_to_start?() do
-            MigrationStatus.set_status(migration_name(), "started")
+          if mark_started_if_ready() do
             timeout = (db_index_operation() == :ok && 0) || nil
             schedule_next_db_operation_status_check(timeout)
           else
@@ -266,8 +286,9 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation do
 
           {:db_index_operation_status, :not_completed} ->
             # The cleanup of an interrupted operation is as intrusive as the operation itself,
-            # so it also waits for the dependencies and the other heavy operations on the table.
-            if db_operation_is_ready_to_start?() do
+            # so it also waits for the dependencies and the other heavy operations on the table,
+            # and keeps the other heavy operations on the table waiting while it runs.
+            if mark_started_if_ready() do
               Process.send(self(), :restart_db_index_operation, [])
             else
               schedule_next_db_operation_readiness_check()
@@ -297,6 +318,28 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation do
         end
 
         {:noreply, state}
+      end
+
+      # Marks the operation as started if it's ready to start, and tells whether it's been marked.
+      #
+      # The readiness check and the mark are made in one transaction holding the lock on the
+      # table: otherwise two operations on the same table checking at the same time (e.g. when
+      # the application starts, or when they wait for the same dependency) would both find no
+      # started operation on the table and both be marked as started.
+      defp mark_started_if_ready do
+        {:ok, marked?} =
+          Repo.transaction(fn ->
+            HeavyDbIndexOperationHelper.lock_table_for_heavy_db_operations(table_name())
+
+            if db_operation_is_ready_to_start?() do
+              MigrationStatus.set_status(migration_name(), "started")
+              true
+            else
+              false
+            end
+          end)
+
+        marked?
       end
 
       defp db_operation_is_ready_to_start? do
