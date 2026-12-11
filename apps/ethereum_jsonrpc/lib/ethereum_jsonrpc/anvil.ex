@@ -4,6 +4,8 @@ defmodule EthereumJSONRPC.Anvil do
   Ethereum JSONRPC methods that are only supported by [Anvil](https://book.getfoundry.sh/anvil/).
   """
 
+  alias EthereumJSONRPC.Geth
+
   @behaviour EthereumJSONRPC.Variant
 
   @doc """
@@ -15,20 +17,21 @@ defmodule EthereumJSONRPC.Anvil do
   def fetch_beneficiaries(_block_range, _json_rpc_named_arguments), do: :ignore
 
   @doc """
-  Internal transaction fetching is not currently supported for Anvil.
+  Fetches the `t:Explorer.Chain.InternalTransaction.changeset/2` params.
 
-  To signal to the caller that fetching is not supported, `:ignore` is returned.
+  Anvil implements Geth-compatible `debug_traceTransaction` and `debug_traceBlockByNumber`
+  methods, so the logic is shared with `EthereumJSONRPC.Geth.fetch_internal_transactions/2`.
   """
   @impl EthereumJSONRPC.Variant
-  def fetch_internal_transactions(_transactions_params, _json_rpc_named_arguments), do: :ignore
+  defdelegate fetch_internal_transactions(transactions_params, json_rpc_named_arguments), to: Geth
 
   @doc """
-  Internal transaction fetching is not currently supported for Anvil.
+  Fetches the `t:Explorer.Chain.InternalTransaction.changeset/2` params by block.
 
-  To signal to the caller that fetching is not supported, `:ignore` is returned.
+  Shares the logic with `EthereumJSONRPC.Geth.fetch_block_internal_transactions/2`.
   """
   @impl EthereumJSONRPC.Variant
-  def fetch_block_internal_transactions(_block_range, _json_rpc_named_arguments), do: :ignore
+  defdelegate fetch_block_internal_transactions(block_range, json_rpc_named_arguments), to: Geth
 
   @doc """
   Pending transaction fetching is not supported currently for Anvil.
@@ -39,18 +42,18 @@ defmodule EthereumJSONRPC.Anvil do
   def fetch_pending_transactions(_json_rpc_named_arguments), do: :ignore
 
   @doc """
-  Traces are not supported currently for Anvil.
+  Fetches the first trace of a transaction.
 
-  To signal to the caller that fetching is not supported, `:ignore` is returned.
+  Shares the logic with `EthereumJSONRPC.Geth.fetch_first_trace/2`.
   """
   @impl EthereumJSONRPC.Variant
-  def fetch_first_trace(_transactions_params, _json_rpc_named_arguments), do: :ignore
+  defdelegate fetch_first_trace(transactions_params, json_rpc_named_arguments), to: Geth
 
   @doc """
-  Traces are not supported currently for Anvil.
+  Fetches the raw traces of a transaction.
 
-  To signal to the caller that fetching is not supported, `:ignore` is returned.
+  Shares the logic with `EthereumJSONRPC.Geth.fetch_transaction_raw_traces/2`.
   """
   @impl EthereumJSONRPC.Variant
-  def fetch_transaction_raw_traces(_transaction_params, _json_rpc_named_arguments), do: :ignore
+  defdelegate fetch_transaction_raw_traces(transaction_params, json_rpc_named_arguments), to: Geth
 end

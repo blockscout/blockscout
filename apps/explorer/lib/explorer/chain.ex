@@ -754,14 +754,7 @@ defmodule Explorer.Chain do
   @spec finished_indexing_internal_transactions?([api?]) :: boolean()
   def finished_indexing_internal_transactions?(options \\ []) do
     if indexer_running?() and internal_transactions_fetcher_running?() do
-      json_rpc_named_arguments = Application.fetch_env!(:indexer, :json_rpc_named_arguments)
-      variant = Keyword.fetch!(json_rpc_named_arguments, :variant)
-
-      if variant == EthereumJSONRPC.Anvil do
-        true
-      else
-        check_left_blocks_to_index_internal_transactions(options)
-      end
+      check_left_blocks_to_index_internal_transactions(options)
     else
       true
     end

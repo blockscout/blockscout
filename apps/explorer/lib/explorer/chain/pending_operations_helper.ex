@@ -54,7 +54,10 @@ defmodule Explorer.Chain.PendingOperationsHelper do
   end
 
   def pending_operations_type do
-    if Application.get_env(:explorer, :json_rpc_named_arguments)[:variant] == EthereumJSONRPC.Geth and
+    if Application.get_env(:explorer, :json_rpc_named_arguments)[:variant] in [
+         EthereumJSONRPC.Geth,
+         EthereumJSONRPC.Anvil
+       ] and
          !Application.get_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth)[:block_traceable?],
        do: "transactions",
        else: "blocks"
