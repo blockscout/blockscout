@@ -8,6 +8,11 @@ defmodule Explorer.Chain.Import.Stage.BlockTransactionReferencing do
 
   @behaviour Stage
 
+  # Keep `Runner.EIP8430Transactions` after each runner that changes rows of `transactions`.
+  # `Runner.FheOperations` is such a runner. `Runner.Blocks` and `Runner.Transactions` lock all
+  # their rows of `transactions` first and the rows of `eip_8430_transactions` second when a
+  # reorg clears the receipt values. With the opposite order here, two concurrent imports can
+  # deadlock.
   @runners [
     Runner.TokenTransfers,
     Runner.Transaction.Forks,
@@ -15,8 +20,8 @@ defmodule Explorer.Chain.Import.Stage.BlockTransactionReferencing do
     Runner.Block.SecondDegreeRelations,
     Runner.Withdrawals,
     Runner.SignedAuthorizations,
-    Runner.EIP8430Transactions,
-    Runner.FheOperations
+    Runner.FheOperations,
+    Runner.EIP8430Transactions
   ]
 
   @impl Stage

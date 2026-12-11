@@ -379,6 +379,74 @@ defmodule Explorer.Chain.Import.Runner.EIP8430TransactionsTest do
     |> Repo.transaction()
   end
 
+  describe "clear_receipt_values/3" do
+    test "sets the receipt values to NULL only in the rows of the given transactions" do
+      cleared = insert(:eip_8430_transaction, nonce_key: 5, committed_phases_count: 2)
+      other = insert(:eip_8430_transaction, committed_phases_count: 3)
+      updated_at = DateTime.add(DateTime.utc_now(), 60, :second)
+
+      assert {1, nil} =
+               EIP8430Transactions.clear_receipt_values(Repo, [cleared.transaction_hash], %{
+                 timeout: :infinity,
+                 updated_at: updated_at
+               })
+
+      cleared_row = Repo.get_by(EIP8430Transaction, transaction_hash: cleared.transaction_hash)
+      assert cleared_row.resolved_payer_address_hash == nil
+      assert cleared_row.committed_phases_count == nil
+      assert DateTime.compare(cleared_row.updated_at, updated_at) == :eq
+
+      # The values of the signed transaction stay.
+      assert Decimal.eq?(cleared_row.nonce_key, 5)
+      assert cleared_row.payer_type == cleared.payer_type
+      assert cleared_row.sender_auth == cleared.sender_auth
+
+      other_row = Repo.get_by(EIP8430Transaction, transaction_hash: other.transaction_hash)
+      assert other_row.resolved_payer_address_hash == other.resolved_payer_address_hash
+      assert other_row.committed_phases_count == 3
+    end
+
+    test "does not change a row without receipt values" do
+      row = insert(:eip_8430_transaction, resolved_payer_address_hash: nil, committed_phases_count: nil)
+
+      assert {0, nil} =
+               EIP8430Transactions.clear_receipt_values(Repo, [row.transaction_hash], %{
+                 timeout: :infinity,
+                 updated_at: DateTime.add(DateTime.utc_now(), 60, :second)
+               })
+
+      unchanged = Repo.get_by(EIP8430Transaction, transaction_hash: row.transaction_hash)
+      assert DateTime.compare(unchanged.updated_at, row.updated_at) == :eq
+    end
+
+    test "returns zero for an empty list and for a transaction without a row" do
+      transaction = insert(:transaction)
+      options = %{timeout: :infinity, updated_at: DateTime.utc_now()}
+
+      assert {0, nil} = EIP8430Transactions.clear_receipt_values(Repo, [], options)
+      assert {0, nil} = EIP8430Transactions.clear_receipt_values(Repo, [transaction.hash], options)
+    end
+
+    test "the block import sets the receipt values again after they were cleared" do
+      transaction = insert(:transaction)
+      assert {:ok, _} = run([params(transaction.hash)])
+
+      assert {1, nil} =
+               EIP8430Transactions.clear_receipt_values(Repo, [transaction.hash], %{
+                 timeout: :infinity,
+                 updated_at: DateTime.utc_now()
+               })
+
+      # The same transaction is in a new block, and its new receipt has other values.
+      new_params = %{params(transaction.hash) | resolved_payer_address_hash: @sender, committed_phases_count: 2}
+      assert {:ok, _} = run([new_params])
+
+      row = Repo.get_by(EIP8430Transaction, transaction_hash: transaction.hash)
+      assert to_string(row.resolved_payer_address_hash) == @sender
+      assert row.committed_phases_count == 2
+    end
+  end
+
   # `Chain.import/1` passes the changes of a valid changeset to the runner, not the raw params.
   defp cast_changes(params) do
     %Ecto.Changeset{valid?: true, changes: changes} = changeset(params)
