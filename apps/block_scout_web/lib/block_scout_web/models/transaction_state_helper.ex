@@ -25,6 +25,7 @@ defmodule BlockScoutWeb.Models.TransactionStateHelper do
   alias Explorer.Chain.Cache.StateChanges
   alias Explorer.Chain.Transaction.StateChange
   alias Indexer.Fetcher.OnDemand.CoinBalance, as: CoinBalanceOnDemand
+  alias Indexer.Fetcher.OnDemand.InternalTransaction, as: InternalTransactionOnDemand
   alias Indexer.Fetcher.OnDemand.TokenBalance, as: TokenBalanceOnDemand
 
   {:ok, burn_address_hash} = Chain.string_to_address_hash(burn_address_hash_string())
@@ -34,38 +35,43 @@ defmodule BlockScoutWeb.Models.TransactionStateHelper do
   This function takes transaction, fetches all the transactions before this one from the same block
   together with internal transactions and token transfers and calculates native coin and token
   balances before and after this transaction.
+
+  With the internal transactions storage disabled, the internal transactions of the block are traced on the node. When
+  the block fails to be traced, `{:error, {:internal_transactions_trace_failed, block_number}}` is returned, since the
+  coin balance changes would miss the value moved by the internal transactions.
   """
-  @spec state_changes(Transaction.t(), [Chain.paging_options() | Chain.api?()]) :: [StateChange.t()]
+  @spec state_changes(Transaction.t(), [Chain.paging_options() | Chain.api?()]) ::
+          {:ok, [StateChange.t()]} | {:error, {:internal_transactions_trace_failed, non_neg_integer()}}
   def state_changes(transaction, options \\ [])
 
   def state_changes(%Transaction{} = transaction, options) do
     paging_options = Keyword.get(options, :paging_options, default_paging_options())
     {offset} = paging_options.key || {0}
 
-    offset
-    |> Kernel.==(0)
-    |> if do
-      get_and_cache_state_changes(transaction, options)
-    else
-      case StateChanges.get(transaction.hash) do
-        %StateChanges{state_changes: state_changes} -> state_changes
-        _ -> get_and_cache_state_changes(transaction, options)
-      end
+    cached_state_changes = if offset > 0, do: StateChanges.get(transaction.hash)
+
+    with {:ok, state_changes} <- cached_or_new_state_changes(cached_state_changes, transaction, options) do
+      {:ok, Enum.drop(state_changes, offset)}
     end
-    |> Enum.drop(offset)
   end
 
-  def state_changes(_transaction, _options), do: []
+  def state_changes(_transaction, _options), do: {:ok, []}
+
+  defp cached_or_new_state_changes(%StateChanges{state_changes: state_changes}, _transaction, _options),
+    do: {:ok, state_changes}
+
+  defp cached_or_new_state_changes(_cached_state_changes, transaction, options),
+    do: get_and_cache_state_changes(transaction, options)
 
   defp get_and_cache_state_changes(transaction, options) do
-    state_changes = do_state_changes(transaction, options)
+    with {:ok, state_changes} <- do_state_changes(transaction, options) do
+      StateChanges.update(%StateChanges{
+        transaction_hash: transaction.hash,
+        state_changes: state_changes
+      })
 
-    StateChanges.update(%StateChanges{
-      transaction_hash: transaction.hash,
-      state_changes: state_changes
-    })
-
-    state_changes
+      {:ok, state_changes}
+    end
   end
 
   defp do_state_changes(%Transaction{} = transaction, options) do
@@ -77,8 +83,13 @@ defmodule BlockScoutWeb.Models.TransactionStateHelper do
       )
       |> Enum.filter(&(&1.index <= transaction.index))
       |> Repo.preload([:token_transfers])
-      |> Transaction.preload_internal_transactions()
 
+    with {:ok, block_transactions} <- preload_internal_transactions(block_transactions, transaction, options) do
+      {:ok, do_state_changes(transaction, block_transactions, options)}
+    end
+  end
+
+  defp do_state_changes(transaction, block_transactions, options) do
     transaction =
       block_transactions
       |> Enum.find(&(&1.hash == transaction.hash))
@@ -94,10 +105,7 @@ defmodule BlockScoutWeb.Models.TransactionStateHelper do
           to_address: [:scam_badge, :names, :smart_contract, proxy_implementations_association()]
         ] ++ chain_type_address_preloads()
       )
-      |> Transaction.preload_internal_transactions(
-        from_address: [:scam_badge, :names, :smart_contract, proxy_implementations_association()],
-        to_address: [:scam_badge, :names, :smart_contract, proxy_implementations_association()]
-      )
+      |> preload_internal_transactions_addresses(options)
 
     previous_block_number = BlockNumberHelper.previous_block_number(transaction.block_number)
 
@@ -119,6 +127,58 @@ defmodule BlockScoutWeb.Models.TransactionStateHelper do
       |> StateChange.put_ui_multipliers(transaction, options)
 
     native_coin_entries ++ tokens_entries
+  end
+
+  @internal_transaction_address_preloads [:scam_badge, :names, :smart_contract, proxy_implementations_association()]
+
+  # With the internal transactions storage disabled, the internal transactions of the block are traced on the node:
+  # the value they move changes the coin balances. The zero-value calls deleted from the DB don't, so the DB is enough
+  # with the storage on. Only the transactions up to this one are needed, so the later ones are not traced.
+  defp preload_internal_transactions(
+         block_transactions,
+         %Transaction{block_number: block_number, index: transaction_index},
+         options
+       ) do
+    if InternalTransaction.present_in_db?(block_number, false) do
+      {:ok, Transaction.preload_internal_transactions(block_transactions)}
+    else
+      fetch_options = [to_transaction_index: transaction_index, api?: Keyword.get(options, :api?, false)]
+
+      case InternalTransactionOnDemand.fetch_all_by_block(block_number, fetch_options) do
+        {:ok, internal_transactions} ->
+          internal_transactions_by_index = Enum.group_by(internal_transactions, & &1.transaction_index)
+
+          {:ok,
+           Enum.map(
+             block_transactions,
+             &%{&1 | internal_transactions: Map.get(internal_transactions_by_index, &1.index, [])}
+           )}
+
+        :error ->
+          {:error, {:internal_transactions_trace_failed, block_number}}
+      end
+    end
+  end
+
+  defp preload_internal_transactions_addresses(%Transaction{block_number: block_number} = transaction, options) do
+    if InternalTransaction.present_in_db?(block_number, false) do
+      Transaction.preload_internal_transactions(transaction,
+        from_address: @internal_transaction_address_preloads,
+        to_address: @internal_transaction_address_preloads
+      )
+    else
+      # the internal transactions traced on the node don't have their addresses preloaded
+      Map.update!(
+        transaction,
+        :internal_transactions,
+        &Chain.preload_address_participants(
+          &1,
+          [{:from_address_hash, :from_address}, {:to_address_hash, :to_address}],
+          Map.new(@internal_transaction_address_preloads, fn association -> {association, :optional} end),
+          options
+        )
+      )
+    end
   end
 
   defp transaction_to_coin_balances(transaction, previous_block_number, options) do

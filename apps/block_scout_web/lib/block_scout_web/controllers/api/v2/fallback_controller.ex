@@ -4,6 +4,8 @@ defmodule BlockScoutWeb.API.V2.FallbackController do
 
   require Logger
 
+  import BlockScoutWeb.Chain, only: [internal_transactions_trace_failed_message: 1]
+
   alias BlockScoutWeb.Account.API.V2.UserView
   alias BlockScoutWeb.API.V2.ApiView
   alias Ecto.Changeset
@@ -298,6 +300,14 @@ defmodule BlockScoutWeb.API.V2.FallbackController do
     |> put_status(500)
     |> put_view(ApiView)
     |> render(:message, %{message: @empty_response})
+  end
+
+  # the internal transactions are not stored, and the node fails to trace their block
+  def call(conn, {:error, {:internal_transactions_trace_failed, block_number}}) do
+    conn
+    |> put_status(500)
+    |> put_view(ApiView)
+    |> render(:message, %{message: internal_transactions_trace_failed_message(block_number)})
   end
 
   def call(conn, {:transaction_interpreter_enabled, false}) do
