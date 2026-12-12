@@ -155,6 +155,53 @@ defmodule Explorer.Chain.SmartContract.Proxy.CloneWithImmutableArgumentsTest do
     end
   end
 
+  describe "quick_resolve_implementations/2 with OpenZeppelin variant" do
+    test "returns implementation address hash for valid OpenZeppelin proxy with immutable arguments" do
+      # OpenZeppelin Clones.cloneWithImmutableArgs: the EIP-1167 runtime code followed by the arguments
+      bytecode =
+        "0x363d3d373d3d3d363d73" <>
+          @test_impl_address <>
+          "5af43d82803e903d91602b57fd5bf3" <>
+          "AABBCCDDEE11223344556677"
+
+      proxy_address = insert(:address, contract_code: bytecode)
+      {:ok, impl_hash} = Explorer.Chain.Hash.Address.cast("0x" <> @test_impl_address)
+
+      assert CloneWithImmutableArguments.quick_resolve_implementations(proxy_address, :clone_with_immutable_arguments) ==
+               {:ok, [impl_hash]}
+    end
+
+    test "returns implementation address hash for a deployed OpenZeppelin clone" do
+      # ERC-20 token clone on Robinhood Chain (0x02a5daFdBF51a7589C5eE45a6F1C00c5C51C7016), its arguments ABI-encoded
+      bytecode =
+        "0x363d3d373d3d3d363d733d1b11a106c6235704aa1b27f70683dfec4fa2435af43d82803e903d91602b57fd5bf3" <>
+          "0000000000000000000000000000000000000000000000000000000000000001" <>
+          "0000000000000000000000000000000000000000000000000000000000000080" <>
+          "00000000000000000000000000000000000000000000000000000000000000c0" <>
+          "0000000000000000000000000000000000000000000000000000000000000100" <>
+          "000000000000000000000000000000000000000000000000000000000000000a" <>
+          "6d617878696e672e616400000000000000000000000000000000000000000000"
+
+      proxy_address = insert(:address, contract_code: bytecode)
+      {:ok, impl_hash} = Explorer.Chain.Hash.Address.cast("0x3d1b11a106c6235704aa1b27f70683dfec4fa243")
+
+      assert CloneWithImmutableArguments.quick_resolve_implementations(proxy_address, :clone_with_immutable_arguments) ==
+               {:ok, [impl_hash]}
+    end
+
+    test "returns nil for a plain EIP-1167 clone without arguments" do
+      bytecode =
+        "0x363d3d373d3d3d363d73" <>
+          @test_impl_address <>
+          "5af43d82803e903d91602b57fd5bf3"
+
+      proxy_address = insert(:address, contract_code: bytecode)
+
+      assert CloneWithImmutableArguments.quick_resolve_implementations(proxy_address, :clone_with_immutable_arguments) ==
+               nil
+    end
+  end
+
   describe "quick_resolve_implementations/2 edge cases" do
     test "returns nil for empty contract code" do
       proxy_address = insert(:address, contract_code: "0x")
