@@ -696,16 +696,26 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
           Map.put(it, :transaction_hash, transaction_hash)
         end)
 
+      # Computed once per batch: doing it per transaction made this step
+      # O(transactions * internal_transactions) and dominated CPU on large batches.
+      internal_transactions_summary = %{
+        count: Enum.count(valid_internal_transactions_with_hashes),
+        error_hashes:
+          get_trivial_transaction_hashes_with_error_in_internal_transaction(valid_internal_transactions_with_hashes)
+      }
+
+      transactions_by_hash = Map.new(transactions, &{&1.hash, &1})
+
       result =
         Enum.reduce_while(params, 0, fn first_trace, transaction_hashes_iterator ->
           transaction_hash = Map.get(first_trace, :transaction_hash)
 
-          transaction_from_db = find_transaction(transactions, transaction_hash)
+          transaction_from_db = Map.get(transactions_by_hash, transaction_hash)
 
           update_transactions_inner_wrapper(
             transaction_from_db,
             repo,
-            valid_internal_transactions_with_hashes,
+            internal_transactions_summary,
             transaction_hash,
             json_rpc_named_arguments,
             transaction_hashes,
@@ -726,18 +736,11 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
     end
   end
 
-  defp find_transaction(transactions, transaction_hash) do
-    transactions
-    |> Enum.find(fn transaction ->
-      transaction.hash == transaction_hash
-    end)
-  end
-
   # credo:disable-for-next-line
   defp update_transactions_inner_wrapper(
          transaction_from_db,
          repo,
-         valid_internal_transactions,
+         internal_transactions_summary,
          transaction_hash,
          json_rpc_named_arguments,
          transaction_hashes,
@@ -752,7 +755,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
 
         update_transactions_inner(
           repo,
-          valid_internal_transactions,
+          internal_transactions_summary,
           transaction_hashes,
           transaction_hashes_iterator,
           timeout,
@@ -765,7 +768,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
       Map.get(transaction_from_db, :cumulative_gas_used) ->
         update_transactions_inner(
           repo,
-          valid_internal_transactions,
+          internal_transactions_summary,
           transaction_hashes,
           transaction_hashes_iterator,
           timeout,
@@ -779,7 +782,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
 
         update_transactions_inner(
           repo,
-          valid_internal_transactions,
+          internal_transactions_summary,
           transaction_hashes,
           transaction_hashes_iterator,
           timeout,
@@ -829,7 +832,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
   # credo:disable-for-next-line
   defp update_transactions_inner(
          repo,
-         valid_internal_transactions,
+         internal_transactions_summary,
          transaction_hashes,
          transaction_hashes_iterator,
          timeout,
@@ -838,10 +841,8 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
          transaction_from_db,
          transaction_receipt_from_node \\ nil
        ) do
-    valid_internal_transactions_count = Enum.count(valid_internal_transactions)
-
-    transactions_with_error_in_internal_transactions =
-      get_trivial_transaction_hashes_with_error_in_internal_transaction(valid_internal_transactions)
+    %{count: valid_internal_transactions_count, error_hashes: transactions_with_error_in_internal_transactions} =
+      internal_transactions_summary
 
     set =
       generate_transaction_set_to_update(
