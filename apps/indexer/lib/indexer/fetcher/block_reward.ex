@@ -34,7 +34,25 @@ defmodule Indexer.Fetcher.BlockReward do
   """
   @spec async_fetch([Block.block_number()], boolean()) :: :ok
   def async_fetch(block_numbers, realtime?) when is_list(block_numbers) do
-    if BlockRewardSupervisor.disabled?(), do: :ok, else: BufferedTask.buffer(__MODULE__, block_numbers, realtime?)
+    if BlockRewardSupervisor.disabled?() do
+      :ok
+    else
+      case within_last_block(block_numbers) do
+        [] -> :ok
+        numbers -> BufferedTask.buffer(__MODULE__, numbers, realtime?)
+      end
+    end
+  end
+
+  # Block rewards only exist up to a chain-specific block (e.g. the Merge on Ethereum mainnet);
+  # INDEXER_BLOCK_REWARD_LAST_BLOCK skips fetching them for later blocks.
+  defp last_block, do: Application.get_env(:indexer, __MODULE__)[:last_block]
+
+  defp within_last_block(block_numbers) do
+    case last_block() do
+      nil -> block_numbers
+      last -> Enum.filter(block_numbers, &(&1 <= last))
+    end
   end
 
   @doc false
@@ -63,7 +81,9 @@ defmodule Indexer.Fetcher.BlockReward do
         initial,
         fn %{number: number}, acc ->
           reducer.(number, acc)
-        end
+        end,
+        false,
+        last_block()
       )
 
     final

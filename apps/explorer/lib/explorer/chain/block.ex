@@ -1214,12 +1214,19 @@ defmodule Explorer.Chain.Block do
 
   @doc """
   Calls `reducer` on a stream of `t:Explorer.Chain.Block.t/0` without `t:Explorer.Chain.Block.Reward.t/0`.
+
+  When `last_block_number` is given, blocks with a greater number are not included.
   """
-  def stream_blocks_without_rewards(initial, reducer, limited? \\ false) when is_function(reducer, 2) do
+  def stream_blocks_without_rewards(initial, reducer, limited? \\ false, last_block_number \\ nil)
+      when is_function(reducer, 2) do
     blocks_without_reward_query()
+    |> where_number_at_most(last_block_number)
     |> Chain.add_fetcher_limit(limited?)
     |> Repo.stream_reduce(initial, reducer)
   end
+
+  defp where_number_at_most(query, nil), do: query
+  defp where_number_at_most(query, number), do: where(query, [b], b.number <= ^number)
 
   @doc """
   Returns a stream of all blocks that are marked as unfetched in `t:Explorer.Chain.Block.SecondDegreeRelation.t/0`.
