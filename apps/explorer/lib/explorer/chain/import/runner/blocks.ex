@@ -81,6 +81,17 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
 
     hashes = Enum.map(changes_list, & &1.hash)
 
+    # Bind only what the Multi closures need: `options` carries every runner's raw params,
+    # and capturing it copies all of them into each import task.
+    second_degree_relations_timeout =
+      options[Runner.Block.SecondDegreeRelations.option_key()][:timeout] ||
+        Runner.Block.SecondDegreeRelations.timeout()
+
+    fork_transactions_timeout = options[Runner.Transactions.option_key()][:timeout] || Runner.Transactions.timeout()
+
+    transaction_forks_timeout =
+      options[Runner.Transaction.Forks.option_key()][:timeout] || Runner.Transaction.Forks.timeout()
+
     # Enforce ShareLocks tables order (see docs: sharelocks.md)
     run_func = fn repo ->
       {:ok, %{nonconsensus_blocks: nonconsensus_items} = consensus_result} =
@@ -137,9 +148,7 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
       Instrumenter.block_import_stage_runner(
         fn ->
           update_block_second_degree_relations(repo, hashes, %{
-            timeout:
-              options[Runner.Block.SecondDegreeRelations.option_key()][:timeout] ||
-                Runner.Block.SecondDegreeRelations.timeout(),
+            timeout: second_degree_relations_timeout,
             timestamps: timestamps
           })
         end,
@@ -161,7 +170,7 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
         fn ->
           fork_transactions(%{
             repo: repo,
-            timeout: options[Runner.Transactions.option_key()][:timeout] || Runner.Transactions.timeout(),
+            timeout: fork_transactions_timeout,
             timestamps: timestamps,
             blocks_changes: changes_list
           })
@@ -176,7 +185,7 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
         fn ->
           derive_transaction_forks(%{
             repo: repo,
-            timeout: options[Runner.Transaction.Forks.option_key()][:timeout] || Runner.Transaction.Forks.timeout(),
+            timeout: transaction_forks_timeout,
             timestamps: timestamps,
             transactions: transactions
           })
