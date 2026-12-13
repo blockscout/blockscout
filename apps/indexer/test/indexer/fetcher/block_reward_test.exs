@@ -72,7 +72,10 @@ defmodule Indexer.Fetcher.BlockRewardTest do
   end
 
   describe "async_fetch/1" do
-    setup %{json_rpc_named_arguments: json_rpc_named_arguments} do
+    setup %{json_rpc_named_arguments: json_rpc_named_arguments} = context do
+      # Must be configured before the fetcher starts, as its initial stream already applies the limit.
+      if context[:last_block], do: put_last_block(context[:last_block])
+
       BlockReward.Supervisor.Case.start_supervised!(json_rpc_named_arguments: json_rpc_named_arguments)
 
       block = insert(:block, number: 1)
@@ -115,11 +118,10 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert_receive {:balance_fields, [{^miner_hash_bytes, ^block_number}]}, 500
     end
 
+    @tag last_block: 0
     test "does not fetch rewards of blocks after the configured last block", %{
       block: %Block{number: block_number}
     } do
-      put_last_block(block_number - 1)
-
       parent = self()
 
       stub(EthereumJSONRPC.Mox, :json_rpc, fn _request, _options ->
