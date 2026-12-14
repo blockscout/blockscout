@@ -256,6 +256,7 @@ defmodule BlockScoutWeb.Routers.ApiRouter do
       get("/:address_hash_param/transactions", V2.AddressController, :transactions)
       get("/:address_hash_param/token-transfers", V2.AddressController, :token_transfers)
       get("/:address_hash_param/internal-transactions", V2.AddressController, :internal_transactions)
+      get("/:address_hash_param/activity", V2.AddressController, :activity)
       get("/:address_hash_param/logs", V2.AddressController, :logs)
       get("/:address_hash_param/blocks-validated", V2.AddressController, :blocks_validated)
       get("/:address_hash_param/coin-balance-history", V2.AddressController, :coin_balance_history)

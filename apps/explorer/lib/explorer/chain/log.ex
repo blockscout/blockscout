@@ -128,6 +128,12 @@ defmodule Explorer.Chain.Log do
                             &1
                         end)).()
 
+  # The most events sent to Sig-provider in one request: as many as the logs of
+  # a transaction on one page, so that a request is no larger than those that
+  # the single-transaction endpoints send. Sig-provider responds with every
+  # known ABI of each event, so a response grows fast with the number of events.
+  @sig_provider_batch_size 50
+
   @typedoc """
    * `address` - address of contract that generate the event
    * `block_hash` - hash of the block
@@ -432,6 +438,9 @@ defmodule Explorer.Chain.Log do
   If these conditions are met, it prepares the input for the signature provider batch request and decodes the events.
   The decoded results are then processed and mapped to their corresponding logs and transaction hashes.
 
+  The events are sent in requests of at most #{@sig_provider_batch_size} events each,
+  one after another; a failed request leaves only its own events undecoded.
+
   ## Parameters
 
     - `input`: The input data to be decoded, expected to be a list of maps containing `:log` and `:transaction_hash`.
@@ -455,6 +464,12 @@ defmodule Explorer.Chain.Log do
   def decode_events_batch_via_sig_provider([], _skip_sig_provider?), do: []
 
   def decode_events_batch_via_sig_provider(input, skip_sig_provider?) do
+    input
+    |> Enum.chunk_every(@sig_provider_batch_size)
+    |> Enum.flat_map(&decode_events_chunk_via_sig_provider(&1, skip_sig_provider?))
+  end
+
+  defp decode_events_chunk_via_sig_provider(input, skip_sig_provider?) do
     with true <- SigProviderInterface.enabled?(),
          false <- skip_sig_provider?,
          {:ok, result} <-

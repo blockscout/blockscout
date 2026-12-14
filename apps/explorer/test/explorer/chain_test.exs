@@ -1839,6 +1839,85 @@ defmodule Explorer.ChainTest do
     end
   end
 
+  describe "transactions_to_logs/2" do
+    test "returns the same logs as transaction_to_logs/2 for each transaction" do
+      transaction = :transaction |> insert() |> with_block()
+      other_transaction = :transaction |> insert() |> with_block()
+      transaction_without_logs = :transaction |> insert() |> with_block()
+
+      for index <- Enum.reverse(0..50) do
+        insert(:log,
+          transaction: transaction,
+          index: index,
+          block: transaction.block,
+          block_number: transaction.block_number
+        )
+      end
+
+      insert(:log,
+        transaction: other_transaction,
+        index: 0,
+        block: other_transaction.block,
+        block_number: other_transaction.block_number
+      )
+
+      transactions = Repo.preload([transaction, other_transaction, transaction_without_logs], :block)
+      logs = Chain.transactions_to_logs(transactions, address_preloads: [:names])
+
+      assert Enum.map(logs[transaction.hash], & &1.index) == Enum.to_list(0..49)
+
+      # the logs get the given transactions and their blocks instead of loading them again
+      for transaction <- Enum.take(transactions, 2) do
+        assert logs[transaction.hash] ==
+                 transaction.hash
+                 |> Chain.transaction_to_logs(address_preloads: [:names])
+                 |> Enum.map(&%{&1 | transaction: transaction, block: transaction.block})
+      end
+
+      refute Map.has_key?(logs, transaction_without_logs.hash)
+    end
+
+    test "returns an empty map without transactions" do
+      assert Chain.transactions_to_logs([], []) == %{}
+    end
+  end
+
+  describe "transactions_to_token_transfers/2" do
+    test "returns the same token transfers as transaction_to_token_transfers/2 for each transaction" do
+      transaction = :transaction |> insert() |> with_block()
+      other_transaction = :transaction |> insert() |> with_block()
+
+      for log_index <- Enum.reverse(0..50) do
+        insert(:token_transfer,
+          transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
+          log_index: log_index
+        )
+      end
+
+      insert(:token_transfer,
+        transaction: other_transaction,
+        block: other_transaction.block,
+        block_number: other_transaction.block_number,
+        log_index: 0
+      )
+
+      options = [necessity_by_association: %{[from_address: :names] => :optional, :to_address => :optional}]
+      token_transfers = Chain.transactions_to_token_transfers([transaction.hash, other_transaction.hash], options)
+
+      assert Enum.map(token_transfers[transaction.hash], & &1.log_index) == Enum.to_list(0..49)
+      assert token_transfers[transaction.hash] == Chain.transaction_to_token_transfers(transaction.hash, options)
+
+      assert token_transfers[other_transaction.hash] ==
+               Chain.transaction_to_token_transfers(other_transaction.hash, options)
+    end
+
+    test "returns an empty map without transactions" do
+      assert Chain.transactions_to_token_transfers([], []) == %{}
+    end
+  end
+
   describe "transaction_to_token_transfers/2" do
     test "without token transfers" do
       transaction = insert(:transaction)

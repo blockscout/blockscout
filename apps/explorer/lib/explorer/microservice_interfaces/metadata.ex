@@ -23,12 +23,18 @@ defmodule Explorer.MicroserviceInterfaces.Metadata do
   @request_timeout :timer.seconds(5)
 
   @tags_per_address_limit 5
+  # The addresses go into the URL of a GET request, so a long list is split into
+  # several requests to keep each URL within URL length limits (~4.5 KB per 100).
+  @addresses_per_request 100
   @page_size 50
   @request_error_msg "Error while sending request to Metadata microservice"
   @service_disabled "Service is disabled"
 
   @doc """
   Retrieves tags for a list of addresses.
+
+  The addresses are sent in requests of at most #{@addresses_per_request} addresses
+  each, one after another. If any of the requests fails, its error is returned.
 
   ## Parameters
   - `addresses`: A list of addresses for which tags need to be fetched.
@@ -48,14 +54,30 @@ defmodule Explorer.MicroserviceInterfaces.Metadata do
 
   def get_addresses_tags(addresses) do
     with :ok <- Microservice.check_enabled(__MODULE__) do
-      params = %{
-        addresses: Enum.join(addresses, ","),
-        tags_limit: @tags_per_address_limit,
-        chain_id: Application.get_env(:block_scout_web, :chain_id)
-      }
-
-      http_get_request(addresses_metadata_url(), params, @preload_timeout)
+      addresses
+      |> Enum.chunk_every(@addresses_per_request)
+      |> Enum.reduce_while({:ok, %{"addresses" => %{}}}, &merge_addresses_chunk_tags/2)
     end
+  end
+
+  defp merge_addresses_chunk_tags(addresses_chunk, {:ok, result}) do
+    case get_addresses_chunk_tags(addresses_chunk) do
+      {:ok, %{"addresses" => chunk_addresses}} ->
+        {:cont, {:ok, Map.update!(result, "addresses", &Map.merge(&1, chunk_addresses))}}
+
+      error ->
+        {:halt, error}
+    end
+  end
+
+  defp get_addresses_chunk_tags(addresses) do
+    params = %{
+      addresses: Enum.join(addresses, ","),
+      tags_limit: @tags_per_address_limit,
+      chain_id: Application.get_env(:block_scout_web, :chain_id)
+    }
+
+    http_get_request(addresses_metadata_url(), params, @preload_timeout)
   end
 
   @doc """

@@ -9,9 +9,25 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   import BlockScoutWeb.Chain, only: [transaction_to_internal_transactions: 2]
 
   alias BlockScoutWeb.API.V2.{Helper, InternalTransactionView, TokenTransferView, TokenView, TransactionView}
+  alias BlockScoutWeb.Models.GetAddressTags
   alias Ecto.Association.NotLoaded
   alias Explorer.{Chain, HttpClient}
-  alias Explorer.Chain.{Data, InternalTransaction, Log, TokenTransfer, Transaction}
+
+  alias Explorer.Chain.{
+    Address,
+    ContractMethod,
+    Data,
+    Hash,
+    InternalTransaction,
+    Log,
+    MethodIdentifier,
+    SmartContract,
+    Token,
+    TokenTransfer,
+    Transaction
+  }
+
+  alias Explorer.Chain.SmartContract.Proxy
   alias Explorer.Chain.Token.UIMultiplierChange
   alias Explorer.Helper, as: ExplorerHelper
   alias Explorer.Repo.LockTimeout
@@ -26,6 +42,12 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   require Logger
 
   @post_timeout :timer.minutes(5)
+  # The batch request blocks the address activity feed response, in which the
+  # summaries are optional, so it must give up fast.
+  @batch_post_timeout :timer.seconds(10)
+  # Reading the cache is cheap, so it gets less time: without the cached
+  # summaries, the transactions are interpreted instead.
+  @batch_cache_timeout :timer.seconds(2)
   @request_error_msg "Error while sending request to Transaction Interpretation Service"
   @lock_timeout_error_msg "Transaction data is temporarily unavailable"
   @api_true api?: true
@@ -82,6 +104,103 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
       {:cache, {:ok, _response} = result} -> result
       {:success_transaction, false} -> {:ok, nil}
       {:enabled, false} -> {{:error, :disabled}, 403}
+    end
+  end
+
+  @doc """
+  Interprets successful transactions with one request to the batch endpoint of
+  Transaction Interpretation Service, which accepts up to 50 transactions.
+
+  Returns a map from transaction hash to the interpretation in the same format
+  as `interpret/1` returns it. Transactions that are not successful, whose data
+  can't be read, or that the service failed to interpret are absent from the
+  map. Returns an empty map when the service is disabled.
+
+  The summaries cached by the service are read with one request to its batch
+  cache endpoint first; only the other transactions are sent for
+  interpretation. If the cache request fails or times out, all the transactions
+  are sent; if the interpretation request fails or times out, only the cached
+  summaries are returned. The request bodies are the same as
+  `get_request_body/1` builds, except that their internal transactions have no
+  zero-value calls, but the data for them is fetched for all the transactions at
+  once.
+  """
+  @spec interpret_batch([Transaction.t()]) :: %{Hash.Full.t() => map()}
+  def interpret_batch(transactions) do
+    with true <- enabled?(),
+         [_ | _] = transactions <- Enum.filter(transactions, &success_transaction_or_user_op?/1) do
+      hashes = Enum.map(transactions, &to_string(&1.hash))
+
+      # a failed cache read only costs the interpretation of all the transactions
+      cached_results =
+        batch_successful_results(cache_batch_url(), transactions, hashes, @batch_cache_timeout, :warning)
+
+      requests =
+        transactions
+        |> Enum.reject(&Map.has_key?(cached_results, &1.hash))
+        |> batch_request_bodies()
+
+      {requested_transactions, bodies} = Enum.unzip(requests)
+
+      {transaction_hashes, results} =
+        interpret_batch_url()
+        |> batch_successful_results(requested_transactions, bodies, @batch_post_timeout, :error)
+        |> Map.merge(cached_results)
+        |> Enum.unzip()
+
+      transaction_hashes
+      |> Enum.zip(preload_results_template_variables(results))
+      |> Map.new()
+    else
+      _ -> %{}
+    end
+  end
+
+  # Sends `items`, one per transaction, to a batch endpoint of the service, which
+  # responds with a result per item. Returns a map from transaction hash to its
+  # result for the successful results. Failures are logged with `log_level`.
+  defp batch_successful_results(_url, [], _items, _timeout, _log_level), do: %{}
+
+  defp batch_successful_results(url, transactions, items, timeout, log_level) do
+    with {:ok, results} when is_list(results) <- http_post_batch_request(url, items, timeout, log_level),
+         {:same_length, true} <- {:same_length, length(results) == length(transactions)} do
+      transactions
+      |> Enum.zip(results)
+      |> Enum.flat_map(fn
+        {transaction, %{"success" => true} = result} -> [{transaction.hash, result}]
+        _ -> []
+      end)
+      |> Map.new()
+    else
+      {:same_length, false} ->
+        Logger.log(
+          log_level,
+          "Transaction Interpretation Service batch response length doesn't match the request length: #{url}"
+        )
+
+        %{}
+
+      _ ->
+        %{}
+    end
+  end
+
+  defp http_post_batch_request(url, items, timeout, log_level) do
+    headers = [{"Content-Type", "application/json"}]
+
+    case HttpClient.post(url, Utils.JSON.encode!(items), headers, recv_timeout: timeout) do
+      {:ok, %{body: body, status_code: 200}} ->
+        Utils.JSON.decode(body)
+
+      error ->
+        Logger.log(log_level, fn ->
+          [
+            "Error while sending request to microservice url: #{url}",
+            inspect(error)
+          ]
+        end)
+
+        error
     end
   end
 
@@ -161,85 +280,223 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
     base_url(:block_scout_web, __MODULE__) <> "/transactions/summary"
   end
 
+  defp interpret_batch_url do
+    base_url(:block_scout_web, __MODULE__) <> "/transactions/summary/batch"
+  end
+
   defp cache_url(hash) do
     base_url(:block_scout_web, __MODULE__) <> "/cache/#{hash}"
   end
 
-  defp prepare_request_body(transaction) do
-    transaction =
-      Chain.select_repo(@api_true).preload(
-        transaction,
-        [
-          :block,
-          to_address: [:scam_badge, :names, :smart_contract],
-          from_address: [:scam_badge, :names, :smart_contract],
-          created_contract_address: [:scam_badge, :names, :token, :smart_contract]
-        ] ++ chain_type_address_preloads()
-      )
+  defp cache_batch_url do
+    base_url(:block_scout_web, __MODULE__) <> "/cache/batch"
+  end
 
-    token_transfers = transaction |> fetch_token_transfers() |> Enum.reverse()
-    internal_transactions = transaction |> fetch_internal_transactions() |> Enum.reverse()
+  defp prepare_request_body(transaction) do
+    transaction = preload_request_body_associations(transaction)
+    token_transfers = fetch_token_transfers(transaction)
+    internal_transactions = fetch_internal_transactions(transaction)
 
     with {:ok, logs} <- fetch_logs(transaction) do
-      {:ok, build_request_body(transaction, token_transfers, internal_transactions, Enum.reverse(logs))}
+      [body] = build_request_bodies([{transaction, token_transfers, internal_transactions, logs}])
+      {:ok, body}
     end
   end
 
-  defp build_request_body(transaction, token_transfers, internal_transactions, logs) do
-    [transaction_with_meta | other_elements] =
-      ([transaction | token_transfers] ++ internal_transactions ++ logs)
-      |> maybe_preload_metadata()
+  # Same as `prepare_request_body/1` for each of the transactions, with their
+  # token transfers, internal transactions and logs fetched for all of them at
+  # once. Returns `{transaction, body}` tuples, or `[]` when the logs can't be
+  # read.
+  defp batch_request_bodies([]), do: []
 
-    %{
-      logs: logs_with_meta,
-      token_transfers: token_transfers_with_meta,
-      internal_transactions: internal_transactions_with_meta
-    } =
-      Enum.reduce(other_elements, %{logs: [], token_transfers: [], internal_transactions: []}, fn element, acc ->
-        case element do
-          %InternalTransaction{} ->
-            Map.put(acc, :internal_transactions, [element | acc.internal_transactions])
+  defp batch_request_bodies(transactions) do
+    transactions = preload_request_body_associations(transactions)
+    transaction_hashes = Enum.map(transactions, & &1.hash)
+    token_transfers = Chain.transactions_to_token_transfers(transaction_hashes, token_transfer_options())
 
-          %TokenTransfer{} ->
-            Map.put(acc, :token_transfers, [element | acc.token_transfers])
+    # The summaries don't use zero-value calls, so they are skipped. This keeps
+    # the internal transactions in the database: the zero-value calls of old
+    # blocks are deleted from it and would otherwise be fetched from the node.
+    internal_transactions =
+      InternalTransaction.transactions_to_internal_transactions(
+        transactions,
+        [include_zero_value: false] ++ internal_transaction_options()
+      )
 
-          %Log{} ->
-            Map.put(acc, :logs, [element | acc.logs])
-        end
-      end)
+    case batch_logs(transactions) do
+      {:ok, logs} ->
+        entries =
+          Enum.map(transactions, fn transaction ->
+            {
+              transaction,
+              token_transfers
+              |> Map.get(transaction.hash, [])
+              |> Chain.flat_1155_batch_token_transfers()
+              |> Enum.take(@items_limit),
+              internal_transactions |> Map.get(transaction.hash, []) |> Enum.take(@items_limit),
+              logs |> Map.get(transaction.hash, []) |> Enum.take(@items_limit)
+            }
+          end)
 
-    skip_sig_provider? = false
-    decoded_input = Transaction.decoded_input_data(transaction, skip_sig_provider?, @api_true)
+        Enum.zip(transactions, build_request_bodies(entries))
 
-    decoded_input_data = decoded_input |> Transaction.format_decoded_input() |> TransactionView.decoded_input()
+      {:error, :lock_timeout} ->
+        []
+    end
+  end
 
+  defp preload_request_body_associations(transaction_or_transactions) do
+    Chain.select_repo(@api_true).preload(
+      transaction_or_transactions,
+      [
+        :block,
+        to_address: [:scam_badge, :names, :smart_contract],
+        from_address: [:scam_badge, :names, :smart_contract],
+        created_contract_address: [:scam_badge, :names, :token, :smart_contract]
+      ] ++ chain_type_address_preloads()
+    )
+  end
+
+  # Builds the request bodies of the `{transaction, token_transfers,
+  # internal_transactions, logs}` entries, loading what the bodies need for all
+  # the entries at once.
+  defp build_request_bodies(entries) do
+    decoded_inputs = entries |> Enum.map(&elem(&1, 0)) |> decode_inputs()
+    entries_with_meta = preload_metadata(entries)
+
+    token_transfers =
+      entries_with_meta
+      |> Enum.map(&elem(&1, 1))
+      |> map_concatenated(&UIMultiplierChange.put_ui_multipliers(&1, @api_true))
+
+    decoded_logs =
+      entries_with_meta
+      |> Enum.map(&elem(&1, 3))
+      |> map_concatenated(&TransactionView.decode_logs(&1, false))
+
+    address_tags = {:address_tags, entries_address_tags(entries_with_meta)}
+
+    Enum.zip_with(
+      [entries_with_meta, decoded_inputs, token_transfers, decoded_logs],
+      fn [{transaction, _, internal_transactions, logs}, decoded_input, token_transfers, decoded_logs] ->
+        build_request_body(
+          transaction,
+          decoded_input,
+          token_transfers,
+          internal_transactions,
+          Enum.zip(logs, decoded_logs),
+          address_tags
+        )
+      end
+    )
+  end
+
+  defp build_request_body(transaction, decoded_input, token_transfers, internal_transactions, logs, address_tags) do
     %{
       data:
         %{
-          to:
-            Helper.address_with_info(nil, transaction_with_meta.to_address, transaction_with_meta.to_address_hash, true),
+          to: Helper.address_with_info(nil, transaction.to_address, transaction.to_address_hash, true, address_tags),
           from:
-            Helper.address_with_info(
-              nil,
-              transaction_with_meta.from_address,
-              transaction_with_meta.from_address_hash,
-              true
-            ),
-          hash: transaction_with_meta.hash,
-          type: transaction_with_meta.type,
-          value: transaction_with_meta.value,
-          method: Transaction.method_name(transaction_with_meta, Transaction.format_decoded_input(decoded_input)),
-          status: transaction_with_meta.status,
-          transaction_types: TransactionView.transaction_types(transaction_with_meta),
-          raw_input: transaction_with_meta.input,
-          decoded_input: decoded_input_data,
-          token_transfers: prepare_token_transfers(token_transfers_with_meta, decoded_input),
-          internal_transactions: prepare_internal_transactions(internal_transactions_with_meta, transaction_with_meta)
+            Helper.address_with_info(nil, transaction.from_address, transaction.from_address_hash, true, address_tags),
+          hash: transaction.hash,
+          type: transaction.type,
+          value: transaction.value,
+          method: Transaction.method_name(transaction, Transaction.format_decoded_input(decoded_input)),
+          status: transaction.status,
+          transaction_types: TransactionView.transaction_types(transaction),
+          raw_input: transaction.input,
+          decoded_input: decoded_input |> Transaction.format_decoded_input() |> TransactionView.decoded_input(),
+          token_transfers: Enum.map(token_transfers, &TokenTransferView.prepare_token_transfer(&1, nil, decoded_input)),
+          internal_transactions:
+            Enum.map(
+              internal_transactions,
+              &InternalTransactionView.prepare_internal_transaction(&1, transaction.block)
+            )
         }
-        |> extend_data_with_chain_type_fields(transaction_with_meta),
-      logs_data: %{items: prepare_logs(logs_with_meta, transaction_with_meta)},
+        |> extend_data_with_chain_type_fields(transaction),
+      logs_data: %{items: Enum.map(logs, &prepare_log(&1, transaction, address_tags))},
       chain_id: :block_scout_web |> Application.get_env(:chain_id) |> ExplorerHelper.parse_integer()
     }
+  end
+
+  # The log address goes with its tags, as `TransactionView.prepare_log/4` puts
+  # it with `tags_for_address_needed?`, but the tags are taken from the loaded ones.
+  defp prepare_log({log, decoded_log}, transaction, address_tags) do
+    log
+    |> TransactionView.prepare_log(transaction.hash, decoded_log, false)
+    |> Map.put("address", Helper.address_with_info(nil, log.address, log.address_hash, true, address_tags))
+  end
+
+  # Decodes the inputs as `Transaction.decoded_input_data/3` does, looking up
+  # the methods called on unverified contracts and the ABIs of verified
+  # contracts once for all the transactions.
+  defp decode_inputs(transactions) do
+    methods_map = unverified_contracts_methods(transactions)
+    smart_contract_full_abi_map = smart_contracts_full_abis(transactions)
+
+    Enum.map(
+      transactions,
+      &Transaction.decoded_input_data(&1, false, @api_true, methods_map, smart_contract_full_abi_map)
+    )
+  end
+
+  defp unverified_contracts_methods(transactions) do
+    transactions
+    |> Enum.flat_map(fn
+      %Transaction{
+        to_address: %Address{smart_contract: nil},
+        input: %Data{bytes: <<method_id::binary-size(4), _::binary>>}
+      } ->
+        {:ok, method_id} = MethodIdentifier.cast(method_id)
+        [method_id]
+
+      _ ->
+        []
+    end)
+    |> Enum.uniq()
+    |> Map.new(&{&1, &1 |> ContractMethod.find_contract_method_query(1) |> Chain.select_repo(@api_true).all()})
+  end
+
+  defp smart_contracts_full_abis(transactions) do
+    transactions
+    |> Enum.flat_map(fn
+      %Transaction{to_address: %Address{smart_contract: %SmartContract{} = smart_contract}} -> [smart_contract]
+      _ -> []
+    end)
+    |> Enum.uniq_by(& &1.address_hash)
+    |> Map.new(&{&1.address_hash, Proxy.combine_proxy_implementation_abi(&1, @api_true)})
+  end
+
+  # Preloads the metadata of all the entries with one request.
+  defp preload_metadata(entries) do
+    entries
+    |> Enum.map(fn {transaction, token_transfers, internal_transactions, logs} ->
+      [transaction | token_transfers ++ internal_transactions ++ logs]
+    end)
+    |> map_concatenated(&maybe_preload_metadata/1)
+    |> Enum.zip_with(entries, fn [transaction | elements], {_, token_transfers, internal_transactions, _} ->
+      {token_transfers_with_meta, elements} = Enum.split(elements, length(token_transfers))
+      {internal_transactions_with_meta, logs_with_meta} = Enum.split(elements, length(internal_transactions))
+      {transaction, token_transfers_with_meta, internal_transactions_with_meta, logs_with_meta}
+    end)
+  end
+
+  defp entries_address_tags(entries) do
+    entries
+    |> Enum.flat_map(fn {transaction, _, _, logs} ->
+      [transaction.to_address_hash, transaction.from_address_hash | Enum.map(logs, & &1.address_hash)]
+    end)
+    |> Enum.reject(&is_nil/1)
+    |> Enum.uniq()
+    |> GetAddressTags.get_address_tags_batch(nil, @api_true)
+  end
+
+  # Calls `fun` once on the concatenated lists and splits its result back into
+  # lists of the same lengths. `fun` must keep the number and the order of the
+  # elements.
+  defp map_concatenated(lists, fun) do
+    {mapped_lists, []} = Enum.map_reduce(lists, lists |> Enum.concat() |> fun.(), &Enum.split(&2, length(&1)))
+    mapped_lists
   end
 
   @spec extend_data_with_chain_type_fields(map(), Transaction.t()) :: map()
@@ -260,64 +517,56 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   end
 
   defp fetch_token_transfers(transaction) do
-    full_options =
+    transaction.hash
+    |> Chain.transaction_to_token_transfers(token_transfer_options())
+    |> Chain.flat_1155_batch_token_transfers()
+    |> Enum.take(@items_limit)
+  end
+
+  defp token_transfer_options do
+    Keyword.merge(
       [
         necessity_by_association: %{
           [from_address: [:scam_badge, :names, :smart_contract, proxy_implementations_association()]] => :optional,
           [to_address: [:scam_badge, :names, :smart_contract, proxy_implementations_association()]] => :optional,
           [token: reputation_association()] => :optional
         }
-      ]
-      |> Keyword.merge(@api_true)
-
-    transaction.hash
-    |> Chain.transaction_to_token_transfers(full_options)
-    |> Chain.flat_1155_batch_token_transfers()
-    |> Enum.take(@items_limit)
-  end
-
-  defp prepare_token_transfers(token_transfers, decoded_input) do
-    token_transfers
-    |> UIMultiplierChange.put_ui_multipliers(@api_true)
-    |> Enum.map(&TokenTransferView.prepare_token_transfer(&1, nil, decoded_input))
+      ],
+      @api_true
+    )
   end
 
   defp fetch_internal_transactions(transaction) do
-    full_options = Keyword.merge(@internal_transaction_address_preloads, @api_true)
-
     transaction
-    |> transaction_to_internal_transactions(full_options)
+    |> transaction_to_internal_transactions(internal_transaction_options())
     |> Enum.take(@items_limit)
   end
 
-  defp prepare_internal_transactions(internal_transactions, transaction) do
-    internal_transactions
-    |> Enum.map(&InternalTransactionView.prepare_internal_transaction(&1, transaction.block))
-  end
+  defp internal_transaction_options, do: Keyword.merge(@internal_transaction_address_preloads, @api_true)
 
   # The `logs` table may be locked exclusively (e.g. by `VACUUM FULL`); the
   # summary request must fail fast in that case instead of hanging and keeping
   # a pool connection busy, see `Explorer.Repo.LockTimeout`.
   defp fetch_logs(transaction) do
-    full_options =
-      [
-        address_preloads: [:names, :smart_contract, proxy_implementations_smart_contracts_association()]
-      ]
-      |> Keyword.merge(@api_true)
-
     LockTimeout.run(Chain.select_repo(@api_true), fn _repo ->
       transaction.hash
-      |> Chain.transaction_to_logs(full_options)
+      |> Chain.transaction_to_logs(log_options())
       |> Enum.take(@items_limit)
     end)
   end
 
-  defp prepare_logs(logs, transaction) do
-    decoded_logs = TransactionView.decode_logs(logs, false)
+  # Returns a map from a transaction hash to its logs, see `fetch_logs/1`.
+  defp batch_logs(transactions) do
+    LockTimeout.run(Chain.select_repo(@api_true), fn _repo ->
+      Chain.transactions_to_logs(transactions, log_options())
+    end)
+  end
 
-    logs
-    |> Enum.zip(decoded_logs)
-    |> Enum.map(fn {log, decoded_log} -> TransactionView.prepare_log(log, transaction.hash, decoded_log, true) end)
+  defp log_options do
+    Keyword.merge(
+      [address_preloads: [:names, :smart_contract, proxy_implementations_smart_contracts_association()]],
+      @api_true
+    )
   end
 
   defp user_op_to_logs_and_token_transfers(user_op, decoded_input) do
@@ -360,70 +609,132 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
     {prepared_logs, prepared_token_transfers}
   end
 
-  defp preload_template_variables({:ok, %{"success" => true, "data" => %{"summaries" => summaries} = data}}) do
+  defp preload_template_variables({:ok, result}) do
+    [result_with_preloads] = preload_results_template_variables([result])
+    {:ok, result_with_preloads}
+  end
+
+  defp preload_template_variables(error), do: error
+
+  # Preloads the tokens and the addresses of the summary template variables of
+  # all the interpretation results at once.
+  defp preload_results_template_variables(results) do
+    variables =
+      for %{"success" => true, "data" => %{"summaries" => summaries}} <- results,
+          %{"summary_template_variables" => summary_template_variables} <- summaries,
+          {_name, variable} <- summary_template_variables,
+          do: variable
+
+    tokens = variables |> template_variables_hashes(:token) |> tokens_by_hashes()
+    addresses = variables |> template_variables_hashes(:address) |> addresses_by_hashes()
+    address_tags = {:address_tags, addresses |> Map.keys() |> GetAddressTags.get_address_tags_batch(nil, @api_true)}
+
+    Enum.map(results, &preload_result_template_variables(&1, tokens, addresses, address_tags))
+  end
+
+  defp preload_result_template_variables(
+         %{"success" => true, "data" => %{"summaries" => summaries} = data},
+         tokens,
+         addresses,
+         address_tags
+       ) do
     summaries_updated =
       Enum.map(summaries, fn %{"summary_template_variables" => summary_template_variables} = summary ->
         summary_template_variables_preloaded =
-          Enum.reduce(summary_template_variables, %{}, fn {key, value}, acc ->
-            Map.put(acc, key, preload_template_variable(value))
+          Map.new(summary_template_variables, fn {key, value} ->
+            {key, preload_template_variable(value, tokens, addresses, address_tags)}
           end)
 
         Map.put(summary, "summary_template_variables", summary_template_variables_preloaded)
       end)
 
-    {:ok, %{"success" => true, "data" => Map.put(data, "summaries", summaries_updated)}}
+    %{"success" => true, "data" => Map.put(data, "summaries", summaries_updated)}
   end
 
-  defp preload_template_variables(error), do: error
+  defp preload_result_template_variables(result, _tokens, _addresses, _address_tags), do: result
 
-  # TODO: remove this once we have updated the transaction interpretation service
-  defp preload_template_variable(%{"type" => "token", "value" => %{"address" => address_hash_string} = value}),
-    do: %{
-      "type" => "token",
-      "value" =>
-        address_hash_string |> Chain.token_from_address_hash(@token_options) |> token_from_db() |> Map.merge(value)
-    }
+  defp preload_template_variable(variable, tokens, addresses, address_tags) do
+    case template_variable_hash(variable) do
+      {:token, address_hash_string} ->
+        %{
+          "type" => "token",
+          "value" =>
+            tokens |> get_by_hash_string(address_hash_string) |> token_from_db() |> Map.merge(variable["value"])
+        }
 
-  defp preload_template_variable(%{"type" => "token", "value" => %{"address_hash" => address_hash_string} = value}),
-    do: %{
-      "type" => "token",
-      "value" =>
-        address_hash_string |> Chain.token_from_address_hash(@token_options) |> token_from_db() |> Map.merge(value)
-    }
+      {:address, address_hash_string} ->
+        %{
+          "type" => "address",
+          "value" =>
+            addresses
+            |> get_by_hash_string(address_hash_string)
+            |> address_from_db(address_tags)
+            |> Map.merge(variable["value"])
+        }
 
-  defp preload_template_variable(%{"type" => "address", "value" => %{"hash" => address_hash_string} = value}),
-    do: %{
-      "type" => "address",
-      "value" =>
-        address_hash_string
-        |> Chain.hash_to_address(
-          necessity_by_association: %{
-            :scam_badge => :optional,
-            :names => :optional,
-            :smart_contract => :optional,
-            proxy_implementations_association() => :optional
-          },
-          api?: true
-        )
-        |> address_from_db()
-        |> Map.merge(value)
-    }
+      nil ->
+        variable
+    end
+  end
 
-  defp preload_template_variable(other), do: other
+  # TODO: remove the "address" key of a token once we have updated the transaction interpretation service
+  defp template_variable_hash(%{"type" => "token", "value" => %{"address" => address_hash_string}}),
+    do: {:token, address_hash_string}
 
-  defp token_from_db({:error, _}), do: %{}
-  defp token_from_db({:ok, token}), do: TokenView.render("token.json", %{token: token})
+  defp template_variable_hash(%{"type" => "token", "value" => %{"address_hash" => address_hash_string}}),
+    do: {:token, address_hash_string}
 
-  defp address_from_db({:error, _}), do: %{}
+  defp template_variable_hash(%{"type" => "address", "value" => %{"hash" => address_hash_string}}),
+    do: {:address, address_hash_string}
 
-  defp address_from_db({:ok, address}),
-    do:
-      Helper.address_with_info(
-        nil,
-        address,
-        address.hash,
-        true
-      )
+  defp template_variable_hash(_variable), do: nil
+
+  defp template_variables_hashes(variables, type) do
+    for variable <- variables,
+        {^type, address_hash_string} <- [template_variable_hash(variable)],
+        {:ok, address_hash} <- [Hash.Address.cast(address_hash_string)],
+        uniq: true,
+        do: address_hash
+  end
+
+  defp get_by_hash_string(entities_by_hash, address_hash_string) do
+    case Hash.Address.cast(address_hash_string) do
+      {:ok, address_hash} -> Map.get(entities_by_hash, address_hash)
+      :error -> nil
+    end
+  end
+
+  defp tokens_by_hashes([]), do: %{}
+
+  defp tokens_by_hashes(hashes) do
+    hashes
+    |> Token.get_by_contract_address_hashes(@token_options)
+    |> Map.new(&{&1.contract_address_hash, &1})
+  end
+
+  defp addresses_by_hashes([]), do: %{}
+
+  defp addresses_by_hashes(hashes) do
+    hashes
+    |> Chain.hashes_to_addresses(
+      necessity_by_association: %{
+        :scam_badge => :optional,
+        :names => :optional,
+        :smart_contract => :optional,
+        proxy_implementations_association() => :optional
+      },
+      api?: true
+    )
+    |> Map.new(&{&1.hash, &1})
+  end
+
+  defp token_from_db(nil), do: %{}
+  defp token_from_db(token), do: TokenView.render("token.json", %{token: token})
+
+  defp address_from_db(nil, _address_tags), do: %{}
+
+  defp address_from_db(address, address_tags),
+    do: Helper.address_with_info(nil, address, address.hash, true, address_tags)
 
   defp prepare_request_body_from_user_op(user_op) do
     user_op_hash = user_op["hash"]

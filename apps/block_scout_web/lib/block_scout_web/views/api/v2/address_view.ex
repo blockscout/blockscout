@@ -6,11 +6,11 @@ defmodule BlockScoutWeb.API.V2.AddressView do
   import BlockScoutWeb.Account.AuthController, only: [current_user: 1]
 
   alias BlockScoutWeb.{AddressContractView, AddressView}
-  alias BlockScoutWeb.API.V2.{ApiView, Helper, TokenView}
+  alias BlockScoutWeb.API.V2.{ApiView, Helper, InternalTransactionView, TokenView, TransactionView}
   alias Explorer.Account.WatchlistAddress
   alias Explorer.{Chain, Market}
   alias Explorer.Chain.Address
-  alias Explorer.Chain.Address.Counters
+  alias Explorer.Chain.Address.{Activity, Counters}
   alias Explorer.Chain.Token.Instance
 
   @api_true [api?: true]
@@ -79,6 +79,22 @@ defmodule BlockScoutWeb.API.V2.AddressView do
 
   def render("nft_collections.json", %{collections: nft_collections, next_page_params: next_page_params}) do
     %{"items" => Enum.map(nft_collections, &prepare_nft_collection(&1)), "next_page_params" => next_page_params}
+  end
+
+  def render("activity.json", %{items: items, summaries: summaries, next_page_params: next_page_params, conn: conn}) do
+    items =
+      items
+      |> Activity.batch_map(
+        [:transaction, :coin_transfer],
+        &TransactionView.render("transactions.json", %{transactions: &1, conn: conn})
+      )
+      |> Activity.batch_map(
+        [:token_transfer],
+        &TransactionView.render("token_transfers.json", %{token_transfers: &1, conn: conn})
+      )
+      |> Enum.map(&prepare_activity_item(&1, summaries))
+
+    %{"items" => items, "next_page_params" => next_page_params}
   end
 
   @doc """
@@ -223,6 +239,29 @@ defmodule BlockScoutWeb.API.V2.AddressView do
 
   defp string_or_null(nil), do: nil
   defp string_or_null(other), do: to_string(other)
+
+  defp prepare_activity_item({:transaction, transaction}, summaries) do
+    %{
+      "type" => "transaction",
+      "transaction" => transaction,
+      "summary" => Map.get(summaries, transaction["hash"])
+    }
+  end
+
+  defp prepare_activity_item({:coin_transfer, transaction}, _summaries) do
+    %{"type" => "coin_transfer", "transaction" => transaction}
+  end
+
+  defp prepare_activity_item({:token_transfer, token_transfer}, _summaries) do
+    %{"type" => "token_transfer", "token_transfer" => token_transfer}
+  end
+
+  defp prepare_activity_item({:internal_transaction, internal_transaction}, _summaries) do
+    %{
+      "type" => "internal_transaction",
+      "internal_transaction" => InternalTransactionView.prepare_internal_transaction(internal_transaction)
+    }
+  end
 
   # TODO think about this approach mb refactor or mark deprecated for example.
   # Suggested solution: batch preload

@@ -2742,6 +2742,373 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
     end
   end
 
+  describe "/addresses/{address_hash}/activity" do
+    setup do
+      original_config =
+        Application.get_env(:block_scout_web, BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation)
+
+      original_tesla_adapter = Application.get_env(:tesla, :adapter)
+      Application.put_env(:tesla, :adapter, Tesla.Adapter.Mint)
+
+      on_exit(fn ->
+        Application.put_env(
+          :block_scout_web,
+          BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+          original_config
+        )
+
+        Application.put_env(:tesla, :adapter, original_tesla_adapter)
+      end)
+
+      %{original_config: original_config || []}
+    end
+
+    test "get empty list on non existing address", %{conn: conn} do
+      address = build(:address)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{"items" => [], "next_page_params" => nil} = json_response(request, 200)
+    end
+
+    test "get 422 on invalid address", %{conn: conn} do
+      request = get(conn, "/api/v2/addresses/0x/activity")
+
+      assert %{"errors" => [%{"source" => %{"pointer" => "/address_hash_param"}}]} = json_response(request, 422)
+    end
+
+    test "get 404 on smart contract", %{conn: conn} do
+      address = insert(:contract_address)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{"message" => "Activity is available only for EOAs and Safe accounts"} = json_response(request, 404)
+    end
+
+    # waits for the default statement timeout of the feed queries
+    test "get 503 when a feed query takes too long", %{conn: conn} do
+      address = insert(:address)
+
+      Explorer.DataCase.with_table_locked("transactions", fn ->
+        request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+        assert %{"message" => "Database query timed out"} = json_response(request, 503)
+      end)
+    end
+
+    test "returns activity of Safe account", %{conn: conn} do
+      # runtime bytecode of Safe proxy v1.3.0
+      address =
+        insert(:contract_address,
+          contract_code:
+            "0x608060405273ffffffffffffffffffffffffffffffffffffffff600054167fa619486e0000000000000000000000000000000000000000000000000000000060003514156050578060005260206000f35b3660008037600080366000845af43d6000803e60008114156070573d6000fd5b3d6000f3fea2646970667358221220d1429297349653a4918076d650332de1a1068c5f3e07c5c82360c277770b955264736f6c63430007060033"
+        )
+
+      transaction =
+        :transaction
+        |> insert(to_address: address, value: 1)
+        |> with_block(status: :ok)
+
+      transaction_hash = to_string(transaction.hash)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{"items" => [%{"type" => "coin_transfer", "transaction" => %{"hash" => ^transaction_hash}}]} =
+               json_response(request, 200)
+    end
+
+    test "returns activity of EOA with EIP-7702 delegation", %{conn: conn} do
+      address = insert(:contract_address, contract_code: "0xef01000000000000000000000000000000000000000123")
+
+      transaction =
+        :transaction
+        |> insert(from_address: address)
+        |> with_block(status: :ok)
+
+      transaction_hash = to_string(transaction.hash)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{"items" => [%{"type" => "transaction", "transaction" => %{"hash" => ^transaction_hash}}]} =
+               json_response(request, 200)
+    end
+
+    test "returns items of all types and the summary of the sent transaction", %{
+      conn: conn,
+      original_config: original_config
+    } do
+      bypass = Bypass.open()
+
+      Application.put_env(
+        :block_scout_web,
+        BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        Keyword.merge(original_config, enabled: true, service_url: "http://localhost:#{bypass.port}")
+      )
+
+      address = insert(:address)
+      other_address = insert(:address)
+
+      sent_transaction =
+        :transaction
+        |> insert(from_address: address)
+        |> with_block(insert(:block, number: 1), status: :ok)
+
+      transfers_transaction =
+        :transaction
+        |> insert(from_address: other_address, value: 0)
+        |> with_block(insert(:block, number: 2), status: :ok)
+
+      insert(:token_transfer,
+        transaction: transfers_transaction,
+        block: transfers_transaction.block,
+        block_number: transfers_transaction.block_number,
+        to_address: address
+      )
+
+      insert(:internal_transaction,
+        transaction: transfers_transaction,
+        index: 1,
+        block_number: transfers_transaction.block_number,
+        transaction_index: transfers_transaction.index,
+        from_address: other_address,
+        to_address: address,
+        value: 1
+      )
+
+      coin_transfer =
+        :transaction
+        |> insert(from_address: other_address, to_address: address, value: 1)
+        |> with_block(insert(:block, number: 3), status: :ok)
+
+      summary = %{
+        "success" => true,
+        "data" => %{
+          "summaries" => [
+            %{
+              "summary_template" => "{action_type}",
+              "summary_template_variables" => %{"action_type" => %{"type" => "string", "value" => "Transfer"}}
+            }
+          ]
+        }
+      }
+
+      sent_transaction_hash = to_string(sent_transaction.hash)
+      expect_summary_cache_misses(bypass)
+
+      Bypass.expect_once(bypass, "POST", "/transactions/summary/batch", fn conn ->
+        {:ok, body, conn} = Conn.read_body(conn)
+
+        case Jason.decode!(body) do
+          [%{"data" => %{"hash" => ^sent_transaction_hash}}] -> Conn.resp(conn, 200, Jason.encode!([summary]))
+          _ -> Conn.resp(conn, 400, "unexpected request body")
+        end
+      end)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{"items" => items, "next_page_params" => nil} = json_response(request, 200)
+
+      coin_transfer_hash = to_string(coin_transfer.hash)
+      transfers_transaction_hash = to_string(transfers_transaction.hash)
+
+      assert [
+               %{"type" => "coin_transfer", "transaction" => %{"hash" => ^coin_transfer_hash}},
+               %{"type" => "token_transfer", "token_transfer" => %{"transaction_hash" => ^transfers_transaction_hash}},
+               %{
+                 "type" => "internal_transaction",
+                 "internal_transaction" => %{"transaction_hash" => ^transfers_transaction_hash}
+               },
+               %{"type" => "transaction", "transaction" => %{"hash" => ^sent_transaction_hash}, "summary" => ^summary}
+             ] = items
+    end
+
+    test "returns null summary when transaction interpreter is disabled", %{
+      conn: conn,
+      original_config: original_config
+    } do
+      Application.put_env(
+        :block_scout_web,
+        BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        Keyword.merge(original_config, enabled: false)
+      )
+
+      address = insert(:address)
+
+      :transaction
+      |> insert(from_address: address)
+      |> with_block(status: :ok)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{"items" => [%{"type" => "transaction", "summary" => nil}], "next_page_params" => nil} =
+               json_response(request, 200)
+    end
+
+    test "returns null summary when transaction interpreter fails", %{
+      conn: conn,
+      original_config: original_config
+    } do
+      bypass = Bypass.open()
+
+      Application.put_env(
+        :block_scout_web,
+        BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        Keyword.merge(original_config, enabled: true, service_url: "http://localhost:#{bypass.port}")
+      )
+
+      address = insert(:address)
+
+      :transaction
+      |> insert(from_address: address)
+      |> with_block(status: :ok)
+
+      expect_summary_cache_misses(bypass)
+
+      # error status, response of a different length, failed interpretation of the transaction
+      for {status, body} <- [{500, "error"}, {200, "[]"}, {200, Jason.encode!([%{"success" => false}])}] do
+        Bypass.expect_once(bypass, "POST", "/transactions/summary/batch", fn conn ->
+          Conn.resp(conn, status, body)
+        end)
+
+        request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+        assert %{"items" => [%{"type" => "transaction", "summary" => nil}], "next_page_params" => nil} =
+                 json_response(request, 200)
+      end
+    end
+
+    test "requests the summaries without the ENS names of the feed", %{
+      conn: conn,
+      original_config: original_config
+    } do
+      bypass = Bypass.open()
+      old_chain_id = Application.get_env(:block_scout_web, :chain_id)
+      old_bens_config = Application.get_env(:explorer, Explorer.MicroserviceInterfaces.BENS)
+
+      Application.put_env(:block_scout_web, :chain_id, 1)
+
+      Application.put_env(
+        :explorer,
+        Explorer.MicroserviceInterfaces.BENS,
+        Keyword.merge(old_bens_config || [],
+          service_url: "http://localhost:#{bypass.port}",
+          enabled: true,
+          protocols: []
+        )
+      )
+
+      Application.put_env(
+        :block_scout_web,
+        BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        Keyword.merge(original_config, enabled: true, service_url: "http://localhost:#{bypass.port}")
+      )
+
+      on_exit(fn ->
+        Application.put_env(:block_scout_web, :chain_id, old_chain_id)
+        Application.put_env(:explorer, Explorer.MicroserviceInterfaces.BENS, old_bens_config)
+      end)
+
+      address = insert(:address)
+
+      :transaction
+      |> insert(from_address: address)
+      |> with_block(status: :ok)
+
+      Bypass.expect(bypass, "POST", "/api/v1/1/addresses:batch_resolve_names", fn conn ->
+        Conn.resp(conn, 200, Jason.encode!(%{"names" => %{to_string(address) => "sender.eth"}}))
+      end)
+
+      expect_summary_cache_misses(bypass)
+      test_pid = self()
+
+      Bypass.expect_once(bypass, "POST", "/transactions/summary/batch", fn conn ->
+        {:ok, body, conn} = Conn.read_body(conn)
+        send(test_pid, {:request_bodies, Jason.decode!(body)})
+        Conn.resp(conn, 500, "")
+      end)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{"items" => [%{"transaction" => %{"from" => %{"ens_domain_name" => "sender.eth"}}}]} =
+               json_response(request, 200)
+
+      # as in the request body of the single transaction summary
+      assert_received {:request_bodies, [%{"data" => %{"from" => %{"ens_domain_name" => nil}}}]}
+    end
+
+    test "can paginate", %{conn: conn} do
+      address = insert(:address)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(status: :ok)
+
+      for log_index <- 0..50 do
+        insert(:token_transfer,
+          transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
+          to_address: address,
+          log_index: log_index
+        )
+      end
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 50
+
+      assert response["next_page_params"] == %{
+               "block_number" => transaction.block_number,
+               "transaction_index" => transaction.index,
+               "log_index" => 1
+             }
+
+      request_2nd_page = get(conn, "/api/v2/addresses/#{address.hash}/activity", response["next_page_params"])
+
+      assert %{"items" => [%{"token_transfer" => %{"log_index" => 0}}], "next_page_params" => nil} =
+               json_response(request_2nd_page, 200)
+    end
+
+    test "returns an ERC-1155 batch transfer as one item per token and paginates inside it", %{conn: conn} do
+      address = insert(:address)
+      token = insert(:token, type: "ERC-1155")
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(status: :ok)
+
+      insert(:token_transfer,
+        transaction: transaction,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        to_address: address,
+        token_contract_address: token.contract_address,
+        token_type: "ERC-1155",
+        token_ids: Enum.to_list(0..50),
+        amounts: Enum.to_list(100..150),
+        amount: nil
+      )
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert response = json_response(request, 200)
+      assert Enum.map(response["items"], & &1["token_transfer"]["total"]["token_id"]) == Enum.map(0..49, &to_string/1)
+      assert Enum.map(response["items"], & &1["token_transfer"]["total"]["value"]) == Enum.map(100..149, &to_string/1)
+
+      assert %{"index_in_batch" => 49} = response["next_page_params"]
+
+      request_2nd_page = get(conn, "/api/v2/addresses/#{address.hash}/activity", response["next_page_params"])
+
+      assert %{
+               "items" => [%{"token_transfer" => %{"total" => %{"token_id" => "50", "value" => "150"}}}],
+               "next_page_params" => nil
+             } = json_response(request_2nd_page, 200)
+    end
+  end
+
   describe "/addresses/{address_hash}/blocks-validated" do
     test "get empty list on non existing address", %{conn: conn} do
       address = build(:address)
@@ -6848,4 +7215,13 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
   end
 
   def check_total(_, _, _), do: true
+
+  # responds to the Transaction Interpretation Service cache request as if nothing were cached
+  defp expect_summary_cache_misses(bypass) do
+    Bypass.expect(bypass, "POST", "/cache/batch", fn conn ->
+      {:ok, body, conn} = Conn.read_body(conn)
+      misses = Enum.map(Jason.decode!(body), fn _hash -> %{"success" => false, "error" => "Cache entry not found"} end)
+      Conn.resp(conn, 200, Jason.encode!(misses))
+    end)
+  end
 end

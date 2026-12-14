@@ -37,6 +37,8 @@ defmodule BlockScoutWeb.API.V2.FallbackController do
   @disabled "API endpoint is disabled"
   @service_disabled "Service is disabled"
   @not_a_smart_contract "Address is not a smart-contract"
+  @activity_not_available "Activity is available only for EOAs and Safe accounts"
+  @statement_timeout "Database query timed out"
 
   def call(conn, {:format, _params}) do
     Logger.debug(fn ->
@@ -336,6 +338,20 @@ defmodule BlockScoutWeb.API.V2.FallbackController do
     |> put_status(:not_found)
     |> put_view(ApiView)
     |> render(:message, %{message: @not_a_smart_contract})
+  end
+
+  def call(conn, {:activity_available, false}) do
+    conn
+    |> put_status(:not_found)
+    |> put_view(ApiView)
+    |> render(:message, %{message: @activity_not_available})
+  end
+
+  def call(conn, {:error, :statement_timeout}) do
+    conn
+    |> put_status(:service_unavailable)
+    |> put_view(ApiView)
+    |> render(:message, %{message: @statement_timeout})
   end
 
   def call(conn, {:average_block_time, {:error, :disabled}}) do
