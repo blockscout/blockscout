@@ -13,7 +13,10 @@ MIX_FILES=(
 DOCKER_COMPOSE_FILE="$(pwd)/docker-compose/docker-compose.yml"
 DOCKER_COMPOSE_NO_SERVICES_FILE="$(pwd)/docker-compose/no-services.yml"
 MAKE_FILE="$(pwd)/docker/Makefile"
-WORKFLOW_FILES=($(find "$(pwd)/.github/workflows" -type f \( -name "pre-release*" -o -name "release*" -o -name "publish-regular-docker-image-on-demand*" -o -name "publish-docker-image-*" -o -name "generate-swagger*" \)))
+WORKFLOW_FILES=()
+while IFS= read -r -d '' workflow_file; do
+    WORKFLOW_FILES+=("$workflow_file")
+done < <(find "$(pwd)/.github/workflows" -type f \( -name "pre-release*" -o -name "release*" -o -name "publish-regular-docker-image-on-demand*" -o -name "publish-docker-image-*" -o -name "generate-swagger*" \) -print0)
 METADATA_RETRIEVER_FILE="$(pwd)/apps/explorer/lib/explorer/token/metadata_retriever.ex"
 
 # In-place sed that works with both GNU sed (Linux) and BSD sed (macOS).
