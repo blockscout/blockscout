@@ -4,16 +4,16 @@ defmodule Indexer.Fetcher.Beacon.BlobTest do
 
   import Mox
 
-  alias Explorer.Chain.Transaction
-  alias Explorer.Chain.Beacon.{Blob, Reader}
-  alias Indexer.Fetcher.Beacon.Blob.Supervisor, as: BlobSupervisor
-
   setup :verify_on_exit!
   setup :set_mox_global
 
-  @beacon_rpc "http://localhost:5052"
-
   if Application.compile_env(:explorer, :chain_type) == :ethereum do
+    alias Explorer.Chain.Transaction
+    alias Explorer.Chain.Beacon.{Blob, Reader}
+    alias Indexer.Fetcher.Beacon.Blob.Supervisor, as: BlobSupervisor
+
+    @beacon_rpc "http://localhost:5052"
+
     describe "init/1" do
       setup do
         initial_env = Application.get_env(:indexer, BlobSupervisor)
@@ -292,74 +292,74 @@ defmodule Indexer.Fetcher.Beacon.BlobTest do
         assert {:error, :not_found} = Reader.blob(blob_a.hash, true)
       end
     end
-  end
 
-  # `data` is a list of plain hex strings as per the beacon API spec
-  defp blobs_response(blobs) do
-    data = Enum.map(blobs, fn blob -> to_string(blob.blob_data) end)
+    # `data` is a list of plain hex strings as per the beacon API spec
+    defp blobs_response(blobs) do
+      data = Enum.map(blobs, fn blob -> to_string(blob.blob_data) end)
 
-    Jason.encode!(%{"execution_optimistic" => false, "finalized" => true, "data" => data})
-  end
+      Jason.encode!(%{"execution_optimistic" => false, "finalized" => true, "data" => data})
+    end
 
-  defp blob_sidecars_response(blobs) do
-    data =
-      blobs
-      |> Enum.with_index()
-      |> Enum.map(fn {blob, index} ->
-        %{
-          "index" => to_string(index),
-          "blob" => to_string(blob.blob_data),
-          "kzg_commitment" => to_string(blob.kzg_commitment),
-          "kzg_proof" => to_string(blob.kzg_proof)
-        }
-      end)
+    defp blob_sidecars_response(blobs) do
+      data =
+        blobs
+        |> Enum.with_index()
+        |> Enum.map(fn {blob, index} ->
+          %{
+            "index" => to_string(index),
+            "blob" => to_string(blob.blob_data),
+            "kzg_commitment" => to_string(blob.kzg_commitment),
+            "kzg_proof" => to_string(blob.kzg_proof)
+          }
+        end)
 
-    Jason.encode!(%{"data" => data})
-  end
+      Jason.encode!(%{"data" => data})
+    end
 
-  defp gloas_block_response(blobs) do
-    commitments = Enum.map(blobs, &to_string(&1.kzg_commitment))
+    defp gloas_block_response(blobs) do
+      commitments = Enum.map(blobs, &to_string(&1.kzg_commitment))
 
-    Jason.encode!(%{
-      "version" => "gloas",
-      "execution_optimistic" => false,
-      "finalized" => true,
-      "data" => %{
-        "message" => %{
-          "slot" => "8269198",
-          "body" => %{
-            "graffiti" => "0x0000000000000000000000000000000000000000000000000000000000000000",
-            "signed_execution_payload_bid" => %{
-              "message" => %{
-                "slot" => "8269198",
-                "blob_kzg_commitments" => commitments
-              },
-              "signature" => "0x"
+      Jason.encode!(%{
+        "version" => "gloas",
+        "execution_optimistic" => false,
+        "finalized" => true,
+        "data" => %{
+          "message" => %{
+            "slot" => "8269198",
+            "body" => %{
+              "graffiti" => "0x0000000000000000000000000000000000000000000000000000000000000000",
+              "signed_execution_payload_bid" => %{
+                "message" => %{
+                  "slot" => "8269198",
+                  "blob_kzg_commitments" => commitments
+                },
+                "signature" => "0x"
+              }
             }
-          }
-        },
-        "signature" => "0x"
-      }
-    })
-  end
+          },
+          "signature" => "0x"
+        }
+      })
+    end
 
-  defp electra_block_response(blobs) do
-    commitments = Enum.map(blobs, &to_string(&1.kzg_commitment))
+    defp electra_block_response(blobs) do
+      commitments = Enum.map(blobs, &to_string(&1.kzg_commitment))
 
-    Jason.encode!(%{
-      "version" => "electra",
-      "execution_optimistic" => false,
-      "finalized" => true,
-      "data" => %{
-        "message" => %{
-          "slot" => "8269198",
-          "body" => %{
-            "graffiti" => "0x0000000000000000000000000000000000000000000000000000000000000000",
-            "blob_kzg_commitments" => commitments
-          }
-        },
-        "signature" => "0x"
-      }
-    })
+      Jason.encode!(%{
+        "version" => "electra",
+        "execution_optimistic" => false,
+        "finalized" => true,
+        "data" => %{
+          "message" => %{
+            "slot" => "8269198",
+            "body" => %{
+              "graffiti" => "0x0000000000000000000000000000000000000000000000000000000000000000",
+              "blob_kzg_commitments" => commitments
+            }
+          },
+          "signature" => "0x"
+        }
+      })
+    end
   end
 end

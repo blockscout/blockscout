@@ -8,6 +8,10 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
   An explicitly defined dedicated env variable (e.g. `INDEXER_OPTIMISM_L1_BATCH_SUBMITTER`)
   always takes priority over the corresponding value from the TOML file. The TOML value
   is used only when the env variable is not set or holds an invalid value.
+
+  The exception is the TOML `[genesis.system_config] batcherAddress`: it is a genesis-time
+  snapshot, so it is exposed separately via `optimism_l1_batch_submitter_genesis/0` and must not
+  override the on-chain `SystemConfig.batcherHash()` value.
   """
 
   require Logger
@@ -28,7 +32,7 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
   @system_config_contract_key "optimism_l1_system_config_contract"
   @portal_contract_key "optimism_l1_portal_contract"
   @dispute_game_factory_contract_key "optimism_l1_dispute_game_factory_contract"
-  @batch_submitter_key "optimism_l1_batch_submitter"
+  @batch_submitter_genesis_key "optimism_l1_batch_submitter_genesis"
   @batch_inbox_key "optimism_l1_batch_inbox"
   @batch_start_block_key "optimism_l1_batch_start_block"
   @batch_genesis_l2_block_key "optimism_l2_batch_genesis_block_number"
@@ -96,10 +100,14 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
         optimism_l1_dispute_game_factory_contract_fallback()
       )
 
+      # The TOML `batcherAddress` is the batcher at genesis, so it is stale for chains which rotated
+      # their batcher later. It must not override the live `SystemConfig.batcherHash()` value, so it is
+      # stored under a separate key and used only when the getter is unavailable. The explicit env
+      # override is read directly from the env (see `optimism_l1_batch_submitter/0`).
       set_address(
-        @batch_submitter_key,
+        @batch_submitter_genesis_key,
         toml_values[{"genesis.system_config", "batcherAddress"}],
-        optimism_l1_batch_submitter_fallback()
+        nil
       )
 
       set_address(
@@ -166,9 +174,26 @@ defmodule Explorer.Chain.Optimism.SuperchainConfig do
     get_address(@dispute_game_factory_contract_key, optimism_l1_dispute_game_factory_contract_fallback())
   end
 
+  @doc """
+  Returns the explicitly configured batch submitter (`INDEXER_OPTIMISM_L1_BATCH_SUBMITTER`),
+  or `nil` when it is not set or invalid. The value is read from the env directly, not from the
+  `constants` table. The Superchain TOML `batcherAddress` is not returned here,
+  see `optimism_l1_batch_submitter_genesis/0`.
+  """
   @spec optimism_l1_batch_submitter() :: String.t() | nil
   def optimism_l1_batch_submitter do
-    get_address(@batch_submitter_key, optimism_l1_batch_submitter_fallback())
+    normalize_fallback_address(optimism_l1_batch_submitter_fallback())
+  end
+
+  @doc """
+  Returns the batch submitter at genesis taken from the Superchain TOML
+  `[genesis.system_config] batcherAddress`, or `nil` when it is not defined.
+  This value is stale for chains which rotated their batcher after genesis, so it is meant
+  only as a fallback when `SystemConfig.batcherHash()` cannot be read.
+  """
+  @spec optimism_l1_batch_submitter_genesis() :: String.t() | nil
+  def optimism_l1_batch_submitter_genesis do
+    get_address(@batch_submitter_genesis_key, nil)
   end
 
   @spec optimism_l1_batch_start_block() :: non_neg_integer() | nil

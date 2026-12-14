@@ -99,6 +99,15 @@ defmodule Explorer.Chain.Withdrawal do
           (withdrawal.block_number == ^block_number and withdrawal.index < ^index)
       )
     end
+
+    # A cursor without the block number cannot be located exactly, since the
+    # index is not unique. Regular validator withdrawal indexes grow together
+    # with the block number, so paging by the index alone still returns the
+    # regular withdrawals following the cursor. EVM inflation withdrawals carry
+    # the max `uint64` index and are not returned for such a cursor.
+    def page_withdrawals(query, %PagingOptions{key: {index}}) do
+      where(query, [withdrawal], withdrawal.index < ^index)
+    end
   else
     def page_withdrawals(query, %PagingOptions{key: {index}}) do
       where(query, [withdrawal], withdrawal.index < ^index)

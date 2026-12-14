@@ -7,7 +7,7 @@ defmodule Explorer.MicroserviceInterfaces.BENS do
   alias Explorer.Chain
   alias Explorer.Chain.Address.MetadataPreloader
 
-  alias Explorer.Chain.{Address, Token.Instance, Transaction}
+  alias Explorer.Chain.{Address, Transaction}
 
   alias Explorer.MicroserviceInterfaces.HttpClient
   alias Explorer.Utility.Microservice
@@ -334,14 +334,6 @@ defmodule Explorer.MicroserviceInterfaces.BENS do
   @spec maybe_preload_ens_to_address(Address.t()) :: Address.t()
   def maybe_preload_ens_to_address(address) do
     maybe_preload_meta(address, __MODULE__, &MetadataPreloader.preload_ens_to_address/1)
-  end
-
-  @doc """
-  Preloads ENS data to the NFT instance if BENS is enabled
-  """
-  @spec maybe_preload_ens_to_instance(Instance.t()) :: Instance.t()
-  def maybe_preload_ens_to_instance(instance) do
-    maybe_preload_meta(instance, __MODULE__, &MetadataPreloader.preload_ens_to_instance/1)
   end
 
   @doc """

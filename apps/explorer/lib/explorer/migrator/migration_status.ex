@@ -128,11 +128,18 @@ defmodule Explorer.Migrator.MigrationStatus do
   end
 
   @doc """
-  Checks if there are any running heavy migrations except the current.
+  Checks if the heavy migration with the given name has to wait for another heavy migration
+  on the given table before it's started.
 
   A heavy migration is identified by its name starting with the
   "heavy_indexes_{operation_type}_{table_name}" prefix, where the operation type is one of
   "create", "drop", "rename", "vacuum" or "reindex".
+
+  A migration which isn't started waits for any started heavy migration on the table. A
+  started one (e.g. interrupted by a restart of the application) waits only for the ones
+  started before it: by `inserted_at`, which `set_status/2` doesn't change, then by name.
+  So of several heavy migrations on the table found started, one always proceeds, instead
+  of each of them waiting for the others.
   """
   @spec running_other_heavy_migration_for_table_exists?(Ecto.Queryable.t(), atom(), String.t()) :: boolean()
   def running_other_heavy_migration_for_table_exists?(query \\ __MODULE__, table_name, migration_name) do
@@ -146,9 +153,14 @@ defmodule Explorer.Migrator.MigrationStatus do
 
     query =
       from(ms in query,
+        left_join: current in __MODULE__,
+        on: current.migration_name == ^migration_name and current.status == ^"started",
         where: ^heavy_migration_for_table?,
         where: ms.migration_name != ^migration_name,
-        where: ms.status == ^"started"
+        where: ms.status == ^"started",
+        where:
+          is_nil(current.migration_name) or ms.inserted_at < current.inserted_at or
+            (ms.inserted_at == current.inserted_at and ms.migration_name < current.migration_name)
       )
 
     Repo.exists?(query)

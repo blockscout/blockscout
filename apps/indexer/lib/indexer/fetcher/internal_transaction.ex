@@ -81,7 +81,7 @@ defmodule Indexer.Fetcher.InternalTransaction do
 
     if !state do
       raise ArgumentError,
-            ":json_rpc_named_arguments must be provided to `#{__MODULE__}.child_spec " <>
+            ":json_rpc_named_arguments must be provided to '#{__MODULE__}.child_spec' " <>
               "to allow for json_rpc calls when running."
     end
 
@@ -240,7 +240,7 @@ defmodule Indexer.Fetcher.InternalTransaction do
   @spec block_traceable_variants() :: [module()]
   def block_traceable_variants do
     if Application.get_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth)[:block_traceable?] do
-      [EthereumJSONRPC.Geth | @default_block_traceable_variants]
+      [EthereumJSONRPC.Geth, EthereumJSONRPC.Anvil | @default_block_traceable_variants]
     else
       @default_block_traceable_variants
     end

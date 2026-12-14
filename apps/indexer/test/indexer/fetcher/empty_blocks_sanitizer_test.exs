@@ -59,6 +59,47 @@ defmodule Indexer.Fetcher.EmptyBlocksSanitizerTest do
     assert processed_block.refetch_needed == false, "invalid `refetch_needed` value set for processed block"
   end
 
+  test "marks more db-non-empty blocks than a batch in one run and still checks the db-empty ones", %{
+    json_rpc_named_arguments: json_rpc_named_arguments
+  } do
+    # a long interval, so that only the first run happens during the test
+    put_sanitizer_env(batch_size: 2, interval: :timer.minutes(10))
+
+    # Setup: 5 unchecked blocks with transactions and one without, with a batch of 2
+    non_empty_blocks =
+      for _ <- 1..5 do
+        block = insert(:block, is_empty: nil)
+        insert(:transaction) |> with_block(block)
+        block
+      end
+
+    empty_block = insert(:block, is_empty: nil)
+    populate_database_with_dummy_blocks()
+
+    # Setup jsonrpc client: only the block without transactions is requested from the node
+    empty_block_number = integer_to_quantity(empty_block.number)
+
+    if json_rpc_named_arguments[:transport] == EthereumJSONRPC.Mox do
+      EthereumJSONRPC.Mox
+      |> expect(
+        :json_rpc,
+        fn [%{id: id, method: "eth_getBlockByNumber", params: [^empty_block_number, false]}], _options ->
+          eth_get_block_by_number_response(id, empty_block_number, empty_block.hash, [])
+        end
+      )
+    end
+
+    EmptyBlocksSanitizer.Supervisor.Case.start_supervised!(json_rpc_named_arguments: json_rpc_named_arguments)
+
+    wait_for_results(fn ->
+      Repo.one!(from(block in Block, where: block.hash == ^empty_block.hash and block.is_empty == true))
+    end)
+
+    for block <- non_empty_blocks do
+      assert Repo.get!(Block, block.hash).is_empty == false, "invalid `is_empty` value set for non-empty block"
+    end
+  end
+
   test "process db-empty blocks without transactions", %{json_rpc_named_arguments: json_rpc_named_arguments} do
     # Setup
     block_to_process = insert(:block, is_empty: nil)

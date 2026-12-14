@@ -90,7 +90,7 @@ A reindex operation only needs the table, the index and the operation type; all 
 The migration name is `heavy_indexes_reindex_{lower_case_index_name}`.
 
 - If the index doesn't exist, the operation is completed without a rebuild.
-- A `REINDEX INDEX CONCURRENTLY` which was interrupted (e.g. by an application restart) leaves an invalid index with the `_ccnew` or `_ccold` suffix behind. Such leftovers of the index being rebuilt (matched by the name derived from the index name and by the index definition) are dropped before the rebuild is started again. Invalid indexes of the other operations on the table are left untouched, and the cleanup waits until the operation is ready to start: its dependencies are completed and no other heavy operation is running on the table.
+- A `REINDEX INDEX CONCURRENTLY` which was interrupted (e.g. by an application restart) leaves an invalid index with the `_ccnew` or `_ccold` suffix behind. Such leftovers of the index being rebuilt (matched by the name derived from the index name and by the index definition) are dropped before the rebuild is started again. Invalid indexes of the other operations on the table are left untouched, and the cleanup waits until the operation is ready to start: its dependencies are completed and no other heavy operation is running on the table. The operation is marked as started before the cleanup, so the other heavy operations on the table wait for it.
 - The rebuild needs free disk space for a second copy of the index.
 
 ### 5. Vacuum Operations
@@ -290,7 +290,7 @@ end
    Operation-specific callbacks:
    - `dependent_from_migrations/0` - Returns list of migration names that must complete before this one (default: `[]`)
    - `update_cache/0` - Updates the in-memory cache when migration completes (default: no-op)
-   - `running_other_heavy_migration_exists?/1` - Checks for conflicting migrations (default: `MigrationStatus.running_other_heavy_migration_for_table_exists?/2` on `@table_name`)
+   - `running_other_heavy_migration_exists?/1` - Checks for conflicting migrations; it's called while the table is locked for the other heavy operations (default: `MigrationStatus.running_other_heavy_migration_for_table_exists?/2` on `@table_name`)
 
    Index operation callbacks. Defaults are generated for `:create` operations that declare `@query_string` or `@table_columns` (optionally `@unique_index true`) and for `:drop` operations. `:rename` operations and any other custom operation (constraint validation, column removal, primary key change, ...) must implement all four:
    - `db_index_operation/0` - Executes the index creation/deletion (default: `HeavyDbIndexOperationHelper.create_db_index/1` or `HeavyDbIndexOperationHelper.safely_drop_db_index/1`)
@@ -382,7 +382,9 @@ The heavy index operation follows a specific state flow managed by a GenServer:
    ```
 
 2. Operation Execution:
-   - When conditions are met (no conflicting operations, all dependencies completed), `db_index_operation/0` is called
+   - When conditions are met (no conflicting operations, all dependencies completed), the migration is marked as `started` and `db_index_operation/0` is called
+   - The conditions are checked and the migration is marked as `started` in one transaction holding an advisory lock on the table (`HeavyDbIndexOperationHelper.lock_table_for_heavy_db_operations/1`), so two heavy operations on the same table are never started at the same time, even on different nodes. The operation itself runs after the transaction
+   - The `started` status stays after an application restart. A migration which is already started waits only for the heavy migrations on the table started before it, so several migrations found started on the same table are resumed one by one instead of waiting for each other forever
    - The next status check is scheduled using `check_interval` configuration (defaults to 10 minutes)
 
 3. Status Updates:

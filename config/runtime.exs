@@ -76,7 +76,7 @@ config :block_scout_web, :recaptcha,
   v2_client_key: System.get_env("RE_CAPTCHA_CLIENT_KEY"),
   v2_secret_key: System.get_env("RE_CAPTCHA_SECRET_KEY"),
   v3_client_key: System.get_env("RE_CAPTCHA_V3_CLIENT_KEY"),
-  v3_secret_key: System.get_env("RE_CAPTCHA_V3_SECRET_KEY"),
+  v3_secret_key: ConfigHelper.safe_get_env("RE_CAPTCHA_V3_SECRET_KEY", nil),
   is_disabled: ConfigHelper.parse_bool_env_var("RE_CAPTCHA_DISABLED"),
   check_hostname?: ConfigHelper.parse_bool_env_var("RE_CAPTCHA_CHECK_HOSTNAME", "true"),
   score_threshold: ConfigHelper.parse_float_env_var("RE_CAPTCHA_SCORE_THRESHOLD", "0.5"),
@@ -130,8 +130,15 @@ config :block_scout_web, BlockScoutWeb.Chain,
 config :block_scout_web, BlockScoutWeb.Notifier,
   block_broadcast_enrichment_timeout: 200,
   block_broadcast_enrichment_disabled: ConfigHelper.parse_bool_env_var("DISABLE_BLOCK_BROADCAST_ENRICHMENT"),
+  transaction_broadcast_enrichment_timeout: 200,
+  transaction_broadcast_enrichment_disabled:
+    ConfigHelper.parse_bool_env_var("DISABLE_TRANSACTION_BROADCAST_ENRICHMENT"),
   block_broadcast_type:
-    ConfigHelper.parse_catalog_value("BLOCK_BROADCAST_TYPE", ["block", "count"], true, "block") || :block
+    ConfigHelper.parse_catalog_value("BLOCK_BROADCAST_TYPE", ["block", "count"], true, "block") || :block,
+  transaction_broadcast_type:
+    ConfigHelper.parse_catalog_value("TRANSACTION_BROADCAST_TYPE", ["count", "transaction"], true, "count") ||
+      :count,
+  transaction_broadcast_batch_size: ConfigHelper.parse_integer_env_var("TRANSACTION_BROADCAST_BATCH_SIZE", 100, min: 1)
 
 config :block_scout_web, BlockScoutWeb.RealtimeEventHandler,
   max_batch_size: ConfigHelper.parse_integer_env_var("REALTIME_EVENT_HANDLERS_BATCH_SIZE", 100, min: 1)
@@ -783,6 +790,11 @@ config :explorer, Explorer.SmartContract.RustVerifierInterfaceBehaviour,
   eth_bytecode_db?: enabled? && type == "eth_bytecode_db",
   api_key: System.get_env("MICROSERVICE_SC_VERIFIER_API_KEY")
 
+config :explorer, Explorer.SmartContract.CreationDataResolver,
+  enabled: ConfigHelper.parse_bool_env_var("CONTRACT_VERIFICATION_ON_DEMAND_CREATION_DATA_ENABLED", "true"),
+  max_wait: ConfigHelper.parse_time_env_var("CONTRACT_VERIFICATION_ON_DEMAND_CREATION_DATA_MAX_WAIT", "20s"),
+  poll_interval: ConfigHelper.parse_time_env_var("CONTRACT_VERIFICATION_ON_DEMAND_CREATION_DATA_POLL_INTERVAL", "2s")
+
 config :explorer, Explorer.Visualize.Sol2uml,
   service_url: ConfigHelper.parse_url_env_var("MICROSERVICE_VISUALIZE_SOL2UML_URL"),
   enabled: ConfigHelper.parse_bool_env_var("MICROSERVICE_VISUALIZE_SOL2UML_ENABLED")
@@ -908,6 +920,15 @@ config :explorer, Explorer.Migrator.SanitizeIncorrectWETHTokenTransfers,
   timeout: ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_INCORRECT_WETH_TIMEOUT", "0s"),
   blocks_batch_size:
     ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_INCORRECT_WETH_BLOCKS_BATCH_SIZE", 10_000, min: 1)
+
+config :explorer, Explorer.Migrator.SanitizeErc404Tokens,
+  enabled: ConfigHelper.parse_bool_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_ENABLED", "false"),
+  batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_BATCH_SIZE", 1, min: 1),
+  concurrency: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_CONCURRENCY", 1, min: 1),
+  timeout: ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_TIMEOUT", "0s"),
+  rows_batch_size:
+    ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_ROWS_BATCH_SIZE", 1_000, min: 1),
+  from_block: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_FROM_BLOCK", 0, min: 0)
 
 config :explorer, Explorer.Migrator.SanitizeEip7708TokenTransfers,
   batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_BATCH_SIZE", 500, min: 1),
@@ -1122,8 +1143,19 @@ config :explorer, Explorer.Chain.Cache.ScamAddresses,
 
 config :explorer, Explorer.Chain.Cache.AddressTags, ttl: ConfigHelper.parse_time_env_var("CACHE_ADDRESS_TAGS_TTL", "5m")
 
+config :explorer, Explorer.Utility.AddressIdToAddressHash,
+  cache_max_size: ConfigHelper.parse_integer_env_var("CACHE_ADDRESS_ID_MAX_SIZE", 1_000_000, min: 0)
+
 rate_limiter_redis_url = ConfigHelper.parse_url_env_var("RATE_LIMITER_REDIS_URL")
 rate_limiter_redis_sentinel_urls = ConfigHelper.safe_get_env("RATE_LIMITER_REDIS_SENTINEL_URLS", "")
+
+rate_limiter_on_demand_config = [
+  time_interval_limit: ConfigHelper.parse_time_env_var("RATE_LIMITER_ON_DEMAND_TIME_INTERVAL", "5s"),
+  limit_by_ip: ConfigHelper.parse_integer_env_var("RATE_LIMITER_ON_DEMAND_LIMIT_BY_IP", 50),
+  exp_timeout_coeff: ConfigHelper.parse_integer_env_var("RATE_LIMITER_ON_DEMAND_EXPONENTIAL_TIMEOUT_COEFF", 100),
+  max_ban_interval: ConfigHelper.parse_time_env_var("RATE_LIMITER_ON_DEMAND_MAX_BAN_INTERVAL", "1h"),
+  limitation_period: ConfigHelper.parse_time_env_var("RATE_LIMITER_ON_DEMAND_LIMITATION_PERIOD", "1h")
+]
 
 config :explorer, Explorer.Utility.RateLimiter,
   storage: if(rate_limiter_redis_url || rate_limiter_redis_sentinel_urls != "", do: :redis, else: :ets),
@@ -1131,13 +1163,10 @@ config :explorer, Explorer.Utility.RateLimiter,
   redis_ssl: ConfigHelper.parse_bool_env_var("RATE_LIMITER_REDIS_SSL_ENABLED", "false"),
   redis_sentinel_urls: rate_limiter_redis_sentinel_urls,
   redis_sentinel_master_name: ConfigHelper.safe_get_env("RATE_LIMITER_REDIS_SENTINEL_MASTER_NAME", ""),
-  on_demand: [
-    time_interval_limit: ConfigHelper.parse_time_env_var("RATE_LIMITER_ON_DEMAND_TIME_INTERVAL", "5s"),
-    limit_by_ip: ConfigHelper.parse_integer_env_var("RATE_LIMITER_ON_DEMAND_LIMIT_BY_IP", 50),
-    exp_timeout_coeff: ConfigHelper.parse_integer_env_var("RATE_LIMITER_ON_DEMAND_EXPONENTIAL_TIMEOUT_COEFF", 100),
-    max_ban_interval: ConfigHelper.parse_time_env_var("RATE_LIMITER_ON_DEMAND_MAX_BAN_INTERVAL", "1h"),
-    limitation_period: ConfigHelper.parse_time_env_var("RATE_LIMITER_ON_DEMAND_LIMITATION_PERIOD", "1h")
-  ],
+  on_demand: rate_limiter_on_demand_config,
+  # Burn address balance backfill from the token detail endpoint: same limits as
+  # `on_demand`, counted separately so it does not consume that budget
+  on_demand_burn_address_balances: rate_limiter_on_demand_config,
   hammer_backend_module:
     if(rate_limiter_redis_url || rate_limiter_redis_sentinel_urls != "",
       do: Explorer.Utility.Hammer.Redis,
@@ -1250,7 +1279,6 @@ superchain_config_file_path =
 config :indexer,
   block_transformer: ConfigHelper.block_transformer(),
   chain_id: System.get_env("CHAIN_ID"),
-  metadata_updater_milliseconds_interval: ConfigHelper.parse_time_env_var("TOKEN_METADATA_UPDATE_INTERVAL", "48h"),
   block_ranges: block_ranges,
   first_block: first_block,
   last_block: last_block,
@@ -1370,6 +1398,9 @@ config :indexer, Indexer.Fetcher.OnDemand.CoinBalance,
 config :indexer, Indexer.Fetcher.OnDemand.ContractCode,
   threshold: ConfigHelper.parse_time_env_var("CONTRACT_CODE_ON_DEMAND_FETCHER_THRESHOLD", "5s")
 
+config :indexer, Indexer.Fetcher.OnDemand.ContractCreator.Supervisor,
+  disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_CONTRACT_CREATOR_ON_DEMAND_FETCHER")
+
 config :indexer, Indexer.Fetcher.OnDemand.TokenInstanceMetadataRefetch,
   threshold: ConfigHelper.parse_time_env_var("TOKEN_INSTANCE_METADATA_REFETCH_ON_DEMAND_FETCHER_THRESHOLD", "5s")
 
@@ -1405,14 +1436,21 @@ config :indexer, Indexer.Fetcher.CoinBalance.Realtime.Supervisor, disabled?: dis
 config :indexer, Indexer.Fetcher.TokenUpdater.Supervisor,
   disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_CATALOGED_TOKEN_UPDATER_FETCHER")
 
+config :indexer, Indexer.Fetcher.TokenUpdater,
+  metadata_updater_milliseconds_interval: ConfigHelper.parse_time_env_var("TOKEN_METADATA_UPDATE_INTERVAL", "48h")
+
 config :indexer, Indexer.Fetcher.TokenTotalSupplyUpdater,
-  disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_CATALOGED_TOKEN_UPDATER_FETCHER")
+  disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_CATALOGED_TOKEN_UPDATER_FETCHER"),
+  batch_size: ConfigHelper.parse_integer_env_var("INDEXER_TOKEN_TOTAL_SUPPLY_UPDATER_BATCH_SIZE", 50, min: 1)
 
 config :indexer, Indexer.Fetcher.TokenUIMultiplierUpdater,
   disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_TOKEN_UI_MULTIPLIER_UPDATER_FETCHER")
 
 config :indexer, Indexer.Fetcher.TokenCountersUpdater.Supervisor,
   disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_CATALOGED_TOKEN_UPDATER_FETCHER")
+
+config :indexer, Indexer.Fetcher.CoinBalance.Compactor.Supervisor,
+  disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_COIN_BALANCES_COMPACTOR")
 
 config :indexer, Indexer.Fetcher.EmptyBlocksSanitizer.Supervisor,
   disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_EMPTY_BLOCKS_SANITIZER")
@@ -1484,6 +1522,14 @@ config :indexer, Indexer.Fetcher.EmptyBlocksSanitizer,
   batch_size: ConfigHelper.parse_integer_env_var("INDEXER_EMPTY_BLOCKS_SANITIZER_BATCH_SIZE", 10),
   interval: ConfigHelper.parse_time_env_var("INDEXER_EMPTY_BLOCKS_SANITIZER_INTERVAL", "10s"),
   head_offset: ConfigHelper.parse_integer_env_var("INDEXER_EMPTY_BLOCKS_SANITIZER_HEAD_OFFSET", 1000)
+
+config :indexer, Indexer.Fetcher.CoinBalance.Compactor,
+  batch_size: ConfigHelper.parse_integer_env_var("INDEXER_COIN_BALANCES_COMPACTOR_BATCH_SIZE", 100, min: 1),
+  interval: ConfigHelper.parse_time_env_var("INDEXER_COIN_BALANCES_COMPACTOR_INTERVAL", "100ms"),
+  # The offset cannot go below 1000 blocks: the blocks next to the chain head are still being imported, and a head
+  # block that failed to import gets into `missing_block_ranges` only with the next forward scan of the missing
+  # ranges collector, a minute later. 1000 blocks cover that minute down to a block time of about 60 ms.
+  head_offset: ConfigHelper.parse_integer_env_var("INDEXER_COIN_BALANCES_COMPACTOR_HEAD_OFFSET", 1000, min: 1000)
 
 config :indexer, Indexer.Block.Realtime.Fetcher,
   max_gap: ConfigHelper.parse_integer_env_var("INDEXER_REALTIME_FETCHER_MAX_GAP", 1_000),
@@ -1644,19 +1690,6 @@ config :indexer, Indexer.Fetcher.Optimism.WithdrawalEvent.Supervisor, enabled: C
 config :indexer, Indexer.Fetcher.Optimism.EIP1559ConfigUpdate.Supervisor,
   disabled?: ConfigHelper.chain_type() != :optimism
 
-config :indexer, Indexer.Fetcher.Optimism.Interop.Message.Supervisor, disabled?: ConfigHelper.chain_type() != :optimism
-
-config :indexer, Indexer.Fetcher.Optimism.Interop.MessageFailed.Supervisor,
-  disabled?: ConfigHelper.chain_type() != :optimism
-
-config :indexer, Indexer.Fetcher.Optimism.Interop.MessageQueue.Supervisor,
-  disabled?: ConfigHelper.chain_type() != :optimism
-
-config :indexer, Indexer.Fetcher.Optimism.Interop.MultichainExport.Supervisor,
-  disabled?:
-    ConfigHelper.chain_type() != :optimism ||
-      ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_OPTIMISM_INTEROP_MULTICHAIN_EXPORT", "true")
-
 config :indexer, Indexer.Fetcher.Optimism,
   superchain_config_file_path: superchain_config_file_path,
   optimism_l1_rpc: System.get_env("INDEXER_OPTIMISM_L1_RPC"),
@@ -1700,21 +1733,6 @@ config :indexer, Indexer.Fetcher.Optimism.EIP1559ConfigUpdate,
   chunk_size: ConfigHelper.parse_integer_env_var("INDEXER_OPTIMISM_L2_HOLOCENE_BLOCKS_CHUNK_SIZE", 25),
   holocene_timestamp_l2: ConfigHelper.parse_integer_or_nil_env_var("INDEXER_OPTIMISM_L2_HOLOCENE_TIMESTAMP"),
   jovian_timestamp_l2: ConfigHelper.parse_integer_or_nil_env_var("INDEXER_OPTIMISM_L2_JOVIAN_TIMESTAMP")
-
-config :indexer, Indexer.Fetcher.Optimism.Interop.Message,
-  start_block: ConfigHelper.parse_integer_or_nil_env_var("INDEXER_OPTIMISM_L2_INTEROP_START_BLOCK"),
-  blocks_chunk_size: ConfigHelper.parse_integer_env_var("INDEXER_OPTIMISM_L2_INTEROP_BLOCKS_CHUNK_SIZE", 4)
-
-config :indexer, Indexer.Fetcher.Optimism.Interop.MessageQueue,
-  chainscout_api_url: ConfigHelper.parse_url_env_var("INDEXER_OPTIMISM_CHAINSCOUT_API_URL", nil, true),
-  chainscout_fallback_map: ConfigHelper.parse_json_env_var("INDEXER_OPTIMISM_CHAINSCOUT_FALLBACK_MAP"),
-  private_key: System.get_env("INDEXER_OPTIMISM_INTEROP_PRIVATE_KEY", ""),
-  connect_timeout: ConfigHelper.parse_integer_env_var("INDEXER_OPTIMISM_INTEROP_CONNECT_TIMEOUT", 8),
-  recv_timeout: ConfigHelper.parse_integer_env_var("INDEXER_OPTIMISM_INTEROP_RECV_TIMEOUT", 10),
-  export_expiration: ConfigHelper.parse_integer_env_var("INDEXER_OPTIMISM_INTEROP_EXPORT_EXPIRATION_DAYS", 10)
-
-config :indexer, Indexer.Fetcher.Optimism.Interop.MultichainExport,
-  batch_size: ConfigHelper.parse_integer_env_var("INDEXER_OPTIMISM_MULTICHAIN_BATCH_SIZE", 100)
 
 config :indexer, Indexer.Fetcher.Optimism.OperatorFee,
   concurrency: ConfigHelper.parse_integer_env_var("INDEXER_OPTIMISM_OPERATOR_FEE_QUEUE_CONCURRENCY", 3),

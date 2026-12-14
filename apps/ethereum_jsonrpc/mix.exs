@@ -19,8 +19,9 @@ defmodule EthereumJSONRPC.MixProject do
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       lockfile: "../../mix.lock",
+      package: package(),
       start_permanent: Mix.env() == :prod,
-      version: "12.1.0"
+      version: "12.2.0"
     ]
   end
 
@@ -83,12 +84,20 @@ defmodule EthereumJSONRPC.MixProject do
       # `:verify_fun` for `Socket.Web.connect`
       {:ssl_verify_fun, "~> 1.1"},
       # `EthereumJSONRPC.WebSocket`
-      {:decimal, "~> 2.0"},
+      {:decimal, "~> 3.0"},
       {:decorator, "~> 1.4"},
       {:hackney, "~> 4.0"},
       {:poolboy, "~> 1.5.2"},
       {:utils, in_umbrella: true},
       {:websockex, "~> 0.5.0"}
+    ]
+  end
+
+  defp package do
+    [
+      maintainers: ["Blockscout"],
+      licenses: ["Blockscout Software Licence"],
+      links: %{"GitHub" => "https://github.com/blockscout/blockscout"}
     ]
   end
 end

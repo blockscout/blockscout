@@ -21,7 +21,7 @@ defmodule Explorer.Mixfile do
       lockfile: "../../mix.lock",
       package: package(),
       start_permanent: Mix.env() == :prod,
-      version: "12.1.0",
+      version: "12.2.0",
       elixirc_options: [
         no_warn_undefined: [
           BlockScoutWeb.Routers.WebRouter.Helpers,
@@ -76,7 +76,7 @@ defmodule Explorer.Mixfile do
       {:comeonin, "~> 5.3"},
       # For Absinthe to load data in batches
       {:dataloader, "~> 2.0.0"},
-      {:decimal, "~> 2.0"},
+      {:decimal, "~> 3.0"},
       {:dialyxir, "~> 1.1", only: [:dev, :test], runtime: false},
       # `override: true` for `ex_machina` compatibility
       {:ecto, "~> 3.3", override: true},

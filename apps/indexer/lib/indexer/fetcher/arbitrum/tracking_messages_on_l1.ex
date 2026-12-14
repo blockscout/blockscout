@@ -55,11 +55,12 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingMessagesOnL1 do
 
   use Indexer.Fetcher, restart: :permanent
 
-  import Indexer.Fetcher.Arbitrum.Utils.Logging, only: [log_info: 1, log_warning: 1]
+  import Indexer.Fetcher.Arbitrum.Utils.Logging, only: [log_info: 1]
 
   alias EthereumJSONRPC.Arbitrum, as: ArbitrumRpc
   alias Indexer.BufferedTask
   alias Indexer.Fetcher.Arbitrum.Utils.Db.Messages, as: DbMessages
+  alias Indexer.Fetcher.Arbitrum.Utils.Helper, as: ArbitrumHelper
   alias Indexer.Fetcher.Arbitrum.Utils.Rpc
   alias Indexer.Fetcher.Arbitrum.Workers.NewMessagesToL2
   alias Indexer.Helper, as: IndexerHelper
@@ -75,9 +76,6 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingMessagesOnL1 do
   @max_concurrency 1
   # Process one task per batch
   @max_batch_size 1
-
-  # 10 minutes cooldown interval for failed tasks
-  @cooldown_interval :timer.minutes(10)
 
   # Catchup task (historical messages discovery) needs to run as quickly as possible
   # since it is only needed when indexing a rollup chain that already has many blocks.
@@ -215,49 +213,9 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingMessagesOnL1 do
     {:ok, updated_state}
   end
 
-  # Executes or returns a task back to the queue based on its timeout and failure threshold.
-  #
-  # The function evaluates three conditions in sequence:
-  # 1. Whether the task's timeout has elapsed (current time >= timeout)
-  # 2. Whether the task hasn't exceeded the failure threshold or is an initial task (timeout == 0)
-  #
-  # If all conditions are met, executes the appropriate task runner. Otherwise:
-  # - If timeout hasn't elapsed: Returns the task to the queue with the same timeout
-  # - If failure threshold exceeded: Applies a 10-minute cooldown and reschedules
-  #
-  # ## Parameters
-  # - `timeout`: Unix timestamp in milliseconds when the task should execute
-  # - `task_tag`: Atom identifying the type of task to run
-  # - `state`: Current state containing configuration and intervals
-  #
-  # ## Returns
-  # - `{:ok, state}` on successful execution
-  # - `{:retry, [{timeout, task_tag}], state}` when task needs to be rescheduled
-  def run([{timeout, task_tag}], state) do
-    now = DateTime.to_unix(DateTime.utc_now(), :millisecond)
-
-    with {:timeout_elapsed, true} <- {:timeout_elapsed, timeout <= now},
-         {:threshold_ok, true} <- {:threshold_ok, now - timeout <= state.config.failure_interval_threshold},
-         {:runner_defined, runner} when not is_nil(runner) <- {:runner_defined, Map.get(task_runners(), task_tag)} do
-      runner.(state)
-    else
-      {:timeout_elapsed, false} ->
-        {:retry, [{timeout, task_tag}], state}
-
-      {:threshold_ok, false} ->
-        new_timeout = now + @cooldown_interval
-
-        log_warning(
-          "Task #{task_tag} has been failing abnormally, applying cooldown for #{div(@cooldown_interval, 1000)} seconds"
-        )
-
-        {:retry, [{new_timeout, task_tag}], state}
-
-      {:runner_defined, nil} ->
-        log_warning("Unknown task type: #{inspect(task_tag)}")
-        {:ok, state}
-    end
-  end
+  # Executes the task or returns it back to the queue based on its timeout and
+  # failure threshold, see `ArbitrumHelper.run_scheduled_task/3`.
+  def run([task], state), do: ArbitrumHelper.run_scheduled_task(task, task_runners(), state)
 
   defp task_runners do
     %{

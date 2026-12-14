@@ -140,10 +140,6 @@ defmodule BlockScoutWeb.Routers.ApiRouter do
 
     get("/smart-contracts/:address_hash_param", V2.ImportController, :try_to_search_contract)
     post("/smart-contracts/:address_hash_param/audit-reports", V2.ImportController, :import_audit_report)
-
-    if @chain_type == :optimism do
-      post("/optimism/interop/", V2.OptimismController, :interop_import)
-    end
   end
 
   scope "/v2", as: :api_v2 do
@@ -207,10 +203,6 @@ defmodule BlockScoutWeb.Routers.ApiRouter do
       get("/:transaction_hash_param/state-changes", V2.TransactionController, :state_changes)
       get("/:transaction_hash_param/summary", V2.TransactionController, :summary)
       get("/:transaction_hash_param/preview", V2.TransactionController, :preview)
-
-      chain_scope :neon do
-        get("/:transaction_hash_param/external-transactions", V2.TransactionController, :external_transactions)
-      end
 
       if @chain_type == :ethereum do
         get("/:transaction_hash_param/blobs", V2.TransactionController, :blobs)
@@ -328,10 +320,6 @@ defmodule BlockScoutWeb.Routers.ApiRouter do
         get("/withdrawals/count", V2.OptimismController, :withdrawals_count)
         get("/games", V2.OptimismController, :games)
         get("/games/count", V2.OptimismController, :games_count)
-        get("/interop/messages", V2.OptimismController, :interop_messages)
-        get("/interop/messages/count", V2.OptimismController, :interop_messages_count)
-        get("/interop/messages/:unique_id", V2.OptimismController, :interop_message)
-        get("/interop/public-key", V2.OptimismController, :interop_public_key)
       end
     end
 

@@ -1,0 +1,152 @@
+name: Publish DB schema
+
+# Generates the DB schema documentation with SchemaSpy from a fresh database,
+# which has all foreground (Ecto) and background (Explorer.Migrator.*) migrations applied,
+# and publishes it to the DB schema repository (served by GitHub Pages).
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version label for the commit message (e.g. 12.2.0). Defaults to the ref name.'
+        required: false
+        type: string
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-db-schema
+  cancel-in-progress: false
+
+env:
+  OTP_VERSION: '29.1.2'
+  ELIXIR_VERSION: '1.20.5'
+  # Background migrations are disabled in the test environment.
+  MIX_ENV: dev
+  # CHAIN_TYPE is intentionally not set: the schema of the default chain type is published.
+  DATABASE_URL: postgresql://postgres:postgres@localhost:5432/blockscout
+  # JSON RPC is never requested, since the database has no indexed data.
+  ETHEREUM_JSONRPC_HTTP_URL: http://localhost:8545
+  MIGRATION_HEAVY_INDEX_OPERATIONS_CHECK_INTERVAL: 1s
+  SCHEMASPY_IMAGE: schemaspy/schemaspy:7.0.2
+  DB_SCHEMA_REPOSITORY: blockscout/blockscout-db-schema
+
+jobs:
+  publish-db-schema:
+    name: Generate and publish DB schema
+    # Skip pre-releases (alpha, beta, rc).
+    if: github.event_name != 'release' || github.event.release.prerelease == false
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: blockscout
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 5432:5432
+    steps:
+      - name: Validate required secrets
+        env:
+          DB_SCHEMA_PAT: ${{ secrets.DB_SCHEMA_PAT }}
+        run: |
+          if [ -z "$DB_SCHEMA_PAT" ]; then
+            echo "Error: DB_SCHEMA_PAT secret is not set"
+            exit 1
+          fi
+
+      - name: Resolve version
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "$EVENT_NAME" = "release" ]; then
+            raw="$RELEASE_TAG"
+          else
+            raw="${INPUT_VERSION:-$REF_NAME}"
+          fi
+          echo "VERSION=${raw#[vV]}" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@v5
+
+      - uses: erlef/setup-beam@v1
+        with:
+          otp-version: ${{ env.OTP_VERSION }}
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://cdn.jsdelivr.net/hex
+
+      - name: Restore Mix Deps Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: ${{ runner.os }}-${{ env.ELIXIR_VERSION }}-${{ env.OTP_VERSION }}-${{ env.MIX_ENV }}-db-schema-mixlockhash-${{ hashFiles('mix.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ env.ELIXIR_VERSION }}-${{ env.OTP_VERSION }}-${{ env.MIX_ENV }}-db-schema-
+
+      - name: Get dependencies and compile
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+          mix deps.get
+          mix compile
+
+      - name: Run foreground migrations
+        run: mix ecto.migrate
+
+      - name: Run background migrations
+        run: mix run --no-start .github/scripts/run-background-migrations.exs
+
+      - name: Generate DB schema with SchemaSpy
+        run: |
+          mkdir -p schemaspy-output
+          # SchemaSpy container runs as a non-root user.
+          chmod 777 schemaspy-output
+          docker run --rm --network host \
+            -v "$PWD/schemaspy-output:/output" \
+            "$SCHEMASPY_IMAGE" \
+            -t pgsql11 -host localhost -port 5432 \
+            -db blockscout -s public -u postgres -p postgres
+          test -f schemaspy-output/index.html
+
+      - name: Checkout DB schema repository
+        uses: actions/checkout@v5
+        with:
+          repository: ${{ env.DB_SCHEMA_REPOSITORY }}
+          token: ${{ secrets.DB_SCHEMA_PAT }}
+          path: db-schema
+
+      - name: Commit and push DB schema
+        run: |
+          rsync -a --delete \
+            --exclude .git \
+            --exclude README.md \
+            --exclude LICENSE \
+            --exclude .gitignore \
+            schemaspy-output/ db-schema/
+
+          cd db-schema
+          git config --local user.email "github-actions[bot]@users.noreply.github.com"
+          git config --local user.name "github-actions[bot]"
+          git add -A
+
+          if git diff --staged --quiet; then
+            echo "No changes to commit"
+          else
+            git commit -m "${VERSION} Blockscout DB schema"
+            git push
+          fi

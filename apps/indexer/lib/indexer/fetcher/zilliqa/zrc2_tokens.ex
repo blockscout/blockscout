@@ -39,7 +39,7 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
   require Logger
 
   import Ecto.Query
-  import Explorer.Helper, only: [decode_data: 2]
+  import Explorer.Helper, only: [decode_data: 2, string_to_decimal!: 1]
 
   import Indexer.Block.Fetcher,
     only: [
@@ -277,13 +277,13 @@ defmodule Indexer.Fetcher.Zilliqa.Zrc2Tokens do
           try do
             cond do
               first_topic in [@zrc2_transfer_success_event, @zrc2_transfer_from_success_event] ->
-                {params.sender, params.recipient, Decimal.new(params.amount)}
+                {params.sender, params.recipient, string_to_decimal!(params.amount)}
 
               first_topic == @zrc2_minted_event ->
-                {SmartContract.burn_address_hash_string(), params.recipient, Decimal.new(params.amount)}
+                {SmartContract.burn_address_hash_string(), params.recipient, string_to_decimal!(params.amount)}
 
               first_topic == @zrc2_burnt_event ->
-                {params.burn_account, SmartContract.burn_address_hash_string(), Decimal.new(params.amount)}
+                {params.burn_account, SmartContract.burn_address_hash_string(), string_to_decimal!(params.amount)}
             end
           rescue
             _ ->

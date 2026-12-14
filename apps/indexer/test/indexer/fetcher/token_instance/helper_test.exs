@@ -732,7 +732,7 @@ defmodule Indexer.Fetcher.TokenInstance.HelperTest do
       assert Helper.determine_media_type("data:application/json;base64,abc") == ""
     end
 
-    test "determines MIME type from file extension", %{bypass: bypass} do
+    test "determines MIME type from file extension" do
       assert Helper.determine_media_type("https://example.com/image.png") == "image/png"
     end
 

@@ -36,7 +36,7 @@ defmodule Indexer.Temporary.UnclesWithoutIndex do
 
     if !state do
       raise ArgumentError,
-            ":json_rpc_named_arguments must be provided to `#{__MODULE__}.child_spec " <>
+            ":json_rpc_named_arguments must be provided to '#{__MODULE__}.child_spec' " <>
               "to allow for json_rpc calls when running."
     end
 
@@ -78,7 +78,7 @@ defmodule Indexer.Temporary.UnclesWithoutIndex do
 
     Logger.debug("fetching")
 
-    case EthereumJSONRPC.fetch_blocks_by_hash(hashes, json_rpc_named_arguments) do
+    case EthereumJSONRPC.fetch_blocks_by_hash(hashes, json_rpc_named_arguments, false) do
       {:ok, blocks} ->
         run_blocks(blocks, hashes)
 

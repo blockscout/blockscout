@@ -241,6 +241,50 @@ defmodule Explorer.Chain.LogTest do
     end
   end
 
+  describe "fetch_logs_by_transactions_and_first_topic/3" do
+    test "returns one log per transaction, whatever the storage format of the log" do
+      set_fill_logs_optimized_fields_migration_started()
+
+      block = insert(:block)
+
+      [optimized, legacy, without_log] =
+        for index <- 0..2, do: :transaction |> insert() |> with_block(block, index: index)
+
+      pending = insert(:transaction)
+      %Address{hash: address_hash} = address = insert(:address)
+      first_topic = topic(@first_topic_hex_string_1)
+      data = %Data{bytes: <<1, 2, 3>>}
+
+      insert_optimized_log(optimized, address, first_topic, data)
+
+      for index <- 10..11 do
+        insert(:log,
+          transaction: legacy,
+          block: block,
+          block_number: block.number,
+          index: index,
+          first_topic: first_topic
+        )
+      end
+
+      insert(:log, transaction: without_log, block: block, block_number: block.number, index: 20)
+
+      logs =
+        Log.fetch_logs_by_transactions_and_first_topic([optimized, legacy, without_log, pending], first_topic,
+          api?: true
+        )
+
+      assert Enum.sort(Map.keys(logs)) == Enum.sort([optimized.hash, legacy.hash])
+      assert %Log{address_hash: ^address_hash, first_topic: ^first_topic, data: ^data} = logs[optimized.hash]
+      assert %Log{index: 10, first_topic: ^first_topic} = logs[legacy.hash]
+    end
+
+    test "makes no query for pending transactions" do
+      assert %{} ==
+               Log.fetch_logs_by_transactions_and_first_topic([insert(:transaction)], topic(@first_topic_hex_string_1))
+    end
+  end
+
   describe "fetch_log_by_transaction_and_first_topic/3" do
     test "restores the fields of a log stored in the optimized format" do
       # logs without `first_topic` are found by `first_topic_id` only once the migration is started

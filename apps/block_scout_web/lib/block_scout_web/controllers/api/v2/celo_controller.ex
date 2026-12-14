@@ -3,7 +3,7 @@ defmodule BlockScoutWeb.API.V2.CeloController do
   use BlockScoutWeb, :controller
   use OpenApiSpex.ControllerSpecs
 
-  import Explorer.Helper, only: [safe_parse_non_negative_integer: 1]
+  import Explorer.Helper, only: [parse_decimal: 1, safe_parse_non_negative_integer: 1]
 
   import BlockScoutWeb.Chain,
     only: [
@@ -237,7 +237,7 @@ defmodule BlockScoutWeb.API.V2.CeloController do
          when is_binary(amount_string) and
                 is_binary(account_address_hash_string) and
                 is_binary(associated_account_address_hash_string) <- params,
-         {amount, ""} <- Decimal.parse(amount_string),
+         {amount, ""} <- parse_decimal(amount_string),
          true <- Decimal.compare(amount, Decimal.new(0)) == :gt,
          {:ok, account_address_hash} <- Hash.Address.cast(account_address_hash_string),
          {:ok, associated_account_address_hash} <-

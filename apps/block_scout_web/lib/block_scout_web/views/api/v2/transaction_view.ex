@@ -634,7 +634,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
       "token_transfers" => token_transfers(transaction.token_transfers, conn, single_transaction?),
       "token_transfers_overflow" => token_transfers_overflow(transaction.token_transfers, single_transaction?),
       "exchange_rate" => Market.get_coin_exchange_rate().fiat_value,
-      "historic_exchange_rate" => historic_exchange_rate(block_timestamp, historic_exchange_rates),
+      "historic_exchange_rate" => Helper.historic_exchange_rate(block_timestamp, historic_exchange_rates),
       "method" => Transaction.method_name(transaction, decoded_input),
       "transaction_types" => transaction_types(transaction),
       "transaction_tag" =>
@@ -1134,46 +1134,9 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
   end
 
   defp historic_exchange_rates(transactions) do
-    cutoff = DateTime.shift(DateTime.utc_now(), day: -1)
-
-    dates =
-      transactions
-      |> Enum.flat_map(&historic_exchange_rate_dates(&1, cutoff))
-      |> Enum.uniq()
-
-    Market.get_coin_exchange_rates_at_dates(dates, @api_true)
-  end
-
-  defp historic_exchange_rate_dates(%Transaction{} = transaction, cutoff) do
-    transaction
-    |> block_timestamp()
-    |> historic_exchange_rate_dates(cutoff)
-  end
-
-  defp historic_exchange_rate_dates(%DateTime{} = timestamp, cutoff) do
-    if DateTime.before?(timestamp, cutoff), do: [DateTime.to_date(timestamp)], else: []
-  end
-
-  defp historic_exchange_rate_dates(_, _cutoff), do: []
-
-  defp historic_exchange_rate(block_timestamp, nil), do: historic_exchange_rate(block_timestamp)
-  defp historic_exchange_rate(nil, _historic_exchange_rates), do: nil
-
-  defp historic_exchange_rate(block_timestamp, historic_exchange_rates) do
-    historic_exchange_rates
-    |> Map.get(DateTime.to_date(block_timestamp))
-    |> case do
-      %{fiat_value: fiat_value} -> fiat_value
-      nil -> nil
-    end
-  end
-
-  defp historic_exchange_rate(nil), do: nil
-
-  defp historic_exchange_rate(block_timestamp) do
-    if DateTime.before?(block_timestamp, DateTime.shift(DateTime.utc_now(), day: -1)) do
-      Market.get_coin_exchange_rate_at_date(block_timestamp, @api_true).fiat_value
-    end
+    transactions
+    |> Enum.map(&block_timestamp/1)
+    |> Helper.historic_exchange_rates()
   end
 
   defp with_chain_type_transformations(transactions) do

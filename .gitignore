@@ -65,6 +65,7 @@ dump.rdb
 .elixir_ls
 .claude/settings.local.json
 .claude/commands/review-pr.md
+.claude/commands/generate-pr-title-description.md
 
 **.dec**
 

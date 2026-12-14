@@ -581,7 +581,7 @@ defmodule Explorer.Chain.Transaction do
       iex> changeset.valid?
       true
 
-  A collated transaction MUST have an `index` so its position in the `block` is known and the `cumulative_gas_used` and
+  A collated transaction MUST have an `index` so its position in the `block` is known and the `cumulative_gas_used`,
   `gas_used` to know its fees.
 
   Post-Byzantium, the status must be present when a block is collated.
@@ -2053,6 +2053,49 @@ defmodule Explorer.Chain.Transaction do
   end
 
   @doc """
+  Sets the `has_token_transfers` field of already loaded transactions.
+
+  Does for a list of structs what `put_has_token_transfers_to_transaction/3`
+  does for a query: a single query checks which of the transactions have at
+  least one token transfer, and it stops at the first transfer of a
+  transaction, so its cost does not depend on the number of transfers. Use it
+  where only the fact is needed (the `token_transfer` transaction type of the
+  list items), instead of preloading `:token_transfers`.
+
+  Pending transactions have no token transfers and are not queried.
+
+  ## Parameters
+  - `transactions`: The transactions to set the field of.
+
+  ## Returns
+  - The transactions in the same order, with `has_token_transfers` set.
+  """
+  @spec put_has_token_transfers([t()]) :: [t()]
+  def put_has_token_transfers(transactions) do
+    hashes_with_token_transfers =
+      case for %{block_number: block_number, hash: hash} <- transactions, not is_nil(block_number), do: hash do
+        [] ->
+          MapSet.new()
+
+        collated_hashes ->
+          __MODULE__
+          |> where([transaction], transaction.hash in ^collated_hashes)
+          |> where(
+            [transaction],
+            fragment(
+              "(SELECT transaction_hash FROM token_transfers WHERE transaction_hash = ? LIMIT 1) IS NOT NULL",
+              transaction.hash
+            )
+          )
+          |> select([transaction], transaction.hash)
+          |> Repo.all()
+          |> MapSet.new()
+      end
+
+    Enum.map(transactions, &%{&1 | has_token_transfers: MapSet.member?(hashes_with_token_transfers, &1.hash)})
+  end
+
+  @doc """
   Return the dynamic that calculates the fee for transactions.
   """
   @spec dynamic_fee :: Ecto.Query.dynamic_expr()
@@ -2381,6 +2424,12 @@ defmodule Explorer.Chain.Transaction do
   A transaction whose `signed_authorizations` are already loaded is returned
   as is.
 
+  A pending transaction always gets an empty list, also when its
+  `signed_authorizations` are already loaded. The pending transaction fetcher
+  does not import authorizations, so only a transaction that became pending
+  after a reorg has rows in the DB. The `status` of these rows belongs to the
+  block that lost consensus.
+
   ## Parameters
   - `transaction`: The transaction to preload.
   - `options`: Keyword list with `api?` used to pick the replica repo.
@@ -2389,6 +2438,10 @@ defmodule Explorer.Chain.Transaction do
   - The transaction with `signed_authorizations` loaded (or set to `[]`).
   """
   @spec preload_signed_authorizations(t(), Keyword.t()) :: t()
+  def preload_signed_authorizations(%__MODULE__{block_hash: nil} = transaction, _options) do
+    %{transaction | signed_authorizations: []}
+  end
+
   def preload_signed_authorizations(%__MODULE__{signed_authorizations: signed_authorizations} = transaction, _options)
       when is_list(signed_authorizations) do
     transaction
