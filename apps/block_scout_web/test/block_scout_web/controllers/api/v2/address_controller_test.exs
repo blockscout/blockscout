@@ -6319,7 +6319,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
   end
 
   if @chain_identity == {:optimism, :celo} do
-    describe "/addresses/{address_hash}/election-rewards" do
+    describe "/addresses/{address_hash}/celo/election-rewards" do
       setup do
         celo_token = insert(:token)
         usd_token = insert(:token)
