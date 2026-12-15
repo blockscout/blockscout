@@ -7,6 +7,10 @@ defmodule BlockScoutWeb.Plug.GraphQLSchemaIntrospection do
   This plug intercepts GraphQL introspection queries and returns a cached JSON
   response of the schema, avoiding the need to recompute the introspection
   result for each request.
+
+  The query is recognized by the `IntrospectionQuery` operation name. GraphiQL does
+  not send the `operationName` parameter, so without it the name is taken from the
+  query itself.
   """
   import Plug.Conn
   alias Absinthe.Schema
@@ -21,15 +25,20 @@ defmodule BlockScoutWeb.Plug.GraphQLSchemaIntrospection do
   def init(opts), do: opts
 
   def call(conn, _opts) do
-    case conn.params["operationName"] do
-      "IntrospectionQuery" ->
-        conn
-        |> put_resp_content_type("application/json")
-        |> send_resp(200, @introspection_json)
-        |> halt()
-
-      _ ->
-        conn
+    if introspection_query?(conn.params) do
+      conn
+      |> put_resp_content_type("application/json")
+      |> send_resp(200, @introspection_json)
+      |> halt()
+    else
+      conn
     end
   end
+
+  defp introspection_query?(%{"operationName" => name}) when name not in [nil, ""], do: name == "IntrospectionQuery"
+
+  defp introspection_query?(%{"query" => query}) when is_binary(query),
+    do: query =~ ~r/\A\s*query\s+IntrospectionQuery\b/
+
+  defp introspection_query?(_params), do: false
 end

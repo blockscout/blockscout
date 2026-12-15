@@ -116,7 +116,8 @@ defmodule Explorer.GraphQL do
   @doc """
   Returns a query to fetch token transfers for a token contract address hash.
 
-  Orders token transfers by descending block number.
+  Orders token transfers by descending block number. Transfers without a transaction
+  are excluded.
   """
   @spec list_token_transfers_query(Hash.t(), Keyword.t()) :: Ecto.Query.t()
   def list_token_transfers_query(
@@ -125,8 +126,8 @@ defmodule Explorer.GraphQL do
       ) do
     from(
       tt in TokenTransfer,
-      inner_join: t in assoc(tt, :transaction),
       where: tt.token_contract_address_hash == ^token_contract_address_hash,
+      where: not is_nil(tt.transaction_hash),
       order_by: [desc: tt.block_number, desc: tt.log_index]
     )
     |> Helper.maybe_hide_scam_addresses_for_token_transfers(options)

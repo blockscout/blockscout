@@ -268,6 +268,14 @@ defmodule Explorer.GraphQLTest do
       assert result == []
     end
 
+    test "does not join transactions" do
+      {sql, _params} = Repo.to_sql(:all, GraphQL.list_token_transfers_query(insert(:address).hash))
+
+      # The join would cost a lookup for every row skipped by OFFSET.
+      refute sql =~ ~s("transactions")
+      assert sql =~ ~s("transaction_hash" IS NULL)
+    end
+
     test "returns all expected token transfer fields" do
       transaction = insert(:transaction)
       token_transfer = insert(:token_transfer, transaction: transaction)

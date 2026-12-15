@@ -10,6 +10,7 @@ defmodule BlockScoutWeb.GraphQL.Schema do
   alias Absinthe.Plugin, as: AbsinthePlugin
 
   alias BlockScoutWeb.GraphQL.Middleware.ApiEnabled, as: ApiEnabledMiddleware
+  alias BlockScoutWeb.GraphQL.Middleware.PaginationLimit, as: PaginationLimitMiddleware
 
   alias BlockScoutWeb.GraphQL.Resolvers.{
     Address,
@@ -141,7 +142,7 @@ defmodule BlockScoutWeb.GraphQL.Schema do
   end
 
   def middleware(middleware, _field, _object) do
-    [ApiEnabledMiddleware | middleware]
+    [ApiEnabledMiddleware, PaginationLimitMiddleware | middleware]
   end
 
   def plugins do
