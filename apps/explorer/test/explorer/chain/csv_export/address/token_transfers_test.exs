@@ -180,5 +180,41 @@ defmodule Explorer.Chain.Address.TokenTransfersTest do
 
       assert Enum.count(result) == 400
     end
+
+    test "keeps the latest transfers of the period when cut by the export limit" do
+      original_limit = Application.get_env(:explorer, :csv_export_limit)
+      Application.put_env(:explorer, :csv_export_limit, 2)
+      on_exit(fn -> Application.put_env(:explorer, :csv_export_limit, original_limit) end)
+
+      address = insert(:address)
+
+      [_oldest, middle, newest] =
+        Enum.map(1..3, fn _ ->
+          transaction =
+            :transaction
+            |> insert(from_address: address)
+            |> with_block()
+
+          insert(:token_transfer,
+            transaction: transaction,
+            from_address: address,
+            block_number: transaction.block_number
+          )
+        end)
+
+      {:ok, now} = DateTime.now("Etc/UTC")
+
+      from_period = DateTime.add(now, -1, :minute) |> DateTime.to_iso8601()
+      to_period = now |> DateTime.to_iso8601()
+
+      transaction_hashes =
+        address.hash
+        |> AddressTokenTransfersCsvExporter.export(from_period, to_period, [], nil, nil)
+        |> Enum.to_list()
+        |> Enum.drop(1)
+        |> Enum.map(&(&1 |> IO.iodata_to_binary() |> String.split(",") |> hd()))
+
+      assert transaction_hashes == [to_string(newest.transaction_hash), to_string(middle.transaction_hash)]
+    end
   end
 end
