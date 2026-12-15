@@ -139,5 +139,88 @@ defmodule Explorer.Chain.Address.CountersTest do
 
       assert %{logs: 4} = Counters.address_limited_counters(address.hash, [])
     end
+
+    test "estimates the internal transactions that are not stored by the address placeholders when their storage is disabled" do
+      put_internal_transactions_storage_disabled()
+
+      %{address: address, address_id: address_id} = insert_address_with_contract_creation()
+
+      insert(:deleted_internal_transactions_address_placeholder,
+        address_id: address_id,
+        block_number: 1,
+        count_tos: 2,
+        count_froms: 1
+      )
+
+      insert(:deleted_internal_transactions_address_placeholder,
+        address_id: address_id,
+        block_number: 2,
+        count_tos: 0,
+        count_froms: 3
+      )
+
+      # the stored contract creation and the internal transactions counted by the placeholders
+      assert %{internal_transactions: 7} = Counters.address_limited_counters(address.hash, [])
+    end
+
+    test "limits the internal transactions estimated by the address placeholders" do
+      put_internal_transactions_storage_disabled()
+
+      %{address: address, address_id: address_id} = insert_address_with_contract_creation()
+
+      for block_number <- 1..2 do
+        insert(:deleted_internal_transactions_address_placeholder,
+          address_id: address_id,
+          block_number: block_number,
+          count_tos: 30,
+          count_froms: 0
+        )
+      end
+
+      assert %{internal_transactions: 51} = Counters.address_limited_counters(address.hash, [])
+    end
+
+    test "counts only the stored internal transactions with their storage on" do
+      %{address: address, address_id: address_id} = insert_address_with_contract_creation()
+
+      # e.g. of zero-value calls deleted from the DB
+      insert(:deleted_internal_transactions_address_placeholder, address_id: address_id, block_number: 1)
+
+      assert %{internal_transactions: 1} = Counters.address_limited_counters(address.hash, [])
+    end
+  end
+
+  defp insert_address_with_contract_creation do
+    address = insert(:address)
+    %{address_id: address_id} = insert(:address_id_to_address_hash, address: address)
+    transaction = :transaction |> insert() |> with_block()
+
+    insert(:internal_transaction_create,
+      transaction: transaction,
+      index: 1,
+      block_number: transaction.block_number,
+      transaction_index: transaction.index,
+      from_address: address
+    )
+
+    %{address: address, address_id: address_id}
+  end
+
+  defp put_internal_transactions_storage_disabled do
+    initial_config = Application.get_env(:explorer, Explorer.Chain.InternalTransaction)
+
+    Application.put_env(
+      :explorer,
+      Explorer.Chain.InternalTransaction,
+      Keyword.merge(initial_config || [], storage_disabled?: true)
+    )
+
+    on_exit(fn ->
+      if is_nil(initial_config) do
+        Application.delete_env(:explorer, Explorer.Chain.InternalTransaction)
+      else
+        Application.put_env(:explorer, Explorer.Chain.InternalTransaction, initial_config)
+      end
+    end)
   end
 end

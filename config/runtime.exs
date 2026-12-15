@@ -655,6 +655,9 @@ config :explorer, Explorer.Chain.PendingOperationsHelper,
   internal_transactions_pending_head_tolerance:
     ConfigHelper.parse_integer_env_var("API_INTERNAL_TRANSACTIONS_PENDING_HEAD_TOLERANCE", 200, min: 0)
 
+config :explorer, Explorer.Chain.InternalTransaction,
+  storage_disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_INTERNAL_TRANSACTIONS_STORAGE")
+
 config :explorer, Explorer.Chain.Transaction,
   block_miner_gets_burnt_fees?: ConfigHelper.parse_bool_env_var("BLOCK_MINER_GETS_BURNT_FEES"),
   suave_bid_contracts: System.get_env("SUAVE_BID_CONTRACTS", ""),
@@ -1425,7 +1428,9 @@ config :indexer, Indexer.Fetcher.OnDemand.InternalTransaction,
   blocks_batch_size:
     ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_BLOCKS_BATCH_SIZE", 2, min: 1),
   transactions_batch_size:
-    ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_TRANSACTIONS_BATCH_SIZE", 20, min: 1)
+    ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_TRANSACTIONS_BATCH_SIZE", 20, min: 1),
+  latest_blocks_limit:
+    ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_LATEST_BLOCKS_LIMIT", 100, min: 1)
 
 disable_coin_balances_fetcher? = ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_ADDRESS_COIN_BALANCE_FETCHER")
 
