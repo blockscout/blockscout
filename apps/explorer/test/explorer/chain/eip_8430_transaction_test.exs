@@ -4,6 +4,27 @@ defmodule Explorer.Chain.EIP8430TransactionTest do
 
   alias Explorer.Chain.EIP8430Transaction
 
+  describe "clear_receipt_values_of_pending/2" do
+    test "removes the receipt values from the row of a pending transaction" do
+      row = build(:eip_8430_transaction, nonce_key: 5, committed_phases_count: 2)
+      assert row.resolved_payer_address_hash
+
+      assert %EIP8430Transaction{resolved_payer_address_hash: nil, committed_phases_count: nil} =
+               cleared = EIP8430Transaction.clear_receipt_values_of_pending(row, nil)
+
+      assert cleared.nonce_key == row.nonce_key
+      assert cleared.payer_type == row.payer_type
+      assert cleared.has_named_sender == row.has_named_sender
+    end
+
+    test "returns the row without change for a transaction that a block contains" do
+      row = build(:eip_8430_transaction, committed_phases_count: 2)
+      block = insert(:block)
+
+      assert EIP8430Transaction.clear_receipt_values_of_pending(row, block.hash) == row
+    end
+  end
+
   describe "transaction_hashes_to_nonce_keys/1" do
     test "returns an empty map for an empty list" do
       insert(:eip_8430_transaction, nonce_key: 5)
