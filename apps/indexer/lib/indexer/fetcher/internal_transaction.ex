@@ -23,7 +23,16 @@ defmodule Indexer.Fetcher.InternalTransaction do
 
   alias EthereumJSONRPC.Utility.RangesHelper
   alias Explorer.Chain
-  alias Explorer.Chain.{Block, Hash, PendingBlockOperation, PendingTransactionOperation, Transaction}
+
+  alias Explorer.Chain.{
+    Block,
+    Hash,
+    PendingBlockOperation,
+    PendingOperationsHelper,
+    PendingTransactionOperation,
+    Transaction
+  }
+
   alias Explorer.Chain.Cache.{Accounts, Blocks}
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Transform.{AddressCoinBalances, Addresses, AddressTokenBalances}
@@ -34,6 +43,10 @@ defmodule Indexer.Fetcher.InternalTransaction do
   @default_max_batch_size 10
   @default_max_concurrency 4
   @default_import_timeout :timer.minutes(4)
+
+  # Cosmos SDK based nodes (e.g. Cronos) fail to replay some successfully mined transactions with
+  # "rpc error: code = Internal desc = spendable balance 1basecro is smaller than 2basecro: insufficient funds"
+  @untraceable_transaction_error ~r/spendable balance \S+ is smaller than \S+: insufficient funds/
 
   @doc """
   Asynchronously fetches internal transactions.
@@ -155,20 +168,15 @@ defmodule Indexer.Fetcher.InternalTransaction do
         safe_import_internal_transaction(internal_transactions_params, filtered_data, data_type)
 
       {:error, reason} ->
-        Logger.error(
-          fn ->
-            [
-              "failed to fetch internal transactions for #{data_type} #{inspect(filtered_data)}: ",
-              Exception.format(:error, reason)
-            ]
-          end,
-          error_count: Enum.count(filtered_data)
-        )
+        case split_untraceable_transaction_errors(reason, data_type) do
+          {[], _} ->
+            handle_fetch_error(reason, filtered_data, data_type)
 
-        handle_not_found_transaction(reason)
-
-        # re-queue the de-duped entries
-        {:retry, filtered_data}
+          {untraceable_errors, other_errors} ->
+            filtered_data
+            |> complete_untraceable_transactions(untraceable_errors)
+            |> retry_traceable_transactions(other_errors, data_type)
+        end
 
       {:error, reason, stacktrace} ->
         Logger.error(
@@ -190,6 +198,65 @@ defmodule Indexer.Fetcher.InternalTransaction do
         :ok
     end
   end
+
+  defp handle_fetch_error(reason, data, data_type) do
+    Logger.error(
+      fn ->
+        [
+          "failed to fetch internal transactions for #{data_type} #{inspect(data)}: ",
+          Exception.format(:error, reason)
+        ]
+      end,
+      error_count: Enum.count(data)
+    )
+
+    handle_not_found_transaction(reason)
+
+    # re-queue the de-duped entries
+    {:retry, data}
+  end
+
+  # Only errors attributed to a transaction are considered, so a transaction is never completed because of
+  # the error of another one.
+  defp split_untraceable_transaction_errors(errors, :transaction_params) when is_list(errors) do
+    Enum.split_with(errors, fn
+      %{message: message, data: %{transaction_hash: _}} when is_binary(message) ->
+        String.match?(message, @untraceable_transaction_error)
+
+      _ ->
+        false
+    end)
+  end
+
+  defp split_untraceable_transaction_errors(reason, _data_type), do: {[], reason}
+
+  # The node fails to trace these transactions the same way every time, so their internal transactions are
+  # considered processed: the pending operations are deleted without importing anything. Returns the rest of
+  # the batch.
+  defp complete_untraceable_transactions(transactions, errors) do
+    untraceable_hashes = MapSet.new(errors, & &1.data.transaction_hash)
+
+    {untraceable_transactions, traceable_transactions} =
+      Enum.split_with(transactions, &MapSet.member?(untraceable_hashes, to_string(&1.hash)))
+
+    Logger.warning(fn ->
+      "Node is not able to trace transactions, considering their internal transactions processed: #{inspect(errors)}"
+    end)
+
+    untraceable_transactions
+    |> Enum.map(& &1.hash)
+    |> PendingOperationsHelper.delete_related_transaction_operations()
+
+    traceable_transactions
+  end
+
+  defp retry_traceable_transactions([], _errors, _data_type), do: :ok
+
+  # The traces of the rest of the batch were discarded together with the errors, so they are requested again.
+  defp retry_traceable_transactions(transactions, [], _data_type), do: {:retry, transactions}
+
+  defp retry_traceable_transactions(transactions, errors, data_type),
+    do: handle_fetch_error(errors, transactions, data_type)
 
   defp fetch_internal_transactions(block_numbers_or_transactions, json_rpc_named_arguments, data_type) do
     Logger.metadata(count: Enum.count(block_numbers_or_transactions))
