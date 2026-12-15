@@ -66,14 +66,16 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Batches.RollupEntities do
       total_blocks = length(required_blocks_numbers)
       log_debug("Identified #{total_blocks} rollup blocks")
 
-      if total_blocks > 1000 do
+      db_chunk_size = Map.get(rollup_rpc_config, :db_chunk_size, 1_000)
+
+      if total_blocks > db_chunk_size do
         log_warning(
-          "Unusually wide batch range detected: #{total_blocks} rollup blocks across batches. Fetching in bounded chunks..."
+          "Unusually wide batch range detected: #{total_blocks} rollup blocks across batches. Fetching in bounded chunks of #{db_chunk_size}..."
         )
       end
 
       {blocks_to_import_map, transactions_to_import_list} =
-        get_rollup_blocks_and_transactions_from_db(required_blocks_numbers, blocks_to_batches)
+        get_rollup_blocks_and_transactions_from_db(required_blocks_numbers, blocks_to_batches, db_chunk_size)
 
       # While it's not entirely aligned with data integrity principles to recover
       # rollup blocks and transactions from RPC that are not yet indexed, it's
@@ -146,24 +148,25 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Batches.RollupEntities do
   #     and batch number, ready for database import.
   @spec get_rollup_blocks_and_transactions_from_db(
           [non_neg_integer()],
-          %{non_neg_integer() => non_neg_integer()}
+          %{non_neg_integer() => non_neg_integer()},
+          pos_integer()
         ) :: {%{non_neg_integer() => Arbitrum.BatchBlock.to_import()}, [Arbitrum.BatchTransaction.to_import()]}
-  defp get_rollup_blocks_and_transactions_from_db(rollup_blocks_numbers, blocks_to_batches) do
+  defp get_rollup_blocks_and_transactions_from_db(rollup_blocks_numbers, blocks_to_batches, db_chunk_size) do
     rollup_blocks_numbers
-    |> DbCommon.rollup_blocks()
-    |> Enum.reduce({%{}, []}, fn block, {blocks_map, transactions_list} ->
-      batch_num = blocks_to_batches[block.number]
+    |> DbCommon.rollup_blocks_with_transactions_hashes(db_chunk_size)
+    |> Enum.reduce({%{}, []}, fn {block_number, tx_hashes}, {blocks_map, transactions_list} ->
+      batch_num = blocks_to_batches[block_number]
 
       updated_transactions_list =
-        block.transactions
-        |> Enum.reduce(transactions_list, fn transaction, acc ->
-          [%{transaction_hash: transaction.hash.bytes, batch_number: batch_num} | acc]
+        tx_hashes
+        |> Enum.reduce(transactions_list, fn tx_hash, acc ->
+          [%{transaction_hash: tx_hash.bytes, batch_number: batch_num} | acc]
         end)
 
       updated_blocks_map =
         blocks_map
-        |> Map.put(block.number, %{
-          block_number: block.number,
+        |> Map.put(block_number, %{
+          block_number: block_number,
           batch_number: batch_num
         })
 

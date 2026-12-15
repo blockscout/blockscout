@@ -277,9 +277,9 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Backfill do
   defp fetch_individual_receipts(block_number, json_rpc_named_arguments, chunk_size) do
     log_warning("Falling back to individual receipt fetching for block #{block_number}")
 
-    with [block] <- ArbitrumDbUtils.rollup_blocks([block_number]),
+    with {:ok, transactions} <- ArbitrumDbUtils.rollup_block_transactions_for_receipts(block_number),
          transaction_params when is_list(transaction_params) <-
-           Enum.map(block.transactions, fn tx ->
+           Enum.map(transactions, fn tx ->
              %{
                # defining the gas is required for the receipt to be fetched
                # but actually not used
@@ -288,10 +288,6 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Backfill do
              }
            end) do
       fetch_transaction_receipts_batch(transaction_params, chunk_size, json_rpc_named_arguments)
-    else
-      # It is assumed that this branch is unreachable, as there is a check for
-      # `indexed_blocks?` above in the stack
-      [] -> {:error, :block_not_found}
     end
   end
 

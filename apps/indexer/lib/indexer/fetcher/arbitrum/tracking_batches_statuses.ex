@@ -158,6 +158,7 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
     confirmation_batches_depth = config_tracker[:confirmation_batches_depth]
     new_batches_limit = config_tracker[:new_batches_limit]
     missing_batches_range = config_tracker[:missing_batches_range]
+    db_rollup_blocks_chunk_size = config_tracker[:db_rollup_blocks_chunk_size] || 1_000
     node_interface_address = config_tracker[:node_interface_contract]
 
     failure_interval_threshold =
@@ -189,7 +190,8 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
       },
       rollup_rpc: %{
         json_rpc_named_arguments: json_rpc_named_arguments,
-        chunk_size: rollup_chunk_size
+        chunk_size: rollup_chunk_size,
+        db_chunk_size: db_rollup_blocks_chunk_size
       },
       recheck_interval: recheck_interval,
       l1_rollup_address: l1_rollup_address,

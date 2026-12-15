@@ -52,22 +52,39 @@ defmodule Indexer.Fetcher.Arbitrum.Utils.Db.Common do
     BlockGeneralReader.timestamp_to_block_number(timestamp, :after, false, true)
   end
 
-  @default_db_chunk_size 500
+  @default_db_chunk_size 1_000
 
   @doc """
-    Retrieves full details of rollup blocks, including associated transactions, for each block number specified in the input list.
+    Retrieves rollup block numbers and their associated transaction hashes for each block
+    number specified in the input list.
 
     ## Parameters
-    - `list_of_block_numbers`: A list of block numbers for which full block details are to be retrieved.
-    - `chunk_size`: Optional maximum number of blocks per database query chunk. Defaults to 500.
+    - `list_of_block_numbers`: A list of block numbers to retrieve.
+    - `chunk_size`: Optional maximum number of blocks per database query chunk. Defaults to 1,000.
 
     ## Returns
-    - A list of `Explorer.Chain.Block` instances containing detailed information for each
-      block number in the input list. Returns an empty list if no blocks are found for the given numbers.
+    - A map from block number to a list of transaction hashes.
   """
-  @spec rollup_blocks([FullBlock.block_number()], pos_integer()) :: [FullBlock.t()]
-  def rollup_blocks(list_of_block_numbers, chunk_size \\ @default_db_chunk_size),
-    do: ArbitrumReader.rollup_blocks(list_of_block_numbers, chunk_size)
+  @spec rollup_blocks_with_transactions_hashes([FullBlock.block_number()], pos_integer()) :: %{
+          FullBlock.block_number() => [Explorer.Chain.Hash.Full.t()]
+        }
+  def rollup_blocks_with_transactions_hashes(list_of_block_numbers, chunk_size \\ @default_db_chunk_size),
+    do: ArbitrumReader.rollup_blocks_with_transactions_hashes(list_of_block_numbers, chunk_size)
+
+  @doc """
+    Retrieves transaction hashes and gas values for a single rollup block.
+
+    ## Parameters
+    - `block_number`: The rollup block number to query.
+
+    ## Returns
+    - `{:ok, transactions}` when the block exists.
+    - `{:error, :block_not_found}` when the block does not exist.
+  """
+  @spec rollup_block_transactions_for_receipts(FullBlock.block_number()) ::
+          {:ok, [%{hash: Explorer.Chain.Hash.Full.t(), gas: any()}]} | {:error, :block_not_found}
+  def rollup_block_transactions_for_receipts(block_number),
+    do: ArbitrumReader.rollup_block_transactions_for_receipts(block_number)
 
   @doc """
     Retrieves block numbers within a range that are missing Arbitrum-specific fields.
