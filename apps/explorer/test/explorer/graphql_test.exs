@@ -8,13 +8,13 @@ defmodule Explorer.GraphQLTest do
   alias Explorer.Chain.{Address, InternalTransaction}
   alias Explorer.Chain.Cache.ScamAddresses
 
-  describe "address_to_transactions_query/1" do
+  describe "address_to_transactions_query/4" do
     test "with address hash with zero transactions" do
       result =
         :address
         |> insert()
         |> Map.get(:hash)
-        |> GraphQL.address_to_transactions_query(:desc)
+        |> GraphQL.address_to_transactions_query(:desc, 50, 0)
         |> Repo.replica().all()
 
       assert result == []
@@ -27,7 +27,7 @@ defmodule Explorer.GraphQLTest do
 
       [found_transaction] =
         address_hash
-        |> GraphQL.address_to_transactions_query(:desc)
+        |> GraphQL.address_to_transactions_query(:desc, 50, 0)
         |> Repo.replica().all()
 
       assert found_transaction.hash == transaction.hash
@@ -40,7 +40,7 @@ defmodule Explorer.GraphQLTest do
 
       [found_transaction] =
         address_hash
-        |> GraphQL.address_to_transactions_query(:desc)
+        |> GraphQL.address_to_transactions_query(:desc, 50, 0)
         |> Repo.replica().all()
 
       assert found_transaction.hash == transaction.hash
@@ -53,7 +53,7 @@ defmodule Explorer.GraphQLTest do
 
       [found_transaction] =
         address_hash
-        |> GraphQL.address_to_transactions_query(:desc)
+        |> GraphQL.address_to_transactions_query(:desc, 50, 0)
         |> Repo.replica().all()
 
       assert found_transaction.hash == transaction.hash
@@ -80,7 +80,7 @@ defmodule Explorer.GraphQLTest do
 
       found_transactions =
         address_hash
-        |> GraphQL.address_to_transactions_query(:desc)
+        |> GraphQL.address_to_transactions_query(:desc, 50, 0)
         |> Repo.replica().all()
 
       block_number_and_index_order =
@@ -89,6 +89,85 @@ defmodule Explorer.GraphQLTest do
         end)
 
       assert block_number_and_index_order == Enum.sort(block_number_and_index_order, &(&1 >= &2))
+    end
+  end
+
+  describe "address_to_transactions_query/4 pagination" do
+    setup do
+      address = insert(:address)
+
+      # Every role, a transaction matching two roles, and pending transactions
+      collated =
+        for _ <- 1..3,
+            attrs <- [
+              [from_address: address],
+              [to_address: address],
+              [created_contract_address: address],
+              [from_address: address, to_address: address]
+            ] do
+          :transaction |> insert(attrs) |> with_block(insert(:block))
+        end
+
+      pending = insert_list(2, :transaction, from_address: address)
+      insert(:transaction) |> with_block()
+
+      %{
+        address_hash: address.hash,
+        collated: Enum.map(collated, & &1.hash),
+        pending: Enum.map(pending, & &1.hash)
+      }
+    end
+
+    test "returns every transaction once, pending first in descending order", context do
+      hashes = hashes(context.address_hash, :desc, 50, 0)
+
+      assert hashes |> Enum.take(2) |> Enum.sort() == Enum.sort(context.pending)
+      assert Enum.drop(hashes, 2) == Enum.reverse(context.collated)
+    end
+
+    test "returns every transaction once, pending last in ascending order", context do
+      hashes = hashes(context.address_hash, :asc, 50, 0)
+
+      assert Enum.take(hashes, 12) == context.collated
+      assert hashes |> Enum.drop(12) |> Enum.sort() == Enum.sort(context.pending)
+    end
+
+    for order <- [:desc, :asc] do
+      test "pages add up to the full list in #{order} order", %{address_hash: address_hash} do
+        all = hashes(address_hash, unquote(order), 50, 0)
+        assert length(all) == 14
+
+        for limit <- [1, 3, 5] do
+          paged = Enum.flat_map(0..13//limit, &hashes(address_hash, unquote(order), limit, &1))
+          assert paged == all
+        end
+
+        assert hashes(address_hash, unquote(order), 5, 14) == []
+      end
+    end
+
+    test "limits the rows read for each address role", %{address_hash: address_hash} do
+      {sql, params} = Repo.to_sql(:all, GraphQL.address_to_transactions_query(address_hash, :desc, 5, 10))
+
+      refute sql =~ " OR "
+      # 3 roles of offset + limit rows each, then the page itself
+      assert Enum.filter(params, &is_integer/1) == [15, 15, 15, 5, 10]
+    end
+
+    test "excludes outgoing transactions of a smart contract" do
+      contract = insert(:contract_address)
+      insert(:transaction, from_address: contract)
+      incoming = :transaction |> insert(to_address: contract) |> with_block()
+      creation = :transaction |> insert(created_contract_address: contract) |> with_block()
+
+      assert contract.hash |> hashes(:desc, 50, 0) |> Enum.sort() == Enum.sort([incoming.hash, creation.hash])
+    end
+
+    defp hashes(address_hash, order, limit, offset) do
+      address_hash
+      |> GraphQL.address_to_transactions_query(order, limit, offset)
+      |> Repo.replica().all()
+      |> Enum.map(& &1.hash)
     end
   end
 

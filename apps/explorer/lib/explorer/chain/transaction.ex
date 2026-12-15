@@ -2383,16 +2383,28 @@ defmodule Explorer.Chain.Transaction do
   """
   @spec where_transactions_to_from(Hash.Address.t()) :: any()
   def where_transactions_to_from(address_hash) do
+    if only_incoming_transactions?(address_hash) do
+      dynamic([transaction], transaction.to_address_hash == ^address_hash)
+    else
+      dynamic(
+        [transaction],
+        transaction.from_address_hash == ^address_hash or transaction.to_address_hash == ^address_hash
+      )
+    end
+  end
+
+  @doc """
+  Checks whether only incoming transactions are expected for the address, i.e. it is a smart contract.
+  EOAs with code (EIP-7702) are treated as regular EOAs.
+  """
+  @spec only_incoming_transactions?(Hash.Address.t()) :: boolean()
+  def only_incoming_transactions?(address_hash) do
     with {:ok, address} <- Chain.hash_to_address(address_hash),
          true <- Address.smart_contract?(address),
          false <- Address.eoa_with_code?(address) do
-      dynamic([transaction], transaction.to_address_hash == ^address_hash)
+      true
     else
-      _ ->
-        dynamic(
-          [transaction],
-          transaction.from_address_hash == ^address_hash or transaction.to_address_hash == ^address_hash
-        )
+      _ -> false
     end
   end
 

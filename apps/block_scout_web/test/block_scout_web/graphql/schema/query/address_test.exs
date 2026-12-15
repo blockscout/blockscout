@@ -617,6 +617,70 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.AddressTest do
     end
   end
 
+  describe "address transactions field with several address roles" do
+    setup do
+      address = insert(:address)
+
+      newest_first =
+        for attrs <- [
+              [from_address: address],
+              [to_address: address],
+              [created_contract_address: address],
+              [from_address: address, to_address: address]
+            ] do
+          transaction = :transaction |> insert(attrs) |> with_block(insert(:block))
+          to_string(transaction.hash)
+        end
+        |> Enum.reverse()
+
+      %{address: address, newest_first: newest_first}
+    end
+
+    test "paginates backward with 'last' and 'before' arguments", %{
+      conn: conn,
+      address: address,
+      newest_first: newest_first
+    } do
+      query = """
+      query ($hash: AddressHash!, $first: Int, $last: Int, $before: String) {
+        address(hash: $hash) {
+          transactions(first: $first, last: $last, before: $before) {
+            page_info { has_next_page has_previous_page }
+            edges { cursor node { hash } }
+          }
+        }
+      }
+      """
+
+      request = fn variables ->
+        variables = Map.put(variables, "hash", to_string(address.hash))
+        response = conn |> post("/api/v1/graphql", query: query, variables: variables) |> json_response(200)
+        response["data"]["address"]["transactions"]
+      end
+
+      all = request.(%{"first" => 10})
+      assert Enum.map(all["edges"], & &1["node"]["hash"]) == newest_first
+      assert all["page_info"] == %{"has_next_page" => false, "has_previous_page" => false}
+
+      page = request.(%{"last" => 2, "before" => List.last(all["edges"])["cursor"]})
+      assert page["edges"] == Enum.slice(all["edges"], 1, 2)
+      assert page["page_info"] == %{"has_next_page" => true, "has_previous_page" => true}
+    end
+
+    test "returns an error for 'last' without 'count' or 'before'", %{conn: conn, address: address} do
+      query = """
+      query ($hash: AddressHash!) {
+        address(hash: $hash) { transactions(last: 1) { edges { cursor } } }
+      }
+      """
+
+      conn = post(conn, "/api/v1/graphql", query: query, variables: %{"hash" => to_string(address.hash)})
+
+      assert %{"errors" => [%{"message" => message}]} = json_response(conn, 200)
+      assert message =~ "You must supply a count"
+    end
+  end
+
   describe "address token_transfers field" do
     setup do
       # the global GraphQL rate limit (10 req/s by default) is shared by all GraphQL tests

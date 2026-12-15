@@ -7,8 +7,11 @@ defmodule Explorer.GraphQL do
   import Ecto.Query,
     only: [
       from: 2,
+      limit: 2,
+      offset: 2,
+      order_by: 2,
       order_by: 3,
-      or_where: 3,
+      union: 2,
       where: 3
     ]
 
@@ -25,20 +28,52 @@ defmodule Explorer.GraphQL do
   @api_true [api?: true]
 
   @doc """
-  Returns a query to fetch transactions with a matching `to_address_hash`,
+  Returns a query to fetch a page of transactions with a matching `to_address_hash`,
   `from_address_hash`, or `created_contract_address_hash` field for a given address hash.
+  Outgoing transactions of smart contracts are excluded.
 
-  Orders transactions by `block_number` and `index` according to `order`
+  Orders transactions by `block_number` and `index` according to `order`.
+
+  Each address field is searched separately, so that its index provides the order and
+  at most `offset + limit` rows are read from it. Only the transactions of the requested
+  page are then loaded in full.
   """
-  @spec address_to_transactions_query(Hash.Address.t(), :desc | :asc) :: Ecto.Query.t()
-  def address_to_transactions_query(address_hash, order) do
-    dynamic = Transaction.where_transactions_to_from(address_hash)
+  @spec address_to_transactions_query(Hash.Address.t(), :desc | :asc, non_neg_integer(), non_neg_integer()) ::
+          Ecto.Query.t()
+  def address_to_transactions_query(address_hash, order, limit, offset) do
+    direction = if Transaction.only_incoming_transactions?(address_hash), do: :to
+    sorting = address_transactions_sorting(order)
+    max_rows = offset + limit
 
-    Transaction
-    |> where([transaction], ^dynamic)
-    |> or_where([transaction], transaction.created_contract_address_hash == ^address_hash)
-    |> order_by([transaction], [{^order, transaction.block_number}, {^order, transaction.index}])
+    keys_query =
+      from(transaction in Transaction,
+        select: map(transaction, [:hash, :block_number, :index, :inserted_at]),
+        order_by: ^sorting,
+        limit: ^max_rows
+      )
+
+    # `union` removes transactions which match several address fields
+    page_query =
+      keys_query
+      |> Transaction.matching_address_queries_list(direction, address_hash, sorting)
+      |> Enum.map(&Chain.wrapped_union_subquery/1)
+      |> Enum.reduce(fn query, acc -> union(acc, ^query) end)
+      |> Chain.wrapped_union_subquery()
+      |> order_by(^sorting)
+      |> limit(^limit)
+      |> offset(^offset)
+
+    from(transaction in Transaction,
+      join: page in subquery(page_query),
+      on: page.hash == transaction.hash,
+      order_by: ^sorting
+    )
   end
+
+  # Matches the columns of the address indexes. `inserted_at` and `hash` make the order
+  # of pending transactions, which have no block number and index, stable between pages.
+  defp address_transactions_sorting(:desc), do: [desc: :block_number, desc: :index, desc: :inserted_at, asc: :hash]
+  defp address_transactions_sorting(:asc), do: [asc: :block_number, asc: :index, asc: :inserted_at, desc: :hash]
 
   @doc """
   Returns an internal transaction for a given transaction hash and index.
