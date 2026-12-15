@@ -3,6 +3,8 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
   defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.MainProcessTest do
     use Indexer.Fetcher.Arbitrum.Workers.Confirmations.TestCase
 
+    import ExUnit.CaptureLog, only: [capture_log: 1]
+
     # See `Indexer.Fetcher.Arbitrum.Workers.Confirmations.TestCase` for the
     # conventions this suite of files follows.
 
@@ -223,6 +225,195 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
         run_main(state(json_rpc_named_arguments))
 
         assert cursor(:main) == @safe_l1_block
+      end
+
+      # The tests below hold an event with a block hash which the rollup RPC node
+      # does not have. See the tests of the events of one window for the rule of
+      # the block number. The tests seed the batches 7 (rollup blocks 1..8) and
+      # 8 (rollup blocks 9..12), unless a test says otherwise.
+
+      # Each event of the window is orphaned. The window gives no row, but the
+      # cursor moves to the end of the window. Without this, the process reads
+      # the same orphaned events again in each run.
+      test "moves the cursor over a window where all events are orphaned", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        orphaned_block_hash = to_string(block_hash())
+        orphaned_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [build_send_root_updated_log(orphaned_block_hash, orphaned_transaction_hash, @confirmation_l1_block)],
+          confirmed_states: [build_confirmed_state(orphaned_transaction_hash, orphaned_block_hash, 8, 0)]
+        )
+
+        capture_log(fn ->
+          state = run_main(state(json_rpc_named_arguments))
+          assert state.task_data.new_confirmations.cursor == @safe_l1_block
+        end)
+
+        assert cursor(:main) == @safe_l1_block
+        assert rows() == []
+      end
+
+      # The state of the event is in the batch 10, above the highest batch in
+      # the database. The batch discovery adds the batches 9 and 10 later, so
+      # the window is not ready. The process imports nothing, also not the row
+      # of the other event, and it keeps its cursor.
+      test "keeps the cursor when the batch of an event is above the highest batch", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @lower_confirmation_l1_block
+            ),
+            build_send_root_updated_log(block_hash, transaction_hash, @confirmation_l1_block)
+          ],
+          confirmed_states: [build_confirmed_state(transaction_hash, block_hash, 10, 0)]
+        )
+
+        log =
+          capture_log(fn ->
+            state = run_main(state(json_rpc_named_arguments))
+            assert state.task_data.new_confirmations.cursor == @main_cursor
+          end)
+
+        assert log =~ "the batch #10 is not in the database yet"
+        assert cursor(:main) == @main_cursor
+        assert rows() == []
+        assert is_nil(lifecycle_transaction(confirmation_transaction_hash))
+      end
+
+      # The database has the batches 5 and 8, and the state of the event is in
+      # the batch 7. The batches 6 and 7 are a gap. The window is not ready until
+      # the inspection for missing batches adds one of them.
+      test "keeps the cursor when the batch of an event is in a gap between the batches", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(5, 1, 4)
+        seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [build_send_root_updated_log(block_hash, transaction_hash, @confirmation_l1_block)],
+          confirmed_states: [build_confirmed_state(transaction_hash, block_hash, 7, 0)]
+        )
+
+        # The gap gives the same result also after the discovery of historical
+        # batches is complete.
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments, historical_batches_completed?: true)) end)
+
+        assert log =~ "the batch #7 is not in the database yet"
+        assert cursor(:main) == @main_cursor
+        assert rows() == []
+      end
+
+      # The block number of the state is 8, but the database and the rollup RPC
+      # node do not have the block 8 yet. The window is not ready.
+      test "keeps the cursor when the rollup node does not have the block at the computed number", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..5)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [build_send_root_updated_log(block_hash, transaction_hash, @confirmation_l1_block)],
+          confirmed_states: [build_confirmed_state(transaction_hash, block_hash, 8, 0)]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "the rollup node does not have the block #8 yet"
+        assert cursor(:main) == @main_cursor
+        assert rows() == []
+      end
+
+      # The receipt of the transaction of the event holds no confirmation event
+      # of the Rollup contract. The discovery cannot prove that the block hash is
+      # wrong, so it does not skip the event. The window is not ready.
+      test "keeps the cursor when the transaction has no confirmation event of the Rollup contract", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [build_send_root_updated_log(block_hash, transaction_hash, @confirmation_l1_block)],
+          confirmed_states: [build_confirmed_state(transaction_hash, block_hash, 8, 0, confirmation_event?: false)]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "has no AssertionConfirmed or NodeConfirmed event"
+        assert cursor(:main) == @main_cursor
+        assert rows() == []
+      end
+
+      # The state of the event is in the batch 3, below the lowest batch in the
+      # database, and the discovery of historical batches is complete. No batch
+      # discovery adds the batch 3 later. The event confirms only rollup blocks
+      # which the instance does not index. The main process skips the event,
+      # imports the row of the other event, and moves its cursor.
+      test "skips an event below the lowest batch and moves the cursor", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(block_hash, transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @confirmation_l1_block
+            )
+          ],
+          confirmed_states: [build_confirmed_state(transaction_hash, block_hash, 3, 0)]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments, historical_batches_completed?: true)) end)
+
+        assert log =~ "the batch #3 is below the batches that the instance indexes"
+        assert cursor(:main) == @safe_l1_block
+        assert rows() == [{10, confirmation_transaction_hash}]
+        assert is_nil(lifecycle_transaction(transaction_hash))
       end
     end
   end
