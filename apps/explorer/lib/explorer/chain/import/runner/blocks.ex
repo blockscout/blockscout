@@ -541,9 +541,15 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
 
     {_num, transactions} = repo.update_all(update_query, [], timeout: timeout)
 
-    transactions
-    |> Enum.map(& &1.hash)
-    |> PendingOperationsHelper.delete_related_transaction_operations()
+    forked_transaction_hashes = Enum.map(transactions, & &1.hash)
+
+    # The receipt values of an EIP-8430 transaction belong to the block that lost consensus.
+    Runner.EIP8430Transactions.clear_receipt_values(repo, forked_transaction_hashes, %{
+      timeout: timeout,
+      updated_at: updated_at
+    })
+
+    PendingOperationsHelper.delete_related_transaction_operations(forked_transaction_hashes)
 
     {:ok, transactions}
   rescue

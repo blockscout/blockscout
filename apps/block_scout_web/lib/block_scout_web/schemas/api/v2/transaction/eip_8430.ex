@@ -21,7 +21,8 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction.EIP8430 do
       resolved_payer: %Schema{
         allOf: [Address],
         nullable: true,
-        description: "Account that pays the transaction fee. `null` for a pending transaction."
+        description:
+          "Account that pays the transaction fee. `null` for a pending transaction, and for a short time after a chain reorganization."
       },
       # Enum values must be kept in sync with Explorer.Chain.EIP8430Transaction :payer_type field.
       payer_type: %Schema{
@@ -49,7 +50,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction.EIP8430 do
         minimum: 0,
         nullable: true,
         description:
-          "Number of call phases that committed. The phases operate in sequence and stop at the first revert. `null` for a pending transaction."
+          "Number of call phases that committed. The phases operate in sequence and stop at the first revert. `null` for a pending transaction, and for a short time after a chain reorganization."
       },
       metadata: %Schema{
         allOf: [General.HexDataNullable],

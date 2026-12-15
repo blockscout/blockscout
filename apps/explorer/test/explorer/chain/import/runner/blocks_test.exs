@@ -12,7 +12,7 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
   alias Ecto.Multi
   alias Explorer.Chain.Import.Runner.{Blocks, Transactions}
   alias Explorer.Chain.InternalTransaction.DeleteQueue, as: InternalTransactionDeleteQueue
-  alias Explorer.Chain.{Address, Block, SmartContract, Token, TokenTransfer, Transaction, Wei}
+  alias Explorer.Chain.{Address, Block, EIP8430Transaction, SmartContract, Token, TokenTransfer, Transaction, Wei}
   alias Explorer.Chain.Cache.BlockNumber
   alias Explorer.{Chain, Repo}
   alias Explorer.Utility.{CountersRefetchBlock, MissingBlockRange}
@@ -682,6 +682,50 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
       assert %{block_hash: nil, type: 2} = pending_transaction = Repo.get_by(Transaction, hash: transaction_hash)
       assert Decimal.eq?(pending_transaction.max_priority_fee_per_gas.value, max_priority_fee_per_gas.value)
       assert Decimal.eq?(pending_transaction.max_fee_per_gas.value, max_fee_per_gas.value)
+    end
+
+    test "forked EIP-8430 transactions lose the receipt values of the block that lost consensus",
+         %{consensus_block: %{number: block_number} = block, options: options} do
+      old_block = insert(:block, number: block_number, consensus: true)
+
+      %Transaction{hash: transaction_hash} =
+        transaction = :transaction |> insert(type: 0x79, to_address: nil) |> with_block(old_block)
+
+      row = insert(:eip_8430_transaction, transaction: transaction, nonce_key: 5)
+      assert row.resolved_payer_address_hash
+
+      assert {:ok, %{fork_transactions: [%{hash: ^transaction_hash}]}} =
+               run_block_consensus_change(block, true, options)
+
+      assert %{block_hash: nil, type: 0x79} = Repo.get_by(Transaction, hash: transaction_hash)
+
+      cleared_row = Repo.get_by(EIP8430Transaction, transaction_hash: transaction_hash)
+      assert cleared_row.resolved_payer_address_hash == nil
+      assert cleared_row.committed_phases_count == nil
+
+      # the values of the signed transaction stay
+      assert Decimal.eq?(cleared_row.nonce_key, 5)
+      assert cleared_row.payer_type == row.payer_type
+      assert cleared_row.sender_auth == row.sender_auth
+    end
+
+    test "EIP-8430 transactions of a block that keeps consensus keep their receipt values",
+         %{consensus_block: %{number: block_number} = block, options: options} do
+      old_block = insert(:block, number: block_number, consensus: true)
+      :transaction |> insert(type: 0x79, to_address: nil) |> with_block(old_block)
+
+      other_block = insert(:block, number: block_number + 10, consensus: true)
+
+      %Transaction{hash: transaction_hash} =
+        transaction = :transaction |> insert(type: 0x79, to_address: nil) |> with_block(other_block)
+
+      row = insert(:eip_8430_transaction, transaction: transaction, committed_phases_count: 2)
+
+      assert {:ok, %{fork_transactions: [_forked]}} = run_block_consensus_change(block, true, options)
+
+      unchanged_row = Repo.get_by(EIP8430Transaction, transaction_hash: transaction_hash)
+      assert unchanged_row.resolved_payer_address_hash == row.resolved_payer_address_hash
+      assert unchanged_row.committed_phases_count == 2
     end
 
     # Regression test for https://github.com/poanetwork/blockscout/issues/1644
