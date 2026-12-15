@@ -88,7 +88,7 @@
     },
     "isolate_rate_limit?": true
   },
-  "api/v2/addresses/:param/election-rewards/csv": {
+  "api/v2/addresses/:param/celo/election-rewards/csv": {
     "recaptcha_to_bypass_429": true,
     "ip": {
       "period": "1h",

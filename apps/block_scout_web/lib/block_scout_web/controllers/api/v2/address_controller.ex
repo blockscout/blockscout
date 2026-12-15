@@ -1420,7 +1420,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     ]
 
   @doc """
-  Handles GET requests to `/api/v2/addresses/:address_hash_param/election-rewards` endpoint.
+  Handles GET requests to `/api/v2/addresses/:address_hash_param/celo/election-rewards` endpoint.
   """
   @spec celo_election_rewards(Plug.Conn.t(), map()) :: {:format, :error} | {:restricted_access, true} | Plug.Conn.t()
   def celo_election_rewards(conn, %{address_hash_param: address_hash_string} = params) do
