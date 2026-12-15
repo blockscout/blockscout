@@ -3,7 +3,7 @@ defmodule BlockScoutWeb.GraphQL.Schema.Transaction do
   @moduledoc false
   use Utils.CompileTimeEnvHelper, chain_identity: [:explorer, :chain_identity]
 
-  alias BlockScoutWeb.GraphQL.Resolvers.{Block, InternalTransaction}
+  alias BlockScoutWeb.GraphQL.Resolvers.{Block, InternalTransaction, Log, TokenTransfer}
 
   case @chain_identity do
     {:optimism, :celo} ->
@@ -45,6 +45,10 @@ defmodule BlockScoutWeb.GraphQL.Schema.Transaction do
         field(:max_fee_per_gas, :wei)
         field(:type, :integer)
         field(:has_error_in_internal_transactions, :boolean)
+        field(:has_token_transfers, :boolean)
+
+        @desc "Empty until the block timestamp is copied to the transaction by a background migration."
+        field(:block_timestamp, :datetime)
 
         field :block, :block do
           resolve(&Block.get_by/3)
@@ -53,6 +57,20 @@ defmodule BlockScoutWeb.GraphQL.Schema.Transaction do
         connection field(:internal_transactions, node_type: :internal_transaction) do
           arg(:count, :integer)
           resolve(&InternalTransaction.get_by/3)
+
+          complexity(fn params, child_complexity -> process_complexity(params, child_complexity) end)
+        end
+
+        connection field(:logs, node_type: :log) do
+          arg(:count, :integer)
+          resolve(&Log.get_by/3)
+
+          complexity(fn params, child_complexity -> process_complexity(params, child_complexity) end)
+        end
+
+        connection field(:token_transfers, node_type: :token_transfer) do
+          arg(:count, :integer)
+          resolve(&TokenTransfer.get_by/3)
 
           complexity(fn params, child_complexity -> process_complexity(params, child_complexity) end)
         end
@@ -99,6 +117,10 @@ defmodule BlockScoutWeb.GraphQL.Schema.SmartContracts do
         field(:compiler_settings, :json)
         field(:verified_via_eth_bytecode_db, :boolean)
         field(:language, :language)
+        field(:license_type, :license_type)
+        field(:certified, :boolean)
+        field(:is_blueprint, :boolean)
+        field(:verified_via_verifier_alliance, :boolean)
 
         unquote_splicing(@chain_type_fields)
       end
@@ -117,6 +139,8 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
   import Absinthe.Resolution.Helpers
 
   alias BlockScoutWeb.GraphQL.Resolvers.{
+    InternalTransaction,
+    Log,
     Token,
     TokenTransfer,
     Transaction
@@ -124,16 +148,19 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
 
   alias BlockScoutWeb.GraphQL.Schema.SmartContracts, as: SmartContractsSchema
   alias BlockScoutWeb.GraphQL.Schema.Transaction, as: TransactionSchema
+  alias Explorer.Chain.InternalTransaction, as: ExplorerChainInternalTransaction
 
   # Single source of truth: the DB schema already includes the chain-type-specific
   # languages (stylus_rust on arbitrum, scilla on zilliqa).
   enum(:language, values: Ecto.Enum.values(Explorer.Chain.SmartContract, :language))
+  enum(:license_type, values: Ecto.Enum.values(Explorer.Chain.SmartContract, :license_type))
 
   import_types(Absinthe.Type.Custom)
   import_types(BlockScoutWeb.GraphQL.Schema.Scalars)
 
   connection(node_type: :transaction)
   connection(node_type: :internal_transaction)
+  connection(node_type: :log)
   connection(node_type: :token_transfer)
 
   @desc """
@@ -148,9 +175,14 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
     field(:gas_used, :integer)
     field(:transactions_count, :integer)
     field(:token_transfers_count, :integer)
+    field(:verified, :boolean)
 
     field :smart_contract, :smart_contract do
       resolve(dataloader(:db, :smart_contract))
+    end
+
+    field :token, :token do
+      resolve(dataloader(:db, :token))
     end
 
     connection field(:transactions, node_type: :transaction) do
@@ -164,6 +196,23 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
     connection field(:token_transfers, node_type: :token_transfer) do
       arg(:count, :integer)
       resolve(&TokenTransfer.get_by/3)
+
+      complexity(fn params, child_complexity -> process_complexity(params, child_complexity) end)
+    end
+
+    connection field(:logs, node_type: :log) do
+      arg(:count, :integer)
+      resolve(&Log.get_by/3)
+
+      complexity(fn params, child_complexity -> process_complexity(params, child_complexity) end)
+    end
+
+    @desc """
+    Internal transactions from or to the address. Returns an error if some of them are not stored in the database.
+    """
+    connection field(:internal_transactions, node_type: :internal_transaction) do
+      arg(:count, :integer)
+      resolve(&InternalTransaction.get_by/3)
 
       complexity(fn params, child_complexity -> process_complexity(params, child_complexity) end)
     end
@@ -195,7 +244,12 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
   Models internal transactions.
   """
   node object(:internal_transaction, id_fetcher: &internal_transaction_id_fetcher/2) do
-    field(:call_type, :call_type)
+    field :call_type, :call_type do
+      resolve(fn internal_transaction, _, _ ->
+        {:ok, ExplorerChainInternalTransaction.call_type(internal_transaction)}
+      end)
+    end
+
     field(:created_contract_code, :data)
     field(:error, :string)
     field(:gas, :decimal)
@@ -212,6 +266,23 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
     field(:to_address_hash, :address_hash)
     field(:transaction_hash, :full_hash)
     field(:block_number, :integer)
+    field(:transaction_index, :integer)
+  end
+
+  @desc """
+  Represents a log entry emitted by a smart contract.
+  """
+  node object(:log, id_fetcher: &log_id_fetcher/2) do
+    field(:address_hash, :address_hash)
+    field(:block_hash, :full_hash)
+    field(:block_number, :integer)
+    field(:data, :data)
+    field(:first_topic, :full_hash)
+    field(:second_topic, :full_hash)
+    field(:third_topic, :full_hash)
+    field(:fourth_topic, :full_hash)
+    field(:index, :integer)
+    field(:transaction_hash, :full_hash)
     field(:transaction_index, :integer)
   end
 
@@ -238,6 +309,10 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
     field(:to_address_hash, :address_hash)
     field(:token_contract_address_hash, :address_hash)
     field(:transaction_hash, :full_hash)
+    field(:block_hash, :full_hash)
+
+    @desc "Empty until the token type is copied to the token transfer by a background migration."
+    field(:token_type, :string)
 
     field :transaction, :transaction do
       resolve(&Transaction.get_by/3)
@@ -261,6 +336,10 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
     field(:circulating_market_cap, :decimal)
     field(:icon_url, :string)
     field(:volume_24h, :decimal)
+    field(:fiat_value, :decimal)
+    field(:circulating_supply, :decimal)
+    field(:transfer_count, :integer)
+    field(:is_verified_via_admin_panel, :boolean)
     field(:contract_address_hash, :address_hash)
   end
 
@@ -271,6 +350,14 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
 
   def token_transfer_id_fetcher(%{transaction_hash: transaction_hash, log_index: log_index}, _) do
     Utils.JSON.encode!(%{transaction_hash: to_string(transaction_hash), log_index: log_index})
+  end
+
+  def log_id_fetcher(%{block_number: block_number, index: index, transaction_hash: transaction_hash}, _) do
+    Utils.JSON.encode!(%{
+      block_number: block_number,
+      index: index,
+      transaction_hash: transaction_hash && to_string(transaction_hash)
+    })
   end
 
   def transaction_id_fetcher(%{hash: hash}, _), do: to_string(hash)

@@ -2,7 +2,8 @@
 defmodule BlockScoutWeb.GraphQL.Schema.Query.TransactionTest do
   use BlockScoutWeb.ConnCase
 
-  alias Explorer.Chain.InternalTransaction
+  alias Explorer.Chain.{InternalTransaction, TokenTransfer}
+  alias Explorer.Repo
 
   describe "transaction field" do
     test "with valid argument 'hash', returns all expected fields", %{conn: conn} do
@@ -552,6 +553,110 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.TransactionTest do
 
       assert page3["page_info"] == %{"has_next_page" => false, "has_previous_page" => true}
       assert Enum.all?(page3["edges"], &(&1["node"]["index"] in 4..5))
+    end
+  end
+
+  describe "transaction logs and token_transfers fields" do
+    setup do
+      init_value = Application.get_env(:block_scout_web, :hide_scam_addresses)
+      on_exit(fn -> Application.put_env(:block_scout_web, :hide_scam_addresses, init_value) end)
+
+      # the global GraphQL rate limit (10 req/s by default) is shared by all GraphQL tests
+      graphql_config = Application.get_env(:block_scout_web, Api.GraphQL)
+      Application.put_env(:block_scout_web, Api.GraphQL, Keyword.put(graphql_config, :rate_limit_disabled?, true))
+      on_exit(fn -> Application.put_env(:block_scout_web, Api.GraphQL, graphql_config) end)
+
+      transaction = :transaction |> insert() |> with_block()
+
+      for index <- [2, 0, 1] do
+        attrs = [transaction: transaction, block: transaction.block, block_number: transaction.block_number]
+        insert(:log, [{:index, index} | attrs])
+        insert(:token_transfer, [{:log_index, index} | attrs])
+      end
+
+      %{transaction: transaction}
+    end
+
+    for {connection, field} <- [{"logs", "index"}, {"token_transfers", "log_index"}] do
+      test "paginates #{connection} in ascending order", %{conn: conn, transaction: transaction} do
+        query = """
+        query ($hash: FullHash!, $first: Int, $after: String, $last: Int, $count: Int) {
+          transaction(hash: $hash) {
+            #{unquote(connection)}(first: $first, after: $after, last: $last, count: $count) {
+              page_info { has_next_page }
+              edges { cursor node { transaction_hash block_hash #{unquote(field)} } }
+            }
+          }
+        }
+        """
+
+        page1 = request_connection(conn, query, transaction, unquote(connection), %{"first" => 2})
+        assert Enum.map(page1["edges"], & &1["node"][unquote(field)]) == [0, 1]
+        assert page1["page_info"]["has_next_page"]
+
+        for %{"node" => node} <- page1["edges"] do
+          assert node["transaction_hash"] == to_string(transaction.hash)
+          assert node["block_hash"] == to_string(transaction.block_hash)
+        end
+
+        variables = %{"first" => 2, "after" => List.last(page1["edges"])["cursor"]}
+        page2 = request_connection(conn, query, transaction, unquote(connection), variables)
+        assert Enum.map(page2["edges"], & &1["node"][unquote(field)]) == [2]
+        refute page2["page_info"]["has_next_page"]
+
+        last = request_connection(conn, query, transaction, unquote(connection), %{"last" => 1, "count" => 3})
+        assert Enum.map(last["edges"], & &1["node"][unquote(field)]) == [2]
+      end
+
+      test "returns no #{connection} for a pending transaction", %{conn: conn} do
+        query = """
+        query ($hash: FullHash!) {
+          transaction(hash: $hash) { #{unquote(connection)}(first: 1) { edges { cursor } } }
+        }
+        """
+
+        assert request_connection(conn, query, insert(:transaction), unquote(connection)) == %{"edges" => []}
+      end
+    end
+
+    test "hides scam token transfers unless they are requested", %{conn: conn, transaction: transaction} do
+      Application.put_env(:block_scout_web, :hide_scam_addresses, true)
+      token_transfer = Repo.get_by!(TokenTransfer, transaction_hash: transaction.hash, log_index: 1)
+      insert(:scam_badge_to_address, address_hash: token_transfer.token_contract_address_hash)
+
+      query = """
+      query ($hash: FullHash!) {
+        transaction(hash: $hash) { token_transfers(first: 5) { edges { node { log_index token_type } } } }
+      }
+      """
+
+      indexes = fn conn ->
+        conn
+        |> request_connection(query, transaction, "token_transfers")
+        |> Map.fetch!("edges")
+        |> Enum.map(& &1["node"]["log_index"])
+      end
+
+      assert indexes.(conn) == [0, 2]
+      assert conn |> put_req_header("show-scam-tokens", "true") |> indexes.() == [0, 1, 2]
+    end
+
+    test "returns block_timestamp and has_token_transfers", %{conn: conn} do
+      transaction = :transaction |> insert(has_token_transfers: true) |> with_block()
+      query = "query ($hash: FullHash!) { transaction(hash: $hash) { block_timestamp has_token_transfers } }"
+      conn = post(conn, "/api/v1/graphql", query: query, variables: %{"hash" => to_string(transaction.hash)})
+
+      assert %{"data" => %{"transaction" => %{"block_timestamp" => timestamp, "has_token_transfers" => true}}} =
+               json_response(conn, 200)
+
+      assert timestamp == DateTime.to_iso8601(transaction.block_timestamp)
+    end
+
+    defp request_connection(conn, query, transaction, connection, variables \\ %{}) do
+      conn
+      |> post("/api/v1/graphql", query: query, variables: Map.put(variables, "hash", to_string(transaction.hash)))
+      |> json_response(200)
+      |> get_in(["data", "transaction", connection])
     end
   end
 end

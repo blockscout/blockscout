@@ -5,8 +5,9 @@ defmodule Explorer.GraphQLTest do
   import Explorer.Factory
 
   alias Explorer.{GraphQL, Repo}
-  alias Explorer.Chain.{Address, InternalTransaction}
-  alias Explorer.Chain.Cache.ScamAddresses
+  alias Explorer.Chain.{Address, InternalTransaction, Log, PendingOperationsHelper, Transaction}
+  alias Explorer.Chain.Cache.{BackgroundMigrations, ScamAddresses}
+  alias Explorer.Utility.AddressIdToAddressHash
 
   describe "address_to_transactions_query/4" do
     test "with address hash with zero transactions" do
@@ -147,7 +148,8 @@ defmodule Explorer.GraphQLTest do
     end
 
     test "limits the rows read for each address role", %{address_hash: address_hash} do
-      {sql, params} = Repo.to_sql(:all, GraphQL.address_to_transactions_query(address_hash, :desc, 5, 10))
+      {sql, params} =
+        Repo.to_sql(:all, GraphQL.address_to_transactions_query(address_hash, :desc, 5, 10))
 
       refute sql =~ " OR "
       # 3 roles of offset + limit rows each, then the page itself
@@ -160,7 +162,8 @@ defmodule Explorer.GraphQLTest do
       incoming = :transaction |> insert(to_address: contract) |> with_block()
       creation = :transaction |> insert(created_contract_address: contract) |> with_block()
 
-      assert contract.hash |> hashes(:desc, 50, 0) |> Enum.sort() == Enum.sort([incoming.hash, creation.hash])
+      assert contract.hash |> hashes(:desc, 50, 0) |> Enum.sort() ==
+               Enum.sort([incoming.hash, creation.hash])
     end
 
     defp hashes(address_hash, order, limit, offset) do
@@ -169,6 +172,388 @@ defmodule Explorer.GraphQLTest do
       |> Repo.replica().all()
       |> Enum.map(& &1.hash)
     end
+  end
+
+  describe "address_to_internal_transactions/3" do
+    setup do
+      address = insert(:address)
+
+      oldest_first =
+        for attrs <- [
+              [from_address: address],
+              [to_address: address],
+              [from_address: address, to_address: address],
+              [from_address: address],
+              [to_address: address]
+            ] do
+          insert_internal_transaction(attrs)
+        end
+
+      insert_internal_transaction([])
+
+      %{address: address, newest_first: oldest_first |> Enum.reverse() |> Enum.map(&key/1)}
+    end
+
+    test "returns an empty list for an address without internal transactions" do
+      assert GraphQL.address_to_internal_transactions(insert(:address).hash, 10, 0) == {:ok, []}
+    end
+
+    test "returns every internal transaction once, the latest first", %{
+      address: address,
+      newest_first: newest_first
+    } do
+      assert {:ok, internal_transactions} =
+               GraphQL.address_to_internal_transactions(address.hash, 10, 0)
+
+      assert Enum.map(internal_transactions, &key/1) == newest_first
+
+      for internal_transaction <- internal_transactions do
+        assert internal_transaction.transaction_hash
+
+        assert address.hash in [
+                 internal_transaction.from_address_hash,
+                 internal_transaction.to_address_hash
+               ]
+      end
+    end
+
+    test "pages add up to the full list", %{address: address, newest_first: newest_first} do
+      for limit <- [1, 2, 3] do
+        paged =
+          Enum.flat_map(0..4//limit, fn offset ->
+            {:ok, page} = GraphQL.address_to_internal_transactions(address.hash, limit, offset)
+            Enum.map(page, &key/1)
+          end)
+
+        assert paged == newest_first
+      end
+    end
+
+    test "excludes the first trace of a call", %{address: address, newest_first: newest_first} do
+      insert_internal_transaction(from_address: address, index: 0)
+
+      assert {:ok, internal_transactions} =
+               GraphQL.address_to_internal_transactions(address.hash, 10, 0)
+
+      assert Enum.map(internal_transactions, &key/1) == newest_first
+    end
+
+    test "excludes internal transactions which are going to be fetched again", context do
+      type = PendingOperationsHelper.pending_operations_type()
+      {block_number, _, _} = hd(context.newest_first)
+      transaction = Repo.get_by!(Transaction, block_number: block_number)
+
+      case type do
+        "blocks" ->
+          insert(:pending_block_operation, block_hash: transaction.block_hash, block_number: block_number)
+
+        "transactions" ->
+          insert(:pending_transaction_operation, transaction_hash: transaction.hash)
+      end
+
+      assert {:ok, internal_transactions} = GraphQL.address_to_internal_transactions(context.address.hash, 10, 0)
+      assert Enum.map(internal_transactions, &key/1) == tl(context.newest_first)
+    end
+
+    test "limits the rows read for each address field", %{address: address} do
+      {sql, params} =
+        Repo.to_sql(:all, GraphQL.address_to_internal_transactions_query(address.hash, 5, 10))
+
+      address_id = AddressIdToAddressHash.hash_to_id(address.hash)
+
+      assert params |> Enum.filter(&is_integer/1) |> Enum.reject(&(&1 == address_id)) == [
+               15,
+               15,
+               5,
+               10
+             ]
+    end
+
+    test "returns an error if the page is full but lacks internal transactions which are not stored",
+         context do
+      {block_number, _, _} = Enum.at(context.newest_first, 1)
+      insert_placeholder(context.address, block_number)
+
+      assert {:ok, [_]} = GraphQL.address_to_internal_transactions(context.address.hash, 1, 0)
+
+      assert {:error, message} =
+               GraphQL.address_to_internal_transactions(context.address.hash, 2, 0)
+
+      assert message =~ "not stored in the database"
+      # The skipped rows are incomplete as well, so the offset would be wrong
+      assert {:error, _} = GraphQL.address_to_internal_transactions(context.address.hash, 1, 3)
+    end
+
+    test "returns an error if the last page lacks older internal transactions", %{
+      address: address
+    } do
+      insert_placeholder(address, 0)
+
+      assert {:ok, [_, _, _, _, _]} = GraphQL.address_to_internal_transactions(address.hash, 5, 0)
+      assert {:error, _} = GraphQL.address_to_internal_transactions(address.hash, 6, 0)
+    end
+
+    test "ignores placeholders of other addresses", %{address: address} do
+      insert_placeholder(insert(:address), 0)
+
+      assert {:ok, [_, _, _, _, _]} = GraphQL.address_to_internal_transactions(address.hash, 6, 0)
+    end
+
+    defp insert_internal_transaction(attrs) do
+      transaction = :transaction |> insert() |> with_block(insert(:block))
+
+      insert(
+        :internal_transaction,
+        Keyword.merge(
+          [
+            transaction: transaction,
+            transaction_index: transaction.index,
+            block_number: transaction.block_number,
+            index: 1
+          ],
+          attrs
+        )
+      )
+    end
+
+    defp insert_placeholder(address, block_number) do
+      insert(:deleted_internal_transactions_address_placeholder,
+        address_id: AddressIdToAddressHash.find_or_create(address.hash).address_id,
+        block_number: block_number
+      )
+    end
+
+    defp key(internal_transaction),
+      do: {internal_transaction.block_number, internal_transaction.transaction_index, internal_transaction.index}
+  end
+
+  for {state, started?, finished?} <- [
+        {"legacy", false, false},
+        {"mixed", true, false},
+        {"optimized", true, true}
+      ] do
+    describe "logs in the #{state} format" do
+      setup do
+        set_logs_migration_state(unquote(started?), unquote(finished?))
+
+        address = insert(:contract_address)
+
+        logs =
+          for number <- 1..5 do
+            transaction = :transaction |> insert() |> with_block(insert(:block))
+
+            log =
+              insert(:log,
+                address: address,
+                transaction: transaction,
+                block: transaction.block,
+                block_number: transaction.block_number,
+                first_topic: topic(number),
+                second_topic: topic(1)
+              )
+
+            case unquote(state) do
+              "optimized" -> optimize(log)
+              "mixed" when rem(number, 2) == 0 -> optimize(log)
+              "mixed" -> make_legacy(log)
+              "legacy" -> make_legacy(log)
+            end
+
+            log
+          end
+
+        insert(:log)
+
+        %{address: address, newest_first: Enum.reverse(logs)}
+      end
+
+      test "are paginated by address", %{address: address, newest_first: newest_first} do
+        for limit <- [1, 2, 10] do
+          logs =
+            Enum.flat_map(0..4//limit, fn offset ->
+              address.hash
+              |> GraphQL.address_to_logs_query(limit, offset)
+              |> Repo.replica().all()
+              |> GraphQL.prepare_logs()
+            end)
+
+          assert Enum.map(logs, &fields/1) == Enum.map(newest_first, &fields/1)
+        end
+      end
+
+      test "are found by transaction", %{newest_first: [expected | _]} do
+        assert [log] =
+                 expected.transaction
+                 |> GraphQL.transaction_to_logs_query()
+                 |> Repo.replica().all()
+                 |> GraphQL.prepare_logs()
+
+        assert fields(log) == fields(expected)
+      end
+
+      test "are found by block number, index and transaction hash", %{newest_first: logs} do
+        for expected <- logs do
+          params = Map.take(expected, [:block_number, :index, :transaction_hash])
+          assert {:ok, log} = GraphQL.get_log(params)
+          assert fields(log) == fields(expected)
+
+          assert {:error, "Log not found."} =
+                   GraphQL.get_log(%{params | transaction_hash: transaction_hash()})
+        end
+      end
+    end
+  end
+
+  describe "address_to_logs_query/3" do
+    test "limits the rows read for each storage format" do
+      set_logs_migration_state(true, false)
+      address = insert(:log).address
+      address_id = AddressIdToAddressHash.hash_to_id(address.hash)
+
+      {_sql, params} = Repo.to_sql(:all, GraphQL.address_to_logs_query(address.hash, 5, 10))
+
+      assert params |> Enum.filter(&is_integer/1) |> Enum.reject(&(&1 == address_id)) == [
+               15,
+               15,
+               5,
+               10
+             ]
+    end
+  end
+
+  describe "address_to_logs_query/3 with blocks out of consensus" do
+    test "excludes logs of a block which lost consensus" do
+      address = insert(:contract_address)
+
+      [log, _] =
+        for consensus <- [true, false] do
+          transaction = :transaction |> insert() |> with_block(insert(:block))
+          transaction.block |> Ecto.Changeset.change(consensus: consensus) |> Repo.update!()
+
+          insert(:log,
+            address: address,
+            transaction: transaction,
+            block: transaction.block,
+            block_number: transaction.block_number
+          )
+        end
+
+      logs = address.hash |> GraphQL.address_to_logs_query(10, 0) |> Repo.replica().all()
+
+      assert Enum.map(logs, & &1.index) == [log.index]
+    end
+  end
+
+  describe "transaction_to_logs_query/1" do
+    test "orders logs by ascending index" do
+      transaction = :transaction |> insert() |> with_block()
+
+      for index <- [2, 0, 1] do
+        insert(:log,
+          transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
+          index: index
+        )
+      end
+
+      logs = transaction |> GraphQL.transaction_to_logs_query() |> Repo.replica().all()
+
+      assert Enum.map(logs, & &1.index) == [0, 1, 2]
+    end
+
+    test "returns nothing for a pending transaction" do
+      assert :transaction
+             |> insert()
+             |> GraphQL.transaction_to_logs_query()
+             |> Repo.replica().all() == []
+    end
+  end
+
+  describe "transaction_to_token_transfers_query/2" do
+    test "returns token transfers of the transaction by ascending log index" do
+      transaction = :transaction |> insert() |> with_block()
+
+      for log_index <- [2, 0, 1] do
+        insert(:token_transfer,
+          transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
+          log_index: log_index
+        )
+      end
+
+      # The same transaction in a block which lost consensus
+      insert(:token_transfer, transaction: transaction, log_index: 5)
+      insert(:token_transfer, transaction: :transaction |> insert() |> with_block())
+
+      token_transfers =
+        transaction |> GraphQL.transaction_to_token_transfers_query() |> Repo.replica().all()
+
+      assert Enum.map(token_transfers, & &1.log_index) == [0, 1, 2]
+    end
+
+    test "returns nothing for a pending transaction" do
+      assert :transaction
+             |> insert()
+             |> GraphQL.transaction_to_token_transfers_query()
+             |> Repo.replica().all() == []
+    end
+  end
+
+  # Both statuses are cached for the whole test run, so they are restored afterwards
+  defp set_logs_migration_state(started?, finished?) do
+    initial_started? = BackgroundMigrations.get_create_logs_first_topic_id_index_finished()
+    initial_finished? = BackgroundMigrations.get_fill_logs_optimized_fields_finished()
+
+    BackgroundMigrations.set_create_logs_first_topic_id_index_finished(started?)
+    BackgroundMigrations.set_fill_logs_optimized_fields_finished(finished?)
+
+    on_exit(fn ->
+      BackgroundMigrations.set_create_logs_first_topic_id_index_finished(initial_started?)
+      BackgroundMigrations.set_fill_logs_optimized_fields_finished(initial_finished?)
+    end)
+  end
+
+  defp optimize(log),
+    do:
+      update_log(log,
+        data: nil,
+        first_topic: nil,
+        address_hash: nil,
+        block_hash: nil,
+        transaction_hash: nil
+      )
+
+  defp make_legacy(log),
+    do: update_log(log, compressed_data: nil, first_topic_id: nil, address_id: nil)
+
+  defp update_log(log, fields) do
+    {1, _} =
+      Log
+      |> where([l], l.block_number == ^log.block_number and l.index == ^log.index)
+      |> Repo.update_all(set: fields)
+  end
+
+  defp topic(number) do
+    {:ok, hash} = Explorer.Chain.Hash.Full.cast(number)
+    hash
+  end
+
+  defp fields(log) do
+    log
+    |> Map.take([
+      :address_hash,
+      :block_hash,
+      :block_number,
+      :data,
+      :first_topic,
+      :second_topic,
+      :index,
+      :transaction_hash,
+      :transaction_index
+    ])
+    |> Map.new(fn {key, value} -> {key, to_string(value)} end)
   end
 
   describe "get_internal_transaction/1" do
@@ -198,7 +583,8 @@ defmodule Explorer.GraphQLTest do
 
       clauses = %{transaction_hash: transaction.hash, index: internal_transaction.index}
 
-      assert GraphQL.get_internal_transaction(clauses) == {:error, "Internal transaction not found."}
+      assert GraphQL.get_internal_transaction(clauses) ==
+               {:error, "Internal transaction not found."}
     end
   end
 
@@ -317,7 +703,10 @@ defmodule Explorer.GraphQLTest do
       transaction = insert(:transaction)
       token_transfer = insert(:token_transfer, transaction: transaction)
 
-      clauses = %{transaction_hash: token_transfer.transaction_hash, log_index: token_transfer.log_index}
+      clauses = %{
+        transaction_hash: token_transfer.transaction_hash,
+        log_index: token_transfer.log_index
+      }
 
       {:ok, found_token_transfer} = GraphQL.get_token_transfer(clauses)
 
@@ -348,7 +737,8 @@ defmodule Explorer.GraphQLTest do
     end
 
     test "does not join transactions" do
-      {sql, _params} = Repo.to_sql(:all, GraphQL.list_token_transfers_query(insert(:address).hash))
+      {sql, _params} =
+        Repo.to_sql(:all, GraphQL.list_token_transfers_query(insert(:address).hash))
 
       # The join would cost a lookup for every row skipped by OFFSET.
       refute sql =~ ~s("transactions")
@@ -376,7 +766,8 @@ defmodule Explorer.GraphQLTest do
       )a
 
       for expected_field <- expected_fields do
-        assert Map.get(found_token_transfer, expected_field) == Map.get(token_transfer, expected_field)
+        assert Map.get(found_token_transfer, expected_field) ==
+                 Map.get(token_transfer, expected_field)
       end
     end
 
@@ -400,7 +791,8 @@ defmodule Explorer.GraphQLTest do
         |> insert_list(:transaction)
         |> with_block(first_block)
 
-      all_transactions = Enum.concat([transactions_block2, transactions_block3, transactions_block1])
+      all_transactions =
+        Enum.concat([transactions_block2, transactions_block3, transactions_block1])
 
       token_address = insert(:contract_address)
       insert(:token, contract_address: token_address)
@@ -462,7 +854,11 @@ defmodule Explorer.GraphQLTest do
       assert ScamAddresses.token_transfers_filter() == :anti_join
 
       token_address = insert(:contract_address)
-      insert(:token_transfer, transaction: insert(:transaction), token_contract_address: token_address)
+
+      insert(:token_transfer,
+        transaction: insert(:transaction),
+        token_contract_address: token_address
+      )
 
       assert token_address.hash
              |> GraphQL.list_token_transfers_query(show_scam_tokens?: false)
@@ -478,7 +874,9 @@ defmodule Explorer.GraphQLTest do
       insert(:token, contract_address: token_address)
       insert(:scam_badge_to_address, address_hash: token_address.hash)
       transaction = insert(:transaction)
-      token_transfer = insert(:token_transfer, transaction: transaction, token_contract_address: token_address)
+
+      token_transfer =
+        insert(:token_transfer, transaction: transaction, token_contract_address: token_address)
 
       [found_token_transfer] =
         token_address.hash
@@ -498,7 +896,9 @@ defmodule Explorer.GraphQLTest do
       insert(:token, contract_address: token_address)
       insert(:scam_badge_to_address, address_hash: token_address.hash)
       transaction = insert(:transaction)
-      token_transfer = insert(:token_transfer, transaction: transaction, token_contract_address: token_address)
+
+      token_transfer =
+        insert(:token_transfer, transaction: transaction, token_contract_address: token_address)
 
       [found_token_transfer] =
         token_address.hash
@@ -519,11 +919,20 @@ defmodule Explorer.GraphQLTest do
       scam_token_address = insert(:contract_address)
       insert(:token, contract_address: scam_token_address)
       insert(:scam_badge_to_address, address_hash: scam_token_address.hash)
-      insert(:token_transfer, transaction: insert(:transaction), token_contract_address: scam_token_address)
+
+      insert(:token_transfer,
+        transaction: insert(:transaction),
+        token_contract_address: scam_token_address
+      )
 
       token_address = insert(:contract_address)
       insert(:token, contract_address: token_address)
-      token_transfer = insert(:token_transfer, transaction: insert(:transaction), token_contract_address: token_address)
+
+      token_transfer =
+        insert(:token_transfer,
+          transaction: insert(:transaction),
+          token_contract_address: token_address
+        )
 
       # With more scam addresses than tokens PostgreSQL expects no token to
       # survive the anti-join, which is what makes the cache pick NOT EXISTS.
@@ -536,7 +945,11 @@ defmodule Explorer.GraphQLTest do
 
       assert ScamAddresses.token_transfers_filter() == :not_exists
 
-      %{scam_token_address: scam_token_address, token_address: token_address, token_transfer: token_transfer}
+      %{
+        scam_token_address: scam_token_address,
+        token_address: token_address,
+        token_transfer: token_transfer
+      }
     end
 
     test "hides scam token transfers", %{
@@ -561,7 +974,11 @@ defmodule Explorer.GraphQLTest do
     # table, and the result must not depend on which form the cache picked.
     test "does not return transfers of a token without a token row" do
       token_address = insert(:contract_address)
-      insert(:token_transfer, transaction: insert(:transaction), token_contract_address: token_address)
+
+      insert(:token_transfer,
+        transaction: insert(:transaction),
+        token_contract_address: token_address
+      )
 
       assert token_address.hash
              |> GraphQL.list_token_transfers_query(show_scam_tokens?: false)
@@ -570,7 +987,10 @@ defmodule Explorer.GraphQLTest do
 
     test "keeps OFFSET 0 in the filter", %{token_address: token_address} do
       {sql, _params} =
-        Repo.to_sql(:all, GraphQL.list_token_transfers_query(token_address.hash, show_scam_tokens?: false))
+        Repo.to_sql(
+          :all,
+          GraphQL.list_token_transfers_query(token_address.hash, show_scam_tokens?: false)
+        )
 
       # Without OFFSET 0 PostgreSQL turns the subquery back into the anti-join
       # whose estimate the NOT EXISTS filter is there to avoid.

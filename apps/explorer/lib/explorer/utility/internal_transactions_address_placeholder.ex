@@ -103,6 +103,22 @@ defmodule Explorer.Utility.InternalTransactionsAddressPlaceholder do
     end
   end
 
+  @doc """
+  Checks if the address has internal transactions that are not stored in the blocks from `from_block` on.
+  """
+  @spec exists_for_address?(Hash.Address.t(), non_neg_integer(), Keyword.t()) :: boolean()
+  def exists_for_address?(address_hash, from_block, options \\ []) do
+    case AddressIdToAddressHash.hash_to_id(address_hash, options) do
+      nil ->
+        false
+
+      address_id ->
+        __MODULE__
+        |> where([placeholder], placeholder.address_id == ^address_id and placeholder.block_number >= ^from_block)
+        |> Chain.select_repo(options).exists?()
+    end
+  end
+
   # The sum is computed as integer: `smallint + smallint` raises on overflow instead of reaching `LEAST`
   defp add_counts_on_conflict do
     from(

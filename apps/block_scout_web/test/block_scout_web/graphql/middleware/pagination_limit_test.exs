@@ -93,7 +93,7 @@ defmodule BlockScoutWeb.GraphQL.Middleware.PaginationLimitTest do
   end
 
   describe "nested connections" do
-    for field <- ~w(transactions token_transfers) do
+    for field <- ~w(transactions token_transfers logs internal_transactions) do
       test "rejects an offset above the maximum in address.#{field}", %{conn: conn} do
         query = """
         query ($hash: AddressHash!) {
@@ -107,18 +107,20 @@ defmodule BlockScoutWeb.GraphQL.Middleware.PaginationLimitTest do
       end
     end
 
-    test "rejects an offset above the maximum in transaction.internal_transactions", %{conn: conn} do
-      transaction = :transaction |> insert() |> with_block()
+    for field <- ~w(internal_transactions logs token_transfers) do
+      test "rejects an offset above the maximum in transaction.#{field}", %{conn: conn} do
+        transaction = :transaction |> insert() |> with_block()
 
-      query = """
-      query ($hash: FullHash!) {
-        transaction(hash: $hash) {
-          internal_transactions(last: 1, count: 5) { edges { cursor } }
+        query = """
+        query ($hash: FullHash!) {
+          transaction(hash: $hash) {
+            #{unquote(field)}(last: 1, count: 5) { edges { cursor } }
+          }
         }
-      }
-      """
+        """
 
-      conn |> request(query, %{"hash" => to_string(transaction.hash)}) |> assert_rejected()
+        conn |> request(query, %{"hash" => to_string(transaction.hash)}) |> assert_rejected()
+      end
     end
   end
 

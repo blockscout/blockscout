@@ -16,12 +16,15 @@ defmodule BlockScoutWeb.GraphQL.Schema do
     Address,
     Block,
     InternalTransaction,
+    Log,
+    Token,
     TokenTransfer,
     Transaction
   }
 
   alias Explorer.Chain
   alias Explorer.Chain.InternalTransaction, as: ExplorerChainInternalTransaction
+  alias Explorer.Chain.Log, as: ExplorerChainLog
   alias Explorer.Chain.TokenTransfer, as: ExplorerChainTokenTransfer
   alias Explorer.Chain.Transaction, as: ExplorerChainTransaction
 
@@ -35,6 +38,9 @@ defmodule BlockScoutWeb.GraphQL.Schema do
     resolve_type(fn
       %ExplorerChainInternalTransaction{}, _ ->
         :internal_transaction
+
+      %ExplorerChainLog{}, _ ->
+        :log
 
       %ExplorerChainTokenTransfer{}, _ ->
         :token_transfer
@@ -54,6 +60,16 @@ defmodule BlockScoutWeb.GraphQL.Schema do
           %{"transaction_hash" => transaction_hash_string, "index" => index} = Utils.JSON.decode!(id)
           {:ok, transaction_hash} = Chain.string_to_full_hash(transaction_hash_string)
           InternalTransaction.get_by(%{transaction_hash: transaction_hash, index: index}, resolution)
+
+        %{type: :log, id: id}, resolution ->
+          %{"block_number" => block_number, "index" => index, "transaction_hash" => transaction_hash_string} =
+            Utils.JSON.decode!(id)
+
+          # On Celo, a log may have no transaction
+          {:ok, transaction_hash} =
+            if transaction_hash_string, do: Chain.string_to_full_hash(transaction_hash_string), else: {:ok, nil}
+
+          Log.get_by(%{block_number: block_number, index: index, transaction_hash: transaction_hash}, resolution)
 
         %{type: :token_transfer, id: id}, resolution ->
           %{"transaction_hash" => transaction_hash_string, "log_index" => log_index} = Utils.JSON.decode!(id)
@@ -86,6 +102,12 @@ defmodule BlockScoutWeb.GraphQL.Schema do
     field :block, :block do
       arg(:number, non_null(:integer))
       resolve(&Block.get_by/3)
+    end
+
+    @desc "Gets a token by contract address hash."
+    field :token, :token do
+      arg(:contract_address_hash, non_null(:address_hash))
+      resolve(&Token.get_by/3)
     end
 
     @desc "Gets token transfers by token contract address hash."
