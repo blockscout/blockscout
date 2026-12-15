@@ -9,7 +9,7 @@ defmodule Indexer.Fetcher.InternalTransactionTest do
   import Mox
 
   alias Explorer.{Chain, Repo}
-  alias Explorer.Chain.PendingBlockOperation
+  alias Explorer.Chain.{PendingBlockOperation, PendingTransactionOperation}
   alias Indexer.Fetcher.CoinBalance.Catchup, as: CoinBalanceCatchup
   alias Indexer.Fetcher.{InternalTransaction, PendingTransaction}
 
@@ -671,9 +671,120 @@ defmodule Indexer.Fetcher.InternalTransactionTest do
     end
   end
 
-  if Application.compile_env(:explorer, :chain_type) == :arbitrum do
-    alias Explorer.Chain.PendingTransactionOperation
+  describe "run/2 with transactions the node is not able to trace" do
+    @insufficient_funds_message "rpc error: code = Internal desc = spendable balance 52174029180907088basecro " <>
+                                  "is smaller than 224313922348389640basecro: insufficient funds"
 
+    setup %{json_rpc_named_arguments: json_rpc_named_arguments} do
+      # the outer setup restores the config
+      geth_config = Application.get_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth)
+
+      Application.put_env(
+        :ethereum_jsonrpc,
+        EthereumJSONRPC.Geth,
+        Keyword.merge(geth_config, block_traceable?: false, tracer: "call_tracer")
+      )
+
+      block = insert(:block)
+
+      [transaction_1, transaction_2] =
+        for _ <- 1..2 do
+          transaction = :transaction |> insert() |> with_block(block)
+          insert(:pending_transaction_operation, transaction_hash: transaction.hash)
+          Map.take(transaction, [:block_number, :hash, :index, :type])
+        end
+
+      %{
+        json_rpc_named_arguments:
+          Keyword.merge(json_rpc_named_arguments,
+            transport: EthereumJSONRPC.Mox,
+            transport_options: [http_options: []],
+            variant: EthereumJSONRPC.Geth
+          ),
+        transaction_1: transaction_1,
+        transaction_2: transaction_2
+      }
+    end
+
+    test "considers the transaction processed", %{
+      json_rpc_named_arguments: json_rpc_named_arguments,
+      transaction_1: transaction
+    } do
+      expect_traces(%{transaction.hash => {:error, @insufficient_funds_message}})
+
+      assert :ok == InternalTransaction.run([transaction], json_rpc_named_arguments)
+
+      refute Repo.get(PendingTransactionOperation, transaction.hash)
+      refute Repo.exists?(Chain.InternalTransaction)
+    end
+
+    test "retries only the rest of the batch", %{
+      json_rpc_named_arguments: json_rpc_named_arguments,
+      transaction_1: untraceable,
+      transaction_2: traceable
+    } do
+      expect_traces(%{untraceable.hash => {:error, @insufficient_funds_message}, traceable.hash => :ok})
+
+      assert {:retry, [traceable]} == InternalTransaction.run([untraceable, traceable], json_rpc_named_arguments)
+
+      refute Repo.get(PendingTransactionOperation, untraceable.hash)
+      assert Repo.get(PendingTransactionOperation, traceable.hash)
+    end
+
+    test "keeps handling other errors of the batch", %{
+      json_rpc_named_arguments: json_rpc_named_arguments,
+      transaction_1: untraceable,
+      transaction_2: failed
+    } do
+      expect_traces(%{
+        untraceable.hash => {:error, @insufficient_funds_message},
+        failed.hash => {:error, "historical backend error"}
+      })
+
+      assert {:retry, [failed]} == InternalTransaction.run([untraceable, failed], json_rpc_named_arguments)
+
+      refute Repo.get(PendingTransactionOperation, untraceable.hash)
+      assert Repo.get(PendingTransactionOperation, failed.hash)
+      assert Repo.get_by(Chain.Block, number: failed.block_number).refetch_needed
+    end
+
+    test "retries on other insufficient funds errors", %{
+      json_rpc_named_arguments: json_rpc_named_arguments,
+      transaction_1: transaction
+    } do
+      expect_traces(%{transaction.hash => {:error, "insufficient funds for gas * price + value"}})
+
+      assert {:retry, [transaction]} == InternalTransaction.run([transaction], json_rpc_named_arguments)
+
+      assert Repo.get(PendingTransactionOperation, transaction.hash)
+    end
+
+    defp expect_traces(hash_to_reply) do
+      replies = Map.new(hash_to_reply, fn {hash, reply} -> {to_string(hash), reply} end)
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn requests, _options ->
+        {:ok,
+         Enum.map(requests, fn %{id: id, method: "debug_traceTransaction", params: [hash, _]} ->
+           case Map.fetch!(replies, hash) do
+             :ok ->
+               %{
+                 id: id,
+                 result: %{
+                   "type" => "CALL",
+                   "from" => "0xa931c862e662134b85e4dc4baf5c70cc9ba74db4",
+                   "to" => "0x1469b17ebf82fedf56f04109e5207bdc4554288c"
+                 }
+               }
+
+             {:error, message} ->
+               %{id: id, error: %{code: -32000, message: message}}
+           end
+         end)}
+      end)
+    end
+  end
+
+  if Application.compile_env(:explorer, :chain_type) == :arbitrum do
     test "fetches internal transactions from Arbitrum", %{
       json_rpc_named_arguments: json_rpc_named_arguments
     } do
