@@ -21,6 +21,8 @@ defmodule BlockScoutWeb.Plug.GraphQLSchemaIntrospection do
   """
   import Plug.Conn
 
+  alias Absinthe.Blueprint
+
   alias Absinthe.Language.{
     Argument,
     BooleanValue,
@@ -146,7 +148,8 @@ defmodule BlockScoutWeb.Plug.GraphQLSchemaIntrospection do
   # The name is searched for first to parse only the queries which may match
   defp introspection_query?(%{"query" => query}) when is_binary(query) do
     with true <- String.contains?(query, @operation_name),
-         {:ok, %{input: %Document{definitions: definitions}}} <- Parse.run(query, token_limit: @token_limit),
+         {:ok, %{input: %Document{definitions: definitions}}} <-
+           Parse.run(%Blueprint{input: query}, token_limit: @token_limit),
          {[%OperationDefinition{operation: :query, name: @operation_name, directives: []} = operation], fragments} <-
            Enum.split_with(definitions, &is_struct(&1, OperationDefinition)),
          true <- Enum.all?(fragments, &is_struct(&1, Fragment)),
