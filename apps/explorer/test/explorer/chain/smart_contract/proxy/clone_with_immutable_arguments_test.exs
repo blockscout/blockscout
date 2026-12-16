@@ -2,6 +2,7 @@
 defmodule Explorer.Chain.SmartContract.Proxy.CloneWithImmutableArgumentsTest do
   use Explorer.DataCase
 
+  alias Explorer.Chain.SmartContract.Proxy
   alias Explorer.Chain.SmartContract.Proxy.CloneWithImmutableArguments
 
   # Test address hex (20 bytes = 40 hex chars)
@@ -172,7 +173,8 @@ defmodule Explorer.Chain.SmartContract.Proxy.CloneWithImmutableArgumentsTest do
     end
 
     test "returns implementation address hash for a deployed OpenZeppelin clone" do
-      # ERC-20 token clone on Robinhood Chain (0x02a5daFdBF51a7589C5eE45a6F1C00c5C51C7016), its arguments ABI-encoded
+      # The whole runtime code of an ERC-20 token clone on Robinhood Chain
+      # (0x02a5daFdBF51a7589C5eE45a6F1C00c5C51C7016), its arguments ABI-encoded
       bytecode =
         "0x363d3d373d3d3d363d733d1b11a106c6235704aa1b27f70683dfec4fa2435af43d82803e903d91602b57fd5bf3" <>
           "0000000000000000000000000000000000000000000000000000000000000001" <>
@@ -180,7 +182,14 @@ defmodule Explorer.Chain.SmartContract.Proxy.CloneWithImmutableArgumentsTest do
           "00000000000000000000000000000000000000000000000000000000000000c0" <>
           "0000000000000000000000000000000000000000000000000000000000000100" <>
           "000000000000000000000000000000000000000000000000000000000000000a" <>
-          "6d617878696e672e616400000000000000000000000000000000000000000000"
+          "6d617878696e672e616400000000000000000000000000000000000000000000" <>
+          "0000000000000000000000000000000000000000000000000000000000000004" <>
+          "4d41585800000000000000000000000000000000000000000000000000000000" <>
+          "0000000000000000000000000000000000000000000000000000000000000061" <>
+          "68747470733a2f2f6d617878696e672e61642f76312f6d657461646174612f30" <>
+          "7864643336626230623964656236323634666361303461633964623437303633" <>
+          "6438366165663161383137353765323566386161613030373366636235373231" <>
+          "6500000000000000000000000000000000000000000000000000000000000000"
 
       proxy_address = insert(:address, contract_code: bytecode)
       {:ok, impl_hash} = Explorer.Chain.Hash.Address.cast("0x3d1b11a106c6235704aa1b27f70683dfec4fa243")
@@ -199,6 +208,78 @@ defmodule Explorer.Chain.SmartContract.Proxy.CloneWithImmutableArgumentsTest do
 
       assert CloneWithImmutableArguments.quick_resolve_implementations(proxy_address, :clone_with_immutable_arguments) ==
                nil
+    end
+
+    test "returns nil when the code after the implementation address differs from the EIP-1167 runtime code" do
+      # each bytecode deviates from the 15-byte tail by a single byte and is followed by arguments
+      for altered_tail <- [
+            # CALL instead of DELEGATECALL
+            "5af13d82803e903d91602b57fd5bf3",
+            # another jump destination
+            "5af43d82803e903d91602c57fd5bf3",
+            # STOP instead of RETURN
+            "5af43d82803e903d91602b57fd5b00"
+          ] do
+        bytecode =
+          "0x363d3d373d3d3d363d73" <>
+            @test_impl_address <>
+            altered_tail <>
+            "AABBCCDDEE11223344556677"
+
+        proxy_address = insert(:address, contract_code: bytecode)
+
+        assert CloneWithImmutableArguments.quick_resolve_implementations(
+                 proxy_address,
+                 :clone_with_immutable_arguments
+               ) == nil
+      end
+    end
+
+    test "returns nil when the code before the implementation address differs from the EIP-1167 runtime code" do
+      bytecode =
+        "0x363d3d373d3d3d363d74" <>
+          @test_impl_address <>
+          "5af43d82803e903d91602b57fd5bf3" <>
+          "AABBCCDDEE11223344556677"
+
+      proxy_address = insert(:address, contract_code: bytecode)
+
+      assert CloneWithImmutableArguments.quick_resolve_implementations(proxy_address, :clone_with_immutable_arguments) ==
+               nil
+    end
+  end
+
+  describe "proxy type resolution" do
+    setup do
+      {:ok, impl_hash} = Explorer.Chain.Hash.Address.cast("0x" <> @test_impl_address)
+
+      %{impl_hash: impl_hash}
+    end
+
+    test "OpenZeppelin clone with immutable arguments is resolved as :clone_with_immutable_arguments",
+         %{impl_hash: impl_hash} do
+      bytecode =
+        "0x363d3d373d3d3d363d73" <>
+          @test_impl_address <>
+          "5af43d82803e903d91602b57fd5bf3" <>
+          "AA"
+
+      proxy_address = insert(:address, contract_code: bytecode)
+
+      assert %{proxy_type: :clone_with_immutable_arguments, address_hashes: [^impl_hash]} =
+               Proxy.try_to_get_implementation_from_known_proxy_patterns(proxy_address)
+    end
+
+    test "plain EIP-1167 clone without arguments is resolved as :eip1167", %{impl_hash: impl_hash} do
+      bytecode =
+        "0x363d3d373d3d3d363d73" <>
+          @test_impl_address <>
+          "5af43d82803e903d91602b57fd5bf3"
+
+      proxy_address = insert(:address, contract_code: bytecode)
+
+      assert %{proxy_type: :eip1167, address_hashes: [^impl_hash]} =
+               Proxy.try_to_get_implementation_from_known_proxy_patterns(proxy_address)
     end
   end
 
