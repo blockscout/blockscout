@@ -1,6 +1,7 @@
 defmodule Explorer.Chain.Address.ActivityTest do
   use Explorer.DataCase
 
+  alias Explorer.Chain
   alias Explorer.Chain.Address.Activity
   alias Explorer.Chain.{InternalTransaction, TokenTransfer, Transaction}
   alias Explorer.PagingOptions
@@ -262,6 +263,102 @@ defmodule Explorer.Chain.Address.ActivityTest do
       assert [{:token_transfer, %TokenTransfer{block_number: 1}}] = fetch_all_pages(address.hash, 1, nil)
     end
 
+    test "returns execTransaction calls to a Safe account as Safe transactions covering their token transfers" do
+      safe = insert(:address)
+      other_address = insert(:address)
+
+      safe_transaction = insert_exec_transaction(2, safe, value: 0)
+      insert_token_transfer(safe_transaction, 0, from_address: safe, to_address: other_address)
+      insert_internal_transaction(safe_transaction, 1, from_address: safe, to_address: other_address)
+      insert_internal_transaction(safe_transaction, 2, from_address: other_address, to_address: safe)
+
+      insert_exec_transaction(1, safe, value: 5)
+
+      assert [
+               {:safe_transaction, 2},
+               {:internal_transaction, 2},
+               {:internal_transaction, 2},
+               {:safe_transaction, 1}
+             ] == types_and_blocks(safe.hash, safe_account?: true)
+
+      # any other address may get a transaction with the same method id
+      assert [{:token_transfer, 2}, {:internal_transaction, 2}, {:internal_transaction, 2}, {:coin_transfer, 1}] ==
+               types_and_blocks(safe.hash, [])
+    end
+
+    test "returns the token transfers of a Safe account that no Safe transaction covers" do
+      safe = insert(:address)
+      other_address = insert(:address)
+
+      # not on the feed: anyone can send an execTransaction call that reverts
+      insert_exec_transaction(7, safe, [value: 5], status: :error)
+      insert_transaction(6, from_address: other_address, to_address: safe, value: 0)
+
+      unknown_status_transaction = insert_exec_transaction(4, safe, [value: 0], status: nil)
+      insert_token_transfer(unknown_status_transaction, 0, from_address: safe, to_address: other_address)
+
+      indirect_call = insert_exec_transaction(3, insert(:address), value: 0)
+      insert_token_transfer(indirect_call, 0, from_address: safe, to_address: other_address)
+      insert_internal_transaction(indirect_call, 1, from_address: safe, to_address: other_address)
+
+      contract_creation = insert_transaction(2, from_address: other_address, to_address: nil, value: 0)
+      insert_token_transfer(contract_creation, 0, from_address: other_address, to_address: safe)
+
+      # the input is shorter than a method id
+      insert_transaction(1, from_address: other_address, to_address: safe, value: 1, input: "0x6a76")
+
+      assert [
+               {:token_transfer, 4},
+               {:token_transfer, 3},
+               {:internal_transaction, 3},
+               {:token_transfer, 2},
+               {:coin_transfer, 1}
+             ] == types_and_blocks(safe.hash, safe_account?: true)
+    end
+
+    test "pages through the activity of a Safe account without gaps and duplicates at any scan limit" do
+      safe = insert(:address)
+      other_address = insert(:address)
+
+      # the rows the scan limit counts, but not on the feed
+      insert_transaction(7, from_address: other_address, to_address: safe, value: 0)
+      insert_transaction(6, from_address: other_address, to_address: safe, value: 0)
+
+      safe_transaction = insert_exec_transaction(5, safe, value: 0)
+      insert_token_transfer(safe_transaction, 0, from_address: safe, to_address: other_address)
+      insert_internal_transaction(safe_transaction, 1, from_address: safe, to_address: other_address)
+
+      coin_transfer = insert_transaction(4, from_address: other_address, to_address: safe, value: 1)
+      insert_token_transfer(coin_transfer, 0, from_address: other_address, to_address: safe)
+
+      insert_transaction(3, from_address: other_address, to_address: safe, value: 0)
+
+      safe_transaction_with_value = insert_exec_transaction(2, safe, value: 1)
+      insert_token_transfer(safe_transaction_with_value, 0, from_address: safe, to_address: other_address)
+
+      other_transaction = insert_transaction(1, from_address: other_address, to_address: insert(:address), value: 0)
+      insert_token_transfer(other_transaction, 0, from_address: other_address, to_address: safe)
+      insert_internal_transaction(other_transaction, 1, from_address: other_address, to_address: safe)
+
+      expected = [
+        {:safe_transaction, 5},
+        {:internal_transaction, 5},
+        {:coin_transfer, 4},
+        {:token_transfer, 4},
+        {:safe_transaction, 2},
+        {:token_transfer, 1},
+        {:internal_transaction, 1}
+      ]
+
+      for scan_limit <- [1, 2, 3, 1000], page_size <- 1..4 do
+        put_scan_limit(scan_limit)
+        items = fetch_all_pages(safe.hash, page_size, nil, safe_account?: true)
+
+        assert expected == Enum.map(items, fn {type, entity} -> {type, entity.block_number} end),
+               "scan limit #{scan_limit}, page size #{page_size}"
+      end
+    end
+
     test "returns an error when a query takes longer than the statement timeout" do
       address = insert(:address)
 
@@ -271,6 +368,48 @@ defmodule Explorer.Chain.Address.ActivityTest do
 
       # the connection is usable, and the timeout doesn't apply after the error
       assert {:ok, [], nil} = Activity.address_to_activity(address.hash)
+    end
+  end
+
+  describe "nested_token_transfers/3" do
+    test "returns the token transfers of the address in its sent and Safe transactions" do
+      address = insert(:address)
+      other_address = insert(:address)
+
+      [sent_transaction, safe_transaction, coin_transfer] =
+        for block_number <- 1..3 do
+          transaction = insert_transaction(block_number, from_address: other_address, to_address: other_address)
+          insert_token_transfer(transaction, 0, from_address: other_address, to_address: other_address)
+          insert_token_transfer(transaction, 1, from_address: address, to_address: other_address)
+          insert_token_transfer(transaction, 2, from_address: other_address, to_address: address)
+          transaction
+        end
+
+      items = [coin_transfer: coin_transfer, safe_transaction: safe_transaction, transaction: sent_transaction]
+
+      assert [{2, 1}, {2, 2}, {1, 1}, {1, 2}] ==
+               address.hash
+               |> Activity.nested_token_transfers(items, [])
+               |> Enum.map(fn {:token_transfer, token_transfer} ->
+                 # rendering takes the block data from it
+                 assert %Transaction{} = token_transfer.transaction
+                 {token_transfer.block_number, token_transfer.log_index}
+               end)
+    end
+
+    test "returns one token transfer more than shown, counting an ERC-1155 batch as one per token" do
+      address = insert(:address)
+      transaction = insert_transaction(1, from_address: address, to_address: insert(:address))
+
+      insert_batch_token_transfer(transaction, 0,
+        from_address: address,
+        token_ids: Enum.to_list(1..20),
+        amounts: Enum.to_list(1..20)
+      )
+
+      nested_token_transfers = Activity.nested_token_transfers(address.hash, [transaction: transaction], [])
+
+      assert Enum.count(nested_token_transfers) == Chain.get_token_transfers_per_transaction_preview_count() + 1
     end
   end
 
@@ -292,24 +431,29 @@ defmodule Explorer.Chain.Address.ActivityTest do
     end
   end
 
+  defp types_and_blocks(address_hash, options) do
+    {:ok, items, nil} = Activity.address_to_activity(address_hash, options)
+    Enum.map(items, fn {type, entity} -> {type, entity.block_number} end)
+  end
+
   # fails instead of looping when the paging doesn't move on
-  defp fetch_all_pages(address_hash, page_size, key, pages_left \\ 100)
+  defp fetch_all_pages(address_hash, page_size, key, options \\ [], pages_left \\ 100)
 
-  defp fetch_all_pages(_address_hash, _page_size, _key, 0), do: flunk("the feed has too many pages")
+  defp fetch_all_pages(_address_hash, _page_size, _key, _options, 0), do: flunk("the feed has too many pages")
 
-  defp fetch_all_pages(address_hash, page_size, key, pages_left) do
+  defp fetch_all_pages(address_hash, page_size, key, options, pages_left) do
     paging_options = %PagingOptions{page_size: page_size, key: key}
 
-    case Activity.address_to_activity(address_hash, paging_options: paging_options) do
+    case Activity.address_to_activity(address_hash, [paging_options: paging_options] ++ options) do
       {:ok, [], nil} ->
         []
 
       {:ok, items, nil} ->
         next_key = paging_key(Activity.paging_params(List.last(items)))
-        items ++ fetch_all_pages(address_hash, page_size, next_key, pages_left - 1)
+        items ++ fetch_all_pages(address_hash, page_size, next_key, options, pages_left - 1)
 
       {:ok, items, continuation} ->
-        items ++ fetch_all_pages(address_hash, page_size, paging_key(continuation), pages_left - 1)
+        items ++ fetch_all_pages(address_hash, page_size, paging_key(continuation), options, pages_left - 1)
     end
   end
 
@@ -342,6 +486,12 @@ defmodule Explorer.Chain.Address.ActivityTest do
     :transaction
     |> insert(attrs)
     |> with_block(insert(:block, number: block_number), status: :ok)
+  end
+
+  defp insert_exec_transaction(block_number, to_address, attrs, block_attrs \\ [status: :ok]) do
+    :transaction
+    |> insert([to_address: to_address, input: "0x6a761202" <> String.duplicate("0", 64)] ++ attrs)
+    |> with_block(insert(:block, number: block_number), block_attrs)
   end
 
   defp insert_token_transfer(transaction, log_index, attrs) do

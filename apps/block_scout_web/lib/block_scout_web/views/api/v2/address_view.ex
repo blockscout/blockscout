@@ -81,20 +81,34 @@ defmodule BlockScoutWeb.API.V2.AddressView do
     %{"items" => Enum.map(nft_collections, &prepare_nft_collection(&1)), "next_page_params" => next_page_params}
   end
 
-  def render("activity.json", %{items: items, summaries: summaries, next_page_params: next_page_params, conn: conn}) do
-    items =
-      items
+  def render("activity.json", %{
+        items: items,
+        nested_token_transfers: nested_token_transfers,
+        summaries: summaries,
+        next_page_params: next_page_params,
+        conn: conn
+      }) do
+    {items, nested_token_transfers} =
+      (items ++ nested_token_transfers)
       |> Activity.batch_map(
-        [:transaction, :coin_transfer],
+        [:transaction, :safe_transaction, :coin_transfer],
         &TransactionView.render("transactions.json", %{transactions: &1, conn: conn})
       )
       |> Activity.batch_map(
         [:token_transfer],
         &TransactionView.render("token_transfers.json", %{token_transfers: &1, conn: conn})
       )
-      |> Enum.map(&prepare_activity_item(&1, summaries))
+      |> Enum.split(Enum.count(items))
 
-    %{"items" => items, "next_page_params" => next_page_params}
+    nested_token_transfers =
+      Enum.group_by(nested_token_transfers, fn {_type, token_transfer} -> token_transfer["transaction_hash"] end, fn
+        {_type, token_transfer} -> token_transfer
+      end)
+
+    %{
+      "items" => Enum.map(items, &prepare_activity_item(&1, summaries, nested_token_transfers)),
+      "next_page_params" => next_page_params
+    }
   end
 
   @doc """
@@ -240,23 +254,31 @@ defmodule BlockScoutWeb.API.V2.AddressView do
   defp string_or_null(nil), do: nil
   defp string_or_null(other), do: to_string(other)
 
-  defp prepare_activity_item({:transaction, transaction}, summaries) do
+  defp prepare_activity_item({type, transaction}, summaries, nested_token_transfers)
+       when type in [:transaction, :safe_transaction] do
+    token_transfers = Map.get(nested_token_transfers, transaction["hash"], [])
+    preview_count = Chain.get_token_transfers_per_transaction_preview_count()
+
     %{
-      "type" => "transaction",
-      "transaction" => transaction,
+      "type" => to_string(type),
+      "transaction" => %{
+        transaction
+        | "token_transfers" => Enum.take(token_transfers, preview_count),
+          "token_transfers_overflow" => Enum.count(token_transfers) > preview_count
+      },
       "summary" => Map.get(summaries, transaction["hash"])
     }
   end
 
-  defp prepare_activity_item({:coin_transfer, transaction}, _summaries) do
+  defp prepare_activity_item({:coin_transfer, transaction}, _summaries, _nested_token_transfers) do
     %{"type" => "coin_transfer", "transaction" => transaction}
   end
 
-  defp prepare_activity_item({:token_transfer, token_transfer}, _summaries) do
+  defp prepare_activity_item({:token_transfer, token_transfer}, _summaries, _nested_token_transfers) do
     %{"type" => "token_transfer", "token_transfer" => token_transfer}
   end
 
-  defp prepare_activity_item({:internal_transaction, internal_transaction}, _summaries) do
+  defp prepare_activity_item({:internal_transaction, internal_transaction}, _summaries, _nested_token_transfers) do
     %{
       "type" => "internal_transaction",
       "internal_transaction" => InternalTransactionView.prepare_internal_transaction(internal_transaction)

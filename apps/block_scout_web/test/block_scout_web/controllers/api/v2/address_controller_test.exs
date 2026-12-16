@@ -2796,7 +2796,18 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       end)
     end
 
-    test "returns activity of Safe account", %{conn: conn} do
+    test "returns Safe transactions with their summaries and transfers of Safe account", %{
+      conn: conn,
+      original_config: original_config
+    } do
+      bypass = Bypass.open()
+
+      Application.put_env(
+        :block_scout_web,
+        BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        Keyword.merge(original_config, enabled: true, service_url: "http://localhost:#{bypass.port}")
+      )
+
       # runtime bytecode of Safe proxy v1.3.0
       address =
         insert(:contract_address,
@@ -2804,17 +2815,77 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
             "0x608060405273ffffffffffffffffffffffffffffffffffffffff600054167fa619486e0000000000000000000000000000000000000000000000000000000060003514156050578060005260206000f35b3660008037600080366000845af43d6000803e60008114156070573d6000fd5b3d6000f3fea2646970667358221220d1429297349653a4918076d650332de1a1068c5f3e07c5c82360c277770b955264736f6c63430007060033"
         )
 
-      transaction =
+      coin_transfer =
         :transaction
         |> insert(to_address: address, value: 1)
-        |> with_block(status: :ok)
+        |> with_block(insert(:block, number: 1), status: :ok)
 
-      transaction_hash = to_string(transaction.hash)
+      safe_transaction =
+        :transaction
+        |> insert(to_address: address, value: 0, input: "0x6a761202")
+        |> with_block(insert(:block, number: 2), status: :ok)
+
+      insert(:token_transfer,
+        transaction: safe_transaction,
+        block: safe_transaction.block,
+        block_number: safe_transaction.block_number,
+        from_address: address
+      )
+
+      summary = %{
+        "success" => true,
+        "data" => %{
+          "summaries" => [
+            %{
+              "summary_template" => "{action_type}",
+              "summary_template_variables" => %{"action_type" => %{"type" => "string", "value" => "Transfer"}}
+            }
+          ]
+        }
+      }
+
+      coin_transfer_hash = to_string(coin_transfer.hash)
+      safe_transaction_hash = to_string(safe_transaction.hash)
+      expect_summary_cache_misses(bypass)
+
+      Bypass.expect_once(bypass, "POST", "/transactions/summary/batch", fn conn ->
+        {:ok, body, conn} = Conn.read_body(conn)
+
+        case Jason.decode!(body) do
+          [%{"data" => %{"hash" => ^safe_transaction_hash}}] -> Conn.resp(conn, 200, Jason.encode!([summary]))
+          _ -> Conn.resp(conn, 400, "unexpected request body")
+        end
+      end)
 
       request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
 
-      assert %{"items" => [%{"type" => "coin_transfer", "transaction" => %{"hash" => ^transaction_hash}}]} =
-               json_response(request, 200)
+      assert %{
+               "items" => [
+                 %{
+                   "type" => "safe_transaction",
+                   "transaction" => %{
+                     "hash" => ^safe_transaction_hash,
+                     "token_transfers" => [%{"transaction_hash" => ^safe_transaction_hash}],
+                     "token_transfers_overflow" => false
+                   },
+                   "summary" => ^summary
+                 },
+                 %{"type" => "coin_transfer", "transaction" => %{"hash" => ^coin_transfer_hash}}
+               ],
+               "next_page_params" => nil
+             } = json_response(request, 200)
+    end
+
+    test "does not return execTransaction calls to EOA as Safe transactions", %{conn: conn} do
+      address = insert(:address)
+
+      :transaction
+      |> insert(to_address: address, value: 0, input: "0x6a761202")
+      |> with_block(status: :ok)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{"items" => [], "next_page_params" => nil} = json_response(request, 200)
     end
 
     test "returns activity of EOA with EIP-7702 delegation", %{conn: conn} do
@@ -2920,6 +2991,45 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                },
                %{"type" => "transaction", "transaction" => %{"hash" => ^sent_transaction_hash}, "summary" => ^summary}
              ] = items
+    end
+
+    test "returns the token transfers of the address inside its sent transaction", %{conn: conn} do
+      address = insert(:address)
+
+      [older_transaction, transaction] =
+        for block_number <- 1..2 do
+          :transaction
+          |> insert(from_address: address)
+          |> with_block(insert(:block, number: block_number), status: :ok)
+        end
+
+      # the first token transfer of the transaction is not of the address
+      for {transaction, log_index, attrs} <-
+            [{older_transaction, 0, from_address: address}, {transaction, 0, []}] ++
+              Enum.map(1..11, &{transaction, &1, from_address: address}) do
+        insert(
+          :token_transfer,
+          [
+            transaction: transaction,
+            block: transaction.block,
+            block_number: transaction.block_number,
+            log_index: log_index
+          ] ++ attrs
+        )
+      end
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{
+               "items" => [
+                 %{"transaction" => %{"token_transfers" => token_transfers, "token_transfers_overflow" => true}},
+                 %{"transaction" => %{"token_transfers" => [%{"log_index" => 0}], "token_transfers_overflow" => false}}
+               ],
+               "next_page_params" => nil
+             } = json_response(request, 200)
+
+      assert Enum.map(token_transfers, & &1["log_index"]) == Enum.to_list(1..10)
+      assert Enum.all?(token_transfers, &(&1["from"]["hash"] == Address.checksum(address.hash)))
     end
 
     test "returns null summary when transaction interpreter is disabled", %{

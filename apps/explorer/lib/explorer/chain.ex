@@ -2133,16 +2133,28 @@ defmodule Explorer.Chain do
   #{@default_page_size} token transfers, the first ones by log index, applies to
   each transaction separately, not to all of them together.
 
+  The `:limit` option changes the limit. With the `:address_hash` option, only
+  the token transfers from or to the address are returned.
+
   Returns a map from a transaction hash to its token transfers ordered by log
   index.
   """
-  @spec transactions_to_token_transfers([Hash.Full.t()], [necessity_by_association_option | api?()]) :: %{
-          Hash.Full.t() => [TokenTransfer.t()]
-        }
+  @spec transactions_to_token_transfers([Hash.Full.t()], [
+          necessity_by_association_option
+          | api?()
+          | {:address_hash, Hash.Address.t()}
+          | {:limit, pos_integer()}
+        ]) :: %{Hash.Full.t() => [TokenTransfer.t()]}
   def transactions_to_token_transfers([], _options), do: %{}
 
   def transactions_to_token_transfers(transaction_hashes, options) when is_list(options) do
-    necessity_by_association = Keyword.get(options, :necessity_by_association, %{})
+    {token_associations, necessity_by_association} =
+      options |> Keyword.get(:necessity_by_association, %{}) |> Map.split_with(&match?({[token: _], _}, &1))
+
+    token_necessity_by_association =
+      Map.new(token_associations, fn {[token: association], necessity} -> {association, necessity} end)
+
+    limit = Keyword.get(options, :limit, @default_page_size)
 
     transaction_token_transfers_query =
       TokenTransfer
@@ -2153,11 +2165,12 @@ defmodule Explorer.Chain do
           token_transfer.block_hash == transaction.block_hash and
           token_transfer.block_number == transaction.block_number
       )
-      # Unlike `transaction_to_token_transfers/2`, the token is not joined here:
-      # every token transfer has its token, which the indexer imports together
-      # with the transfer, and the token is joined once below for the preload.
-      |> ExplorerHelper.maybe_hide_scam_addresses_for_token_transfers(options)
-      |> limit(^@default_page_size)
+      |> where_token_transfer_from_or_to(options[:address_hash])
+      # Unlike in `transaction_to_token_transfers/2`, the tokens are not joined: the
+      # query reads all the token transfers of each transaction, and a lookup of a
+      # popular token is slow, as it walks the dead versions of its often updated row.
+      |> ExplorerHelper.maybe_hide_scam_addresses_for_token_transfers_without_token_join(options)
+      |> limit(^limit)
       |> order_by([token_transfer], asc: token_transfer.log_index)
       |> select([token_transfer], %{
         transaction_hash: token_transfer.transaction_hash,
@@ -2177,14 +2190,40 @@ defmodule Explorer.Chain do
         token_transfer.transaction_hash == page.transaction_hash and token_transfer.block_hash == page.block_hash and
           token_transfer.log_index == page.log_index
     )
-    |> join(:inner, [token_transfer], token in assoc(token_transfer, :token), as: :token)
-    |> preload([token: token], [{:token, token}])
     |> join_associations(necessity_by_association)
     |> select_repo(options).all()
+    |> put_tokens(token_necessity_by_association, options)
     |> Enum.group_by(& &1.transaction_hash)
     |> Map.new(fn {transaction_hash, token_transfers} ->
       {transaction_hash, Enum.sort_by(token_transfers, & &1.log_index)}
     end)
+  end
+
+  # Each token is loaded once, not once per token transfer. A token transfer
+  # without a token is dropped, as by the join in `transaction_to_token_transfers/2`.
+  defp put_tokens([], _necessity_by_association, _options), do: []
+
+  defp put_tokens(token_transfers, necessity_by_association, options) do
+    tokens =
+      token_transfers
+      |> Enum.map(& &1.token_contract_address_hash)
+      |> Enum.uniq()
+      |> Token.get_by_contract_address_hashes(Keyword.put(options, :necessity_by_association, necessity_by_association))
+      |> Map.new(&{&1.contract_address_hash, &1})
+
+    for %TokenTransfer{} = token_transfer <- token_transfers,
+        token = tokens[token_transfer.token_contract_address_hash],
+        do: %TokenTransfer{token_transfer | token: token}
+  end
+
+  defp where_token_transfer_from_or_to(query, nil), do: query
+
+  defp where_token_transfer_from_or_to(query, address_hash) do
+    where(
+      query,
+      [token_transfer],
+      token_transfer.from_address_hash == ^address_hash or token_transfer.to_address_hash == ^address_hash
+    )
   end
 
   @doc """

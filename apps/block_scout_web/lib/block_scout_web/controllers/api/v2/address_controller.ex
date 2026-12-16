@@ -55,6 +55,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   alias Explorer.Chain.{Address, Beacon.Deposit, Block, Hash, Token, Transaction}
   alias Explorer.Chain.Address.{Activity, CoinBalance, Counters}
   alias Explorer.Chain.Cache.Counters.AddressCounters
+  alias Explorer.Chain.SmartContract.Proxy.MasterCopy
 
   alias Explorer.Chain.Token.FiatValue
   alias Explorer.Chain.Token.Instance
@@ -744,7 +745,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   operation :activity,
     summary: "List activity of a specific address",
     description:
-      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, native coin transfers received by the address, token transfers, and native coin transfers via internal transactions. Token transfers and internal transactions of a transaction sent by the address are not listed separately. Available only for EOAs, including the ones with an EIP-7702 delegation, and Safe accounts. A request scans a limited number of the address's transactions, internal transactions, and token transfers, so a page may have fewer items than the page size, even none, while `next_page_params` points to the rest of the feed.",
+      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, native coin transfers received by the address, successful calls of `execTransaction` to the address with their summaries if it is a Safe account, token transfers, and native coin transfers via internal transactions. Token transfers from or to the address in a transaction sent by it or in a Safe transaction are not listed separately, but inside the transaction. Internal transactions of a transaction sent by the address are not listed. Available only for EOAs, including the ones with an EIP-7702 delegation, and Safe accounts. A request scans a limited number of the address's transactions, internal transactions, and token transfers, so a page may have fewer items than the page size, even none, while `next_page_params` points to the rest of the feed.",
     parameters:
       base_params() ++
         [address_hash_param()] ++
@@ -806,7 +807,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
         _ ->
           conn
           |> put_status(200)
-          |> render(:activity, %{items: [], summaries: %{}, next_page_params: nil})
+          |> render(:activity, %{items: [], nested_token_transfers: [], summaries: %{}, next_page_params: nil})
       end
     end
   end
@@ -815,7 +816,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     paging_options = activity_paging_options(params)
 
     options =
-      [paging_options: paging_options]
+      [paging_options: paging_options, safe_account?: MasterCopy.safe_proxy?(address)]
       |> Keyword.merge(@api_true)
       |> fetch_scam_token_toggle(conn)
 
@@ -829,15 +830,22 @@ defmodule BlockScoutWeb.API.V2.AddressController do
       # the feed stopped scanning before the page got full
       next_page_params = next_page_params || continuation_page_params(continuation, other_params)
 
-      items = preload_activity_participants(items)
+      # the nested token transfers go along with the items, so that their addresses
+      # and tokens are loaded together with the ones of the other token transfers
+      items_with_nested =
+        preload_activity_participants(items ++ Activity.nested_token_transfers(address.hash, items, options))
+
       # requested before the ENS names and metadata of the feed are added, which
       # the request bodies of the single transaction summary don't have either
-      summaries = sent_transactions_summaries(items)
+      summaries = transactions_summaries(items_with_nested)
+
+      {items, nested_token_transfers} = items_with_nested |> preload_activity_meta() |> Enum.split(Enum.count(items))
 
       conn
       |> put_status(200)
       |> render(:activity, %{
-        items: preload_activity_meta(items),
+        items: items,
+        nested_token_transfers: nested_token_transfers,
         summaries: summaries,
         next_page_params: next_page_params
       })
@@ -867,15 +875,15 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     |> Map.merge(continuation)
   end
 
-  defp sent_transactions_summaries(items) do
-    sent_transactions = for {:transaction, transaction} <- items, do: transaction
-    TransactionInterpretationService.interpret_batch(sent_transactions)
+  defp transactions_summaries(items) do
+    transactions = for {type, transaction} <- items, type in [:transaction, :safe_transaction], do: transaction
+    TransactionInterpretationService.interpret_batch(transactions)
   end
 
   # Address participants of all three entity types are loaded per type, keeping the feed order.
   defp preload_activity_participants(items) do
     items
-    |> Activity.batch_map([:transaction, :coin_transfer], fn transactions ->
+    |> Activity.batch_map([:transaction, :safe_transaction, :coin_transfer], fn transactions ->
       transactions
       |> Chain.select_repo(@api_true).preload(Map.keys(address_transactions_necessity_by_association()))
       |> Chain.preload_address_participants(
@@ -907,7 +915,10 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   # ENS names and metadata of the address participants, per entity type.
   defp preload_activity_meta(items) do
     items
-    |> Activity.batch_map([:transaction, :coin_transfer], &maybe_preload_ens_and_metadata(&1, :transactions))
+    |> Activity.batch_map(
+      [:transaction, :safe_transaction, :coin_transfer],
+      &maybe_preload_ens_and_metadata(&1, :transactions)
+    )
     |> Activity.batch_map([:token_transfer], &maybe_preload_ens_and_metadata(&1, :token_transfers))
     |> Activity.batch_map([:internal_transaction], &maybe_preload_ens_and_metadata/1)
   end

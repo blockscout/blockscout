@@ -4,16 +4,25 @@ defmodule Explorer.Chain.Address.Activity do
   Builds the activity feed of an address, newest first. The feed consists of:
 
     * transactions sent by the address (`:transaction`);
+    * successful calls of `execTransaction` to the address, if it is a Safe
+      account (`:safe_transaction`);
     * successful transactions with a positive native coin value received by the
       address (`:coin_transfer`);
     * token transfers from or to the address (`:token_transfer`);
     * successful internal transactions of successful transactions with a
       positive native coin value from or to the address (`:internal_transaction`).
 
-  Failed sent transactions are returned, as they cost the address a fee.
+  Failed sent transactions are returned, as they cost the address a fee. Failed
+  calls of `execTransaction` are not: anyone can send them, and nothing proves
+  that the owners of the Safe account signed them.
 
-  Token transfers and internal transactions of a transaction sent by the
-  address are not returned separately: the transaction already covers them.
+  Token transfers of a transaction sent by the address and of a Safe transaction
+  are not returned separately: `nested_token_transfers/3` returns them to be shown
+  inside the transaction. Internal transactions of a sent transaction are not
+  returned either, while the ones of a Safe transaction are: nothing else tells
+  how much native coin the Safe account has sent. A Safe transaction executed not
+  by a direct call to the Safe account, but via a module, a relay contract or
+  another Safe account, is not recognized: only its transfers are returned.
 
   Items are ordered by `(block_number, transaction_index)` descending. Within one
   transaction, the transaction itself goes first, then its token transfers by
@@ -23,10 +32,10 @@ defmodule Explorer.Chain.Address.Activity do
 
   Some queries drop most of the rows they scan: received coin transfers and
   internal transactions filter by a positive value, and a Safe account gets many
-  incoming transactions and internal transactions without one; token transfers
-  drop the ones of the address's own transactions and, when they are hidden, of
-  scam tokens, which an address can get by tens of thousands. Such a query scans
-  at most `@default_scan_limit` newest rows of the address after the paging key,
+  internal transactions without one; token transfers drop the ones of the
+  address's own and Safe transactions and, when they are hidden, of scam tokens,
+  which an address can get by tens of thousands. Such a query scans at most
+  `@default_scan_limit` newest rows of the address after the paging key,
   `@default_token_transfers_scan_limit` for the cheaper token transfer rows, and
   when they don't fill the page, the page is cut at the oldest row it scanned:
   the query knows nothing about the rows past it. The next round continues from
@@ -37,7 +46,7 @@ defmodule Explorer.Chain.Address.Activity do
   import Ecto.Query
 
   alias Explorer.{Chain, PagingOptions}
-  alias Explorer.Chain.{Address, Hash, InternalTransaction, TokenTransfer, Transaction}
+  alias Explorer.Chain.{Address, Data, Hash, InternalTransaction, TokenTransfer, Transaction}
   alias Explorer.Chain.SmartContract.Proxy.MasterCopy
   alias Explorer.Helper, as: ExplorerHelper
 
@@ -46,10 +55,13 @@ defmodule Explorer.Chain.Address.Activity do
   @default_token_transfers_scan_limit 5000
   @scan_rounds 3
 
-  @type item_type :: :transaction | :coin_transfer | :token_transfer | :internal_transaction
+  # the selector of `execTransaction`, the same in all the supported versions of Safe
+  @safe_exec_transaction_method_id <<0x6A761202::32>>
+
+  @type item_type :: :transaction | :safe_transaction | :coin_transfer | :token_transfer | :internal_transaction
 
   @type item ::
-          {:transaction | :coin_transfer, Transaction.t()}
+          {:transaction | :safe_transaction | :coin_transfer, Transaction.t()}
           | {:token_transfer, TokenTransfer.t()}
           | {:internal_transaction, InternalTransaction.t()}
 
@@ -84,6 +96,9 @@ defmodule Explorer.Chain.Address.Activity do
   `paging_params/1` of the last item of the previous page or from the returned
   paging params; the keys absent there are `nil`.
 
+  Safe transactions are returned only with the `:safe_account?` option, which
+  tells that the address is a Safe account.
+
   Token transfers come with `:transaction` preloaded. Internal transactions
   come with `:transaction_hash`, `:block` and address hashes resolved, but
   without `:transaction`.
@@ -98,6 +113,7 @@ defmodule Explorer.Chain.Address.Activity do
           Chain.paging_options()
           | Chain.api?()
           | {:show_scam_tokens?, boolean() | nil}
+          | {:safe_account?, boolean()}
           | {:statement_timeout, pos_integer()}
         ]) :: {:ok, [item()], paging_params() | nil} | {:error, :statement_timeout}
   def address_to_activity(address_hash, options \\ []) do
@@ -162,21 +178,34 @@ defmodule Explorer.Chain.Address.Activity do
   #
   # Each query is bounded by the block of the `page_size`-th item found so far
   # or of the boundary so far, whichever is newer: the older items don't get on
-  # the page. The received coin transfers query reads the most expensive rows,
-  # so it goes last and gets the narrowest bound. The bound by the sent
-  # transactions also keeps the transfer queries from scanning the transfers of
-  # the address's own transactions, which they filter out.
+  # the page. The received transactions query reads the most expensive rows, so
+  # it goes last and gets the narrowest bound. The bound by the sent transactions
+  # also keeps the transfer queries from scanning the transfers of the address's
+  # own transactions, which they filter out.
+  #
+  # For a Safe account this query goes first: most of the received transactions
+  # are Safe ones, which fill the page soon and bound the other queries.
   defp fetch_round(address_hash, paging_options, scan_limits, options, repo) do
     page_size = paging_options.page_size
+    safe_account? = safe_account?(options)
     sent_transactions = sent_transactions(address_hash, paging_options, repo)
 
-    min_block_number = min_block_number(sent_transactions, nil, page_size)
+    {safe_account_transactions, boundary} =
+      if safe_account?,
+        do: received_transactions(address_hash, nil, paging_options, scan_limits.default, options, repo),
+        else: {[], nil}
+
+    safe_transaction_hashes = for {:safe_transaction, transaction} <- safe_account_transactions, do: transaction.hash
+    options = Keyword.put(options, :safe_transaction_hashes, safe_transaction_hashes)
+
+    found = sent_transactions ++ safe_account_transactions
+    min_block_number = min_block_number(found, boundary, page_size)
 
     {internal_transactions_from, internal_transactions_from_boundary} =
       internal_transactions(address_hash, :from, min_block_number, paging_options, scan_limits.default, options, repo)
 
-    found = sent_transactions ++ internal_transactions_from
-    boundary = newest_boundary([internal_transactions_from_boundary])
+    found = found ++ internal_transactions_from
+    boundary = newest_boundary([boundary, internal_transactions_from_boundary])
     min_block_number = min_block_number(found, boundary, page_size)
 
     {internal_transactions_to, internal_transactions_to_boundary} =
@@ -201,7 +230,9 @@ defmodule Explorer.Chain.Address.Activity do
     min_block_number = min_block_number(found, boundary, page_size)
 
     {coin_transfers, coin_transfers_boundary} =
-      received_coin_transfers(address_hash, min_block_number, paging_options, scan_limits.default, repo)
+      if safe_account?,
+        do: {[], nil},
+        else: received_transactions(address_hash, min_block_number, paging_options, scan_limits.default, options, repo)
 
     boundary = newest_boundary([boundary, coin_transfers_boundary])
 
@@ -248,7 +279,8 @@ defmodule Explorer.Chain.Address.Activity do
   Returns the paging params pointing right after the given activity item.
   """
   @spec paging_params(item()) :: paging_params()
-  def paging_params({type, %Transaction{} = transaction}) when type in [:transaction, :coin_transfer] do
+  def paging_params({type, %Transaction{} = transaction})
+      when type in [:transaction, :safe_transaction, :coin_transfer] do
     %{block_number: transaction.block_number, transaction_index: transaction.index}
   end
 
@@ -271,6 +303,38 @@ defmodule Explorer.Chain.Address.Activity do
       transaction_index: internal_transaction.transaction_index,
       index: internal_transaction.index
     }
+  end
+
+  @doc """
+  Returns the token transfers from or to the address in its sent and Safe
+  transactions among the given items, which the feed doesn't return separately.
+
+  They go in the order of the items, the ones of a transaction by `log_index`
+  ascending, with `:transaction` set. An ERC-1155 batch transfer is returned as
+  one item per token. At most one token transfer more than
+  `Chain.get_token_transfers_per_transaction_preview_count/0` is returned per
+  transaction, so that the caller can tell whether there are more of them than
+  it shows. The options are the ones of `address_to_activity/2`.
+  """
+  @spec nested_token_transfers(Hash.Address.t(), [item()], [Chain.api?() | {:show_scam_tokens?, boolean() | nil}]) ::
+          [{:token_transfer, TokenTransfer.t()}]
+  def nested_token_transfers(address_hash, items, options) do
+    limit = Chain.get_token_transfers_per_transaction_preview_count() + 1
+    transactions = for {type, transaction} <- items, type in [:transaction, :safe_transaction], do: transaction
+
+    token_transfers =
+      transactions
+      |> Enum.map(& &1.hash)
+      |> Chain.transactions_to_token_transfers([address_hash: address_hash, limit: limit] ++ options)
+
+    for transaction <- transactions,
+        %TokenTransfer{} = token_transfer <-
+          token_transfers
+          |> Map.get(transaction.hash, [])
+          |> Chain.flat_1155_batch_token_transfers()
+          |> Enum.take(limit) do
+      {:token_transfer, %TokenTransfer{token_transfer | transaction: transaction}}
+    end
   end
 
   @doc """
@@ -312,32 +376,79 @@ defmodule Explorer.Chain.Address.Activity do
     |> Enum.map(&{:transaction, &1})
   end
 
-  defp received_coin_transfers(address_hash, min_block_number, paging_options, scan_limit, repo) do
+  # Returns the received coin transfers and, for a Safe account, the Safe transactions.
+  defp received_transactions(address_hash, min_block_number, paging_options, scan_limit, options, repo) do
+    safe_account? = safe_account?(options)
+
     query =
       Transaction
       |> where([transaction], transaction.to_address_hash == ^address_hash)
       |> where_min_block_number(min_block_number)
       |> transactions_query(paging_options)
 
-    coin_transfers =
+    received_transactions =
       query
       |> limit(^scan_limit)
       |> subquery()
+      |> from(as: :transaction)
       |> where(
         [transaction],
         transaction.block_consensus == true and transaction.from_address_hash != ^address_hash and
-          transaction.value > ^0 and transaction.status == :ok
+          transaction.status == :ok
       )
+      |> where(^received_transaction_condition(address_hash, safe_account?))
       |> order_by([transaction], desc: transaction.block_number, desc: transaction.index)
       |> limit(^paging_options.page_size)
       |> repo.all()
-      |> Enum.map(&{:coin_transfer, &1})
+      |> Enum.map(&{received_transaction_type(&1, safe_account?), &1})
 
     boundary =
-      if Enum.count(coin_transfers) < paging_options.page_size,
+      if Enum.count(received_transactions) < paging_options.page_size,
         do: scan_boundary(query, :coin_transfer, [:block_number, :index], scan_limit, repo)
 
-    {coin_transfers, boundary}
+    {received_transactions, boundary}
+  end
+
+  defp received_transaction_condition(address_hash, true),
+    do: dynamic([transaction], transaction.value > ^0 or ^safe_transaction_condition(address_hash))
+
+  defp received_transaction_condition(_address_hash, false), do: dynamic([transaction], transaction.value > ^0)
+
+  defp received_transaction_type(%Transaction{input: %Data{bytes: @safe_exec_transaction_method_id <> _}}, true),
+    do: :safe_transaction
+
+  defp received_transaction_type(_transaction, _safe_account?), do: :coin_transfer
+
+  defp safe_account?(options), do: Keyword.get(options, :safe_account?, false)
+
+  # The same condition selects the Safe transactions and drops their token
+  # transfers, so a token transfer is never dropped without its transaction.
+  defp safe_transaction_condition(address_hash) do
+    dynamic(
+      [transaction: transaction],
+      transaction.to_address_hash == ^address_hash and
+        fragment("SUBSTRING(? FOR 4)", transaction.input) == ^@safe_exec_transaction_method_id and
+        transaction.status == :ok
+    )
+  end
+
+  # The condition is `NULL` for a transaction without a status or a recipient,
+  # and `NOT` would keep it `NULL` and drop the token transfers of the transaction.
+  defp reject_safe_transactions(query, address_hash, options) do
+    if safe_account?(options),
+      do: where(query, ^dynamic(not coalesce(^safe_transaction_condition(address_hash), false))),
+      else: query
+  end
+
+  # The token transfers of the Safe transactions found in this round are dropped
+  # before the join with the transactions: a Safe account paying out to many
+  # recipients has thousands of them on a page, and each join costs a lookup.
+  # `reject_safe_transactions/3` drops the ones of the other Safe transactions.
+  defp reject_found_safe_transactions(query, options) do
+    case Keyword.get(options, :safe_transaction_hashes, []) do
+      [] -> query
+      hashes -> where(query, [token_transfer], token_transfer.transaction_hash not in ^hashes)
+    end
   end
 
   defp transactions_query(query, paging_options) do
@@ -374,7 +485,7 @@ defmodule Explorer.Chain.Address.Activity do
   # the paging key orders them by their transactions, and the transaction index
   # is in the transactions table only. Reading them by an index scan within one
   # block needs no scan limit. The transfers of the older blocks are read like
-  # the received coin transfers.
+  # the received transactions.
   #
   # The scan boundary query reads the scanned rows again. A CTE shared by both
   # queries would read them once, but PostgreSQL before 17 doesn't know the
@@ -445,11 +556,13 @@ defmodule Explorer.Chain.Address.Activity do
   # The first binding is the token transfer, of the table or of a subquery.
   defp filter_token_transfers(query, address_hash, options) do
     query
+    |> reject_found_safe_transactions(options)
     |> join(:inner, [token_transfer], transaction in Transaction,
       on: transaction.hash == token_transfer.transaction_hash,
       as: :transaction
     )
     |> where([transaction: transaction], transaction.from_address_hash != ^address_hash)
+    |> reject_safe_transactions(address_hash, options)
     |> ExplorerHelper.maybe_hide_scam_addresses_for_token_transfers_without_token_join(options)
     |> preload([transaction: transaction], transaction: transaction)
   end
@@ -623,7 +736,7 @@ defmodule Explorer.Chain.Address.Activity do
 
   # Keys are compared in descending order, so the negated `index_in_batch` keeps
   # the items of an ERC-1155 batch in the batch order.
-  defp sort_key({type, %Transaction{} = transaction}) when type in [:transaction, :coin_transfer],
+  defp sort_key({type, %Transaction{} = transaction}) when type in [:transaction, :safe_transaction, :coin_transfer],
     do: {transaction.block_number, transaction.index, 2, 0, 0}
 
   defp sort_key({:token_transfer, token_transfer}),

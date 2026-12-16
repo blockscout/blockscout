@@ -1913,6 +1913,63 @@ defmodule Explorer.ChainTest do
                Chain.transaction_to_token_transfers(other_transaction.hash, options)
     end
 
+    test "returns the first token transfers from or to the given address up to the limit" do
+      transaction = :transaction |> insert() |> with_block()
+      address = insert(:address)
+
+      for {log_index, attrs} <- [
+            {0, []},
+            {1, [from_address: address]},
+            {2, [to_address: address]},
+            {3, [to_address: address]}
+          ] do
+        insert(
+          :token_transfer,
+          [
+            transaction: transaction,
+            block: transaction.block,
+            block_number: transaction.block_number,
+            log_index: log_index
+          ] ++ attrs
+        )
+      end
+
+      token_transfers = Chain.transactions_to_token_transfers([transaction.hash], address_hash: address.hash, limit: 2)
+
+      assert Enum.map(token_transfers[transaction.hash], & &1.log_index) == [1, 2]
+    end
+
+    test "hides the token transfers of scam tokens" do
+      initial_hide_scam_addresses = Application.get_env(:block_scout_web, :hide_scam_addresses)
+      Application.put_env(:block_scout_web, :hide_scam_addresses, true)
+      on_exit(fn -> Application.put_env(:block_scout_web, :hide_scam_addresses, initial_hide_scam_addresses) end)
+
+      transaction = :transaction |> insert() |> with_block()
+
+      [scam_token_transfer, token_transfer] =
+        for log_index <- 0..1 do
+          insert(:token_transfer,
+            transaction: transaction,
+            block: transaction.block,
+            block_number: transaction.block_number,
+            log_index: log_index
+          )
+        end
+
+      insert(:scam_badge_to_address, address_hash: scam_token_transfer.token_contract_address_hash)
+
+      assert %{log_index: 1, token: %Token{} = token} =
+               [transaction.hash]
+               |> Chain.transactions_to_token_transfers([])
+               |> Map.fetch!(transaction.hash)
+               |> then(fn [token_transfer] -> token_transfer end)
+
+      assert token.contract_address_hash == token_transfer.token_contract_address_hash
+
+      assert [%{log_index: 0}, %{log_index: 1}] =
+               Chain.transactions_to_token_transfers([transaction.hash], show_scam_tokens?: true)[transaction.hash]
+    end
+
     test "returns an empty map without transactions" do
       assert Chain.transactions_to_token_transfers([], []) == %{}
     end
