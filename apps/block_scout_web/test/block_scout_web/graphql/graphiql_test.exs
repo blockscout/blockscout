@@ -131,6 +131,11 @@ defmodule BlockScoutWeb.GraphQL.GraphiQLTest do
         {"lacks a nested field", "isDeprecated\n    deprecationReason\n  }\n  inputFields",
          "isDeprecated\n  }\n  inputFields"},
         {"excludes deprecated fields", "fields(includeDeprecated: true)", "fields"},
+        {"selects '__typename' of the schema", "__schema {", "__schema {\n    __typename"},
+        {"selects '__typename' in a fragment", "fragment TypeRef on __Type {",
+         "fragment TypeRef on __Type {\n  __typename"},
+        {"selects an unknown field", "__schema {", "__schema {\n    unknown"},
+        {"selects a field at a wrong place", "directives {", "directives {\n      ofType { name }"},
         {"has a directive", "defaultValue", "defaultValue @skip(if: true)"},
         {"does not use a fragment", "types {\n      ...FullType\n    }", "types {\n      name\n    }"},
         {"has fragments which only refer to each other", "fragment FullType on __Type {",
@@ -143,6 +148,42 @@ defmodule BlockScoutWeb.GraphQL.GraphiQLTest do
       refute GraphQLSchemaIntrospection.call(%{conn | params: %{"query" => query}}, []).halted
     end
   end
+
+  test "the cached schema includes the fields which only some clients request", %{conn: conn} do
+    query =
+      @introspection_query
+      |> String.replace("queryType {", "queryType {\n      kind")
+      |> String.replace("inputFields {", "inputFields(includeDeprecated: true) {")
+      |> String.replace("defaultValue", "defaultValue\n  isDeprecated\n  deprecationReason")
+
+    assert %{"data" => %{"__schema" => schema}} = execute(conn, "/graphiql", query: query)
+
+    assert schema["queryType"] == %{"kind" => "OBJECT", "name" => "RootQueryType"}
+
+    argument =
+      schema["types"] |> Enum.find(&(&1["name"] == "RootQueryType")) |> get_in(["fields", Access.at(0), "args"])
+
+    assert [%{"isDeprecated" => false, "deprecationReason" => nil} | _] = argument
+  end
+
+  test "the cached schema has the same content as the executed query" do
+    {:ok, expected} = Absinthe.Schema.introspect(BlockScoutWeb.GraphQL.Schema)
+
+    conn = GraphQLSchemaIntrospection.call(%{build_conn() | params: %{"query" => @introspection_query}}, [])
+    assert conn.halted
+
+    assert_includes(Utils.JSON.decode!(conn.resp_body), expected |> Utils.JSON.encode!() |> Utils.JSON.decode!())
+  end
+
+  defp assert_includes(actual, expected) when is_map(expected),
+    do: Enum.each(expected, fn {key, value} -> assert_includes(Map.fetch!(actual, key), value) end)
+
+  defp assert_includes(actual, expected) when is_list(expected) do
+    assert length(actual) == length(expected)
+    actual |> Enum.zip(expected) |> Enum.each(fn {actual, expected} -> assert_includes(actual, expected) end)
+  end
+
+  defp assert_includes(actual, expected), do: assert(actual == expected)
 
   defp execute(conn, path, params) do
     conn = post(conn, path, params)

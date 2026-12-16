@@ -10,9 +10,12 @@ defmodule BlockScoutWeb.Plug.GraphQLSchemaIntrospection do
 
   The cached response is returned only for the standard introspection query: the single
   operation of the document is named `IntrospectionQuery` and selects the whole schema
-  without aliases and directives. Versions of this query differ between GraphQL clients,
-  so a few optional fields (such as descriptions) are not compared with the cached
-  response. Any other query is executed as usual.
+  without aliases and directives. Any other query is executed as usual.
+
+  Versions of this query differ between GraphQL clients, so the cached response includes
+  all the fields they may select, and may have optional fields (such as descriptions) which
+  were not requested. A query which selects anything else (such as `__typename`) is not
+  answered from the cache.
 
   GraphiQL does not send the `operationName` parameter, so it is not required.
   """
@@ -29,7 +32,6 @@ defmodule BlockScoutWeb.Plug.GraphQLSchemaIntrospection do
   }
 
   alias Absinthe.Phase.Parse
-  alias Absinthe.Schema
 
   @operation_name "IntrospectionQuery"
 
@@ -58,11 +60,72 @@ defmodule BlockScoutWeb.Plug.GraphQLSchemaIntrospection do
     }
   }
 
-  @introspection_json BlockScoutWeb.GraphQL.Schema
-                      |> Schema.introspect()
+  # The selections included in the cached response. The type reference is deeper than in any known client.
+  @cached_root_type %{"kind" => %{}, "name" => %{}}
+  @cached_type_ref Enum.reduce(1..12, @cached_root_type, fn _, of_type ->
+                     Map.put(@cached_root_type, "ofType", of_type)
+                   end)
+  @cached_input_value Map.merge(@deprecation, %{
+                        "name" => %{},
+                        "description" => %{},
+                        "type" => @cached_type_ref,
+                        "defaultValue" => %{}
+                      })
+  @cached_selections %{
+    "__schema" => %{
+      "description" => %{},
+      "queryType" => @cached_root_type,
+      "mutationType" => @cached_root_type,
+      "subscriptionType" => @cached_root_type,
+      "types" => %{
+        "kind" => %{},
+        "name" => %{},
+        "description" => %{},
+        "isOneOf" => %{},
+        "fields" =>
+          Map.merge(@deprecation, %{
+            "name" => %{},
+            "description" => %{},
+            "args" => @cached_input_value,
+            "type" => @cached_type_ref
+          }),
+        "inputFields" => @cached_input_value,
+        "interfaces" => @cached_type_ref,
+        "enumValues" => Map.merge(@deprecation, %{"name" => %{}, "description" => %{}}),
+        "possibleTypes" => @cached_type_ref
+      },
+      "directives" => %{
+        "name" => %{},
+        "description" => %{},
+        "locations" => %{},
+        "isRepeatable" => %{},
+        "args" => @cached_input_value
+      }
+    }
+  }
+
+  # Absinthe does not support this field (it has two spellings in different clients), so executing a query with
+  # it returns an error. Clients which request it get the cached schema without it instead.
+  @unsupported_fields ["specifiedByURL", "specifiedByUrl"]
+
+  @fields_with_deprecated ["fields", "enumValues", "inputFields", "args"]
+
+  render_selections = fn selections, render ->
+    Enum.map_join(selections, " ", fn {name, children} ->
+      arguments = if name in @fields_with_deprecated, do: "(includeDeprecated: true)", else: ""
+      children = if children == %{}, do: "", else: " { #{render.(children, render)} }"
+      name <> arguments <> children
+    end)
+  end
+
+  @introspection_json "query #{@operation_name} { #{render_selections.(@cached_selections, render_selections)} }"
+                      |> Absinthe.run(BlockScoutWeb.GraphQL.Schema)
                       |> (case do
-                            {:ok, data} -> Utils.JSON.encode!(data)
-                            {:error, _} -> raise "Failed to introspect schema"
+                            {:ok, %{data: _} = result} when not is_map_key(result, :errors) ->
+                              Utils.JSON.encode!(result)
+
+                            _ ->
+                              raise "Failed to introspect schema"
                           end)
 
   def init(opts), do: opts
@@ -91,7 +154,8 @@ defmodule BlockScoutWeb.Plug.GraphQLSchemaIntrospection do
       fragments_by_name = Map.new(fragments, &{&1.name, &1})
 
       [operation | fragments] |> Enum.flat_map(&selected_nodes/1) |> Enum.all?(&standard_selection?/1) and
-        selected?(@required_selections, selections(operation), fragments_by_name)
+        selected?(@required_selections, selections(operation), fragments_by_name) and
+        cached?(selections(operation), @cached_selections, fragments_by_name)
     else
       _ -> false
     end
@@ -121,6 +185,20 @@ defmodule BlockScoutWeb.Plug.GraphQLSchemaIntrospection do
       case Enum.filter(fields, &(&1.name == name)) do
         [] -> false
         matching_fields -> selected?(required_children, Enum.flat_map(matching_fields, &selections/1), fragments)
+      end
+    end)
+  end
+
+  # Checks that the cached response includes all the selected fields
+  defp cached?(selections, cached_selections, fragments) do
+    {fields, _} = expand_fragments(selections, fragments)
+
+    fields
+    |> Enum.group_by(& &1.name)
+    |> Enum.all?(fn {name, fields} ->
+      case cached_selections do
+        %{^name => cached_children} -> cached?(Enum.flat_map(fields, &selections/1), cached_children, fragments)
+        _ -> name in @unsupported_fields
       end
     end)
   end
