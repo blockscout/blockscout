@@ -71,7 +71,7 @@ The first case: the batch of the state is below the lowest batch in the database
 The second case: the data of the parent chain does not give the confirmed state. This data does not change, so a window that waits for it stops the discovery of confirmations. The discovery skips the event with an error in the log. It does not prove that the hash is wrong in this case. A later event with a higher `top` also confirms the rollup blocks of the skipped event. The state is unresolvable in these cases:
 
 - The log after the `SendRootUpdated` log is not the confirmation event of the rollup block.
-- The contract reverts the call for the block of the creation. A Rollup contract of the legacy protocol before nitro-contracts v1.1.0 does this, because it does not have the `getNodeCreationBlockForLogLookup` method. The discovery recognizes a reverted call by the message `execution reverted` of the RPC node. If the node gives another message, the window is not ready.
+- The call for the block of the creation fails in the contract. A Rollup contract of the legacy protocol before nitro-contracts v1.1.0 reverts the call, because it does not have the `getNodeCreationBlockForLogLookup` method. `EthereumJSONRPC.contract_failure?/1` recognizes such a failure by the error message of the RPC node. If it does not recognize the message, the window is not ready.
 - The block of the creation does not hold the creation event.
 - The creation event holds a different rollup block hash.
 

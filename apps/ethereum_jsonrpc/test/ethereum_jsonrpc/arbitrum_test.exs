@@ -190,7 +190,18 @@ defmodule EthereumJSONRPC.ArbitrumTest do
       end)
 
       assert Arbitrum.get_node_creation_block_number(@rollup_address, 17_824, json_rpc_named_arguments()) ==
-               {:error, :execution_reverted}
+               {:error, :contract_failure}
+    end
+
+    # The RPC nodes word a failure in the contract in different ways. This is
+    # the message of Nethermind.
+    test "returns :contract_failure for the message of another RPC node" do
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: -32_015, message: "VM execution error"}}]}
+      end)
+
+      assert Arbitrum.get_node_creation_block_number(@rollup_address, 17_824, json_rpc_named_arguments()) ==
+               {:error, :contract_failure}
     end
 
     # An error of the RPC node that is not a revert stays as it is. The caller
@@ -231,7 +242,7 @@ defmodule EthereumJSONRPC.ArbitrumTest do
 
     # The contract reverts the call if it does not have the assertion. Some RPC
     # nodes add the data of the revert to the error.
-    test "returns :execution_reverted when the contract reverts the call" do
+    test "returns :contract_failure when the contract reverts the call" do
       expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call"}], _options ->
         {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: 3, message: "execution reverted", data: "0x"}}]}
       end)
@@ -240,7 +251,23 @@ defmodule EthereumJSONRPC.ArbitrumTest do
                @rollup_address,
                "0x89afd1f0eecaca6bd0d9ea71efef1dfad56bd650481bb7b7a598ef4fcc409f60",
                json_rpc_named_arguments()
-             ) == {:error, :execution_reverted}
+             ) == {:error, :contract_failure}
+    end
+
+    # The raw bytes of this hash start with the ASCII text "0x". The function
+    # gives the hash to the encoder as a hex string, so the encoder decodes it
+    # one time and does not read the raw bytes as a hex string.
+    test "encodes a hash whose raw bytes start with the text 0x" do
+      assertion_hash = "0x3078" <> String.duplicate("ab", 30)
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call", params: [%{data: data}, _]}], _options ->
+        "0x" <> assertion_hash_without_prefix = assertion_hash
+        assert data == @get_assertion_creation_block_for_log_lookup_selector <> assertion_hash_without_prefix
+        {:ok, [%{id: id, jsonrpc: "2.0", result: "0x" <> word(9_401_355)}]}
+      end)
+
+      assert Arbitrum.get_assertion_creation_block_number(@rollup_address, assertion_hash, json_rpc_named_arguments()) ==
+               {:ok, 9_401_355}
     end
   end
 

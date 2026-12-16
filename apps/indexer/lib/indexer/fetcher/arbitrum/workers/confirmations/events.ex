@@ -104,8 +104,9 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
     repeat of the step gives the same result, so the state is unresolvable:
     - The log after the `SendRootUpdated` log is not the confirmation event of
       the rollup block.
-    - The contract reverts the call for the block of the creation. For example,
-      a Rollup contract before nitro-contracts v1.1.0 does not have the method.
+    - The call for the block of the creation fails in the contract. For example,
+      a Rollup contract before nitro-contracts v1.1.0 does not have the method,
+      and it reverts the call.
     - The block of the creation does not hold the creation event.
     - The creation event holds a different rollup block hash.
 
@@ -224,8 +225,8 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
       {:ok, creation_block} ->
         {:ok, creation_block}
 
-      {:error, :execution_reverted} ->
-        {:unresolvable, "the contract #{rollup_address} reverted the call for the creation block of #{identifier}"}
+      {:error, :contract_failure} ->
+        {:unresolvable, "the call of #{rollup_address} for the creation block of #{identifier} failed in the contract"}
 
       {:error, reason} ->
         {:error, "cannot get the creation block of #{identifier}: #{inspect(reason)}"}

@@ -187,16 +187,17 @@ defmodule EthereumJSONRPC.Arbitrum do
 
     ## Returns
     - `{:ok, number}` - where `number` is block number (parent chain) in which the rollup node was created
-    - `{:error, :execution_reverted}` - the contract reverted the call. The
-      contract does not have the method, or it does not have the node. The
-      same call gives the same result later.
+    - `{:error, :contract_failure}` - the call failed in the contract, see
+      `EthereumJSONRPC.contract_failure?/1`. For example, the contract does not
+      have the method, or it does not have the node. The same call gives the
+      same result later.
     - `{:error, _}` - in case of any other failure, for example a failed request
   """
   @spec get_node_creation_block_number(
           EthereumJSONRPC.address(),
           non_neg_integer(),
           EthereumJSONRPC.json_rpc_named_arguments()
-        ) :: {:ok, non_neg_integer()} | {:error, :execution_reverted} | {:error, any()}
+        ) :: {:ok, non_neg_integer()} | {:error, :contract_failure} | {:error, any()}
   def get_node_creation_block_number(rollup_address, node_index, json_rpc_l1_named_arguments) do
     case read_contract(
            rollup_address,
@@ -225,21 +226,22 @@ defmodule EthereumJSONRPC.Arbitrum do
 
     ## Returns
     - `{:ok, number}` - where `number` is block number (parent chain) in which the assertion was created
-    - `{:error, :execution_reverted}` - the contract reverted the call. The
-      contract does not have the method, or it does not have the assertion. The
-      same call gives the same result later.
+    - `{:error, :contract_failure}` - the call failed in the contract, see
+      `EthereumJSONRPC.contract_failure?/1`. For example, the contract does not
+      have the method, or it does not have the assertion. The same call gives
+      the same result later.
     - `{:error, _}` - in case of any other failure, for example a failed request
   """
   @spec get_assertion_creation_block_number(
           EthereumJSONRPC.address(),
           EthereumJSONRPC.hash(),
           EthereumJSONRPC.json_rpc_named_arguments()
-        ) :: {:ok, non_neg_integer()} | {:error, :execution_reverted} | {:error, any()}
-  def get_assertion_creation_block_number(rollup_address, "0x" <> assertion_hash, json_rpc_l1_named_arguments) do
+        ) :: {:ok, non_neg_integer()} | {:error, :contract_failure} | {:error, any()}
+  def get_assertion_creation_block_number(rollup_address, "0x" <> _ = assertion_hash, json_rpc_l1_named_arguments) do
     case read_contract(
            rollup_address,
            ArbitrumContracts.get_assertion_creation_block_for_log_lookup_selector(),
-           [Base.decode16!(assertion_hash, case: :mixed)],
+           [assertion_hash],
            ArbitrumContracts.rollup_contract_abi(),
            json_rpc_l1_named_arguments
          ) do
@@ -248,23 +250,13 @@ defmodule EthereumJSONRPC.Arbitrum do
     end
   end
 
-  # Tells a call that the contract reverted from the other failures of a call.
-  #
-  # `read_contract/5` gives the error of the RPC node as the string
-  # "(code) message", and the error of a failed request as a string without the
-  # code. A node gives the message "execution reverted" for a reverted call. If
-  # a node words it in another way, the error stays as it is, and the caller
-  # handles it as a failed request.
-  @spec creation_block_error(any()) :: :execution_reverted | any()
-  defp creation_block_error("(" <> _ = error) do
-    if error |> String.downcase() |> String.contains?("execution reverted") do
-      :execution_reverted
-    else
-      error
-    end
+  # Tells a call that failed in the contract from the other failures of a
+  # call, for example a failed request. `EthereumJSONRPC.contract_failure?/1`
+  # knows how the different RPC nodes word such an error.
+  @spec creation_block_error(any()) :: :contract_failure | any()
+  defp creation_block_error(error) do
+    if EthereumJSONRPC.contract_failure?({:error, error}), do: :contract_failure, else: error
   end
-
-  defp creation_block_error(error), do: error
 
   @doc """
     Parses a `NodeCreated` event of the Rollup contract and extracts the state of

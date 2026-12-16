@@ -740,7 +740,7 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
         assert log =~ "[error]"
         assert log =~ "is skipped"
         assert log =~ skipped_transaction_hash
-        assert log =~ "reverted the call for the creation block"
+        assert log =~ "failed in the contract"
 
         assert rows() == [{10, confirmation_transaction_hash}]
         assert is_nil(lifecycle_transaction(skipped_transaction_hash))
