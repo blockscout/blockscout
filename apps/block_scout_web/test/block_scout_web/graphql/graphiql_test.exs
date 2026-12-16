@@ -2,6 +2,8 @@
 defmodule BlockScoutWeb.GraphQL.GraphiQLTest do
   use BlockScoutWeb.ConnCase
 
+  alias BlockScoutWeb.Plug.GraphQLSchemaIntrospection
+
   setup do
     graphql_config = Application.get_env(:block_scout_web, Api.GraphQL)
     Application.put_env(:block_scout_web, Api.GraphQL, Keyword.put(graphql_config, :rate_limit_disabled?, true))
@@ -72,6 +74,37 @@ defmodule BlockScoutWeb.GraphQL.GraphiQLTest do
                  %{"data" => %{"__schema" => %{"queryType" => %{"name" => "RootQueryType"}}}}
       end
 
+      test "which selects all the fields but not at their places", %{conn: conn} do
+        query = """
+        query IntrospectionQuery {
+          __schema {
+            queryType { name }
+            mutationType { name }
+            types {
+              kind
+              name
+              fields(includeDeprecated: true) {
+                args { type { ofType { name } } }
+                isDeprecated
+                deprecationReason
+              }
+              inputFields { defaultValue }
+              interfaces { name }
+              enumValues(includeDeprecated: true) { name }
+              possibleTypes { name }
+            }
+            directives { locations }
+          }
+        }
+        """
+
+        assert %{"data" => %{"__schema" => schema}} =
+                 execute(conn, unquote(path), [query: query] ++ unquote(params))
+
+        assert schema |> Map.keys() |> Enum.sort() == ~w(directives mutationType queryType types)
+        assert Enum.all?(schema["directives"], &(Map.keys(&1) == ["locations"]))
+      end
+
       test "which uses an alias", %{conn: conn} do
         query = "query IntrospectionQuery { schema: __schema { queryType { title: name } } }"
 
@@ -91,6 +124,23 @@ defmodule BlockScoutWeb.GraphQL.GraphiQLTest do
         params = [query: "query IntrospectionQuery { __schema {"] ++ unquote(params)
         assert %{"errors" => [_ | _]} = execute(conn, unquote(path), params)
       end
+    end
+  end
+
+  for {name, pattern, replacement} <- [
+        {"lacks a nested field", "isDeprecated\n    deprecationReason\n  }\n  inputFields",
+         "isDeprecated\n  }\n  inputFields"},
+        {"excludes deprecated fields", "fields(includeDeprecated: true)", "fields"},
+        {"has a directive", "defaultValue", "defaultValue @skip(if: true)"},
+        {"does not use a fragment", "types {\n      ...FullType\n    }", "types {\n      name\n    }"},
+        {"has fragments which only refer to each other", "fragment FullType on __Type {",
+         "fragment FullType on __Type { ...Loop } fragment Loop on __Type { ...FullType } fragment Rest on __Type {"}
+      ] do
+    test "does not return the cached schema if the standard query #{name}", %{conn: conn} do
+      query = String.replace(@introspection_query, unquote(pattern), unquote(replacement), global: false)
+      assert query != @introspection_query
+
+      refute GraphQLSchemaIntrospection.call(%{conn | params: %{"query" => query}}, []).halted
     end
   end
 
