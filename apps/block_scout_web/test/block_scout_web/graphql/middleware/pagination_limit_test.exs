@@ -189,6 +189,42 @@ defmodule BlockScoutWeb.GraphQL.Middleware.PaginationLimitTest do
     end
   end
 
+  describe "transaction.internal_transactions with 'first' and 'before'" do
+    test "ignores 'count'", %{conn: conn} do
+      transaction = :transaction |> insert() |> with_block()
+
+      for index <- 1..5 do
+        insert(:internal_transaction,
+          transaction: transaction,
+          index: index,
+          block_number: transaction.block_number,
+          transaction_index: transaction.index
+        )
+      end
+
+      query = """
+      query ($hash: FullHash!, $before: String!, $count: Int) {
+        transaction(hash: $hash) {
+          internal_transactions(first: 5, before: $before, count: $count) {
+            pageInfo { hasNextPage }
+            edges { node { index } }
+          }
+        }
+      }
+      """
+
+      variables = %{"hash" => to_string(transaction.hash), "before" => Connection.offset_to_cursor(2)}
+
+      for variables <- [variables, Map.put(variables, "count", 1)] do
+        assert %{"data" => %{"transaction" => %{"internal_transactions" => connection}}} =
+                 request(conn, query, variables)
+
+        assert Enum.map(connection["edges"], & &1["node"]["index"]) == [1, 2]
+        assert connection["pageInfo"]["hasNextPage"]
+      end
+    end
+  end
+
   describe "nested connections" do
     for field <- ~w(transactions token_transfers logs internal_transactions) do
       test "rejects an offset above the maximum in address.#{field}", %{conn: conn} do

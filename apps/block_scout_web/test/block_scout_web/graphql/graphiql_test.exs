@@ -43,16 +43,61 @@ defmodule BlockScoutWeb.GraphQL.GraphiQLTest do
     assert message =~ "Token limit exceeded"
   end
 
+  @introspection_query [:code.priv_dir(:absinthe), "graphql", "introspection.graphql"] |> Path.join() |> File.read!()
+
   # GraphiQL sends the introspection query without `operationName`
   for params <- [[], [operationName: "IntrospectionQuery"]] do
     test "returns the schema for the introspection query with params #{inspect(params)}", %{conn: conn} do
-      # The aliases make the query exceed the complexity limit
-      fields = Enum.map_join(1..100, " ", &"name#{&1}: name")
-      params = [query: "\n  query IntrospectionQuery { __schema { types { #{fields} } } }"] ++ unquote(params)
+      params = [query: "\n  " <> @introspection_query] ++ unquote(params)
 
       assert %{"data" => %{"__schema" => %{"types" => [_ | _]}}} =
                conn |> post("/graphiql", params) |> json_response(200)
     end
+  end
+
+  for path <- ["/graphiql", "/api/v1/graphql"], params <- [[], [operationName: "IntrospectionQuery"]] do
+    describe "#{path} with params #{inspect(params)} executes a query named as the introspection one" do
+      test "which selects another field", %{conn: conn} do
+        block = insert(:block)
+        query = "query IntrospectionQuery { block(number: #{block.number}) { number } }"
+
+        assert execute(conn, unquote(path), [query: query] ++ unquote(params)) ==
+                 %{"data" => %{"block" => %{"number" => block.number}}}
+      end
+
+      test "which selects a part of the schema", %{conn: conn} do
+        query = "query IntrospectionQuery { __schema { queryType { name } } }"
+
+        assert execute(conn, unquote(path), [query: query] ++ unquote(params)) ==
+                 %{"data" => %{"__schema" => %{"queryType" => %{"name" => "RootQueryType"}}}}
+      end
+
+      test "which uses an alias", %{conn: conn} do
+        query = "query IntrospectionQuery { schema: __schema { queryType { title: name } } }"
+
+        assert execute(conn, unquote(path), [query: query] ++ unquote(params)) ==
+                 %{"data" => %{"schema" => %{"queryType" => %{"title" => "RootQueryType"}}}}
+      end
+
+      test "which selects another field next to the whole schema", %{conn: conn} do
+        query = String.replace(@introspection_query, "__schema {", "block(number: -1) { number } __schema {")
+        params = [query: query] ++ unquote(params)
+
+        # The query is too complex to be executed, so it did not get the cached schema
+        assert %{"errors" => [_ | _]} = execute(conn, unquote(path), params)
+      end
+
+      test "which is malformed", %{conn: conn} do
+        params = [query: "query IntrospectionQuery { __schema {"] ++ unquote(params)
+        assert %{"errors" => [_ | _]} = execute(conn, unquote(path), params)
+      end
+    end
+  end
+
+  defp execute(conn, path, params) do
+    conn = post(conn, path, params)
+    assert conn.status in [200, 400]
+    Utils.JSON.decode!(conn.resp_body)
   end
 
   test "does not treat another operation as the introspection query", %{conn: conn} do

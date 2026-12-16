@@ -11,7 +11,8 @@ defmodule BlockScoutWeb.GraphQL.Middleware.PaginationLimit do
 
     * Arguments given as `null` are dropped, as if they were omitted.
     * `before` given with `first` is replaced by a lower `first`. Absinthe Relay would start the page at
-      the `before` cursor instead of ending it there.
+      the `before` cursor instead of ending it there. `count` is dropped as well: resolvers ignore it when
+      `before` is present.
   """
   alias Absinthe.Relay.Connection
   alias Absinthe.Resolution
@@ -38,7 +39,7 @@ defmodule BlockScoutWeb.GraphQL.Middleware.PaginationLimit do
     with {:ok, end_offset} <- Connection.cursor_to_offset(before),
          {:ok, start_offset} <- arguments |> Map.take([:after]) |> Connection.offset() do
       arguments
-      |> Map.delete(:before)
+      |> Map.drop([:before, :count])
       |> Map.put(:first, min(first, max(end_offset - (start_offset || 0), 0)))
     else
       _ -> arguments
