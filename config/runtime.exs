@@ -934,6 +934,13 @@ config :explorer, Explorer.Migrator.SanitizeErc404Tokens,
     ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_ROWS_BATCH_SIZE", 1_000, min: 1),
   from_block: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_FROM_BLOCK", 0, min: 0)
 
+config :explorer, Explorer.Migrator.BackfillERC8167ProxyImplementations,
+  batch_size:
+    ConfigHelper.parse_integer_env_var("MIGRATION_BACKFILL_ERC8167_PROXY_IMPLEMENTATIONS_BATCH_SIZE", 10, min: 1),
+  concurrency:
+    ConfigHelper.parse_integer_env_var("MIGRATION_BACKFILL_ERC8167_PROXY_IMPLEMENTATIONS_CONCURRENCY", 1, min: 1),
+  timeout: ConfigHelper.parse_time_env_var("MIGRATION_BACKFILL_ERC8167_PROXY_IMPLEMENTATIONS_TIMEOUT", "0s")
+
 config :explorer, Explorer.Migrator.SanitizeEip7708TokenTransfers,
   batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_BATCH_SIZE", 500, min: 1),
   concurrency: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_CONCURRENCY", 1, min: 1),
