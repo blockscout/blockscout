@@ -114,6 +114,18 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     {:to_address_hash, :to_address}
   ]
 
+  @user_operation_participant_necessity_by_association %{
+    :scam_badge => :optional,
+    :names => :optional,
+    :smart_contract => :optional,
+    proxy_implementations_association() => :optional
+  }
+
+  @user_operation_address_fields [
+    {:sender, :sender_address},
+    {:entry_point, :entry_point_address}
+  ]
+
   @internal_transaction_participant_necessity_by_association %{
     :scam_badge => :optional,
     :names => :optional,
@@ -740,16 +752,33 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   defp paginate_internal_transactions({:incomplete, internal_transactions, next_block_number}, params, _paging_options),
     do: {internal_transactions, internal_transactions_next_page_params_from_block(params, next_block_number)}
 
-  @activity_paging_params [:block_number, :transaction_index, :log_index, :index_in_batch, :index]
+  @activity_paging_params [
+    :block_number,
+    :transaction_index,
+    :bundle_index,
+    :user_operation_index,
+    :log_index,
+    :index_in_batch,
+    :index
+  ]
 
   operation :activity,
     summary: "List activity of a specific address",
     description:
-      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, native coin transfers received by the address, successful calls of `execTransaction` to the address with their summaries if it is a Safe account, token transfers, and native coin transfers via internal transactions. Token transfers from or to the address in a transaction sent by it or in a Safe transaction are not listed separately, but inside the transaction. Internal transactions of a transaction sent by the address are not listed. Available only for EOAs, including the ones with an EIP-7702 delegation, and Safe accounts. A request scans a limited number of the address's transactions, internal transactions, and token transfers, so a page may have fewer items than the page size, even none, while `next_page_params` points to the rest of the feed.",
+      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, user operations (ERC-4337) sent by the address, native coin transfers received by the address, successful calls of `execTransaction` to the address with their summaries if it is a Safe account, token transfers, and native coin transfers via internal transactions. Token transfers from or to the address in a transaction sent by it, in a Safe transaction or made by its user operation are not listed separately, but inside the item. Internal transactions of a transaction sent by the address are not listed. Available only for EOAs, including the ones with an EIP-7702 delegation, Safe accounts and ERC-4337 accounts, the smart contracts that have sent user operations. User operations of an account with tens of thousands of them may be omitted, with their token transfers listed separately. A request scans a limited number of the address's transactions, internal transactions, and token transfers, so a page may have fewer items than the page size, even none, while `next_page_params` points to the rest of the feed.",
     parameters:
       base_params() ++
         [address_hash_param()] ++
-        define_paging_params(["block_number", "transaction_index", "log_index", "index_in_batch", "index"]),
+        define_paging_params([
+          "block_number",
+          "transaction_index",
+          "bundle_index",
+          "user_operation_index",
+          "user_operations",
+          "log_index",
+          "index_in_batch",
+          "index"
+        ]),
     responses: [
       ok:
         {"Activity of the specified address.", "application/json",
@@ -762,7 +791,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
            }
          )},
       not_found:
-        {"The address is a smart contract other than a Safe account, and the activity feed is not available for it.",
+        {"The address is a smart contract other than a Safe or an ERC-4337 account, and the activity feed is not available for it.",
          "application/json", NotFoundResponse},
       service_unavailable:
         {"The database aborted a feed query of the address that took too long.", "application/json",
@@ -788,7 +817,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
 
     - `{:format, :error}` if provided address_hash is invalid.
     - `{:restricted_access, true}` if access is restricted.
-    - `{:activity_available, false}` if the address is a smart contract other than a Safe account.
+    - `{:activity_available, false}` if the address is a smart contract other than a Safe or an ERC-4337 account.
     - `{:error, :statement_timeout}` if the database aborted a feed query that took too long.
     - `Plug.Conn.t()` if the request is successful.
   """
@@ -804,10 +833,9 @@ defmodule BlockScoutWeb.API.V2.AddressController do
         {:ok, address} ->
           render_activity(conn, address, params)
 
+        # the address may have user operations before it gets into the database
         _ ->
-          conn
-          |> put_status(200)
-          |> render(:activity, %{items: [], nested_token_transfers: [], summaries: %{}, next_page_params: nil})
+          render_activity(conn, %Address{hash: address_hash}, params)
       end
     end
   end
@@ -820,9 +848,14 @@ defmodule BlockScoutWeb.API.V2.AddressController do
       |> Keyword.merge(@api_true)
       |> fetch_scam_token_toggle(conn)
 
-    with {:activity_available, true} <- {:activity_available, Activity.available?(address)},
+    with {:activity_available, true} <- {:activity_available, Activity.available?(address, @api_true)},
+         {user_operations, user_operations_read?} = read_user_operations(address, params, options),
+         options = Keyword.put(options, :user_operations, user_operations),
          {:ok, results_plus_one, continuation} <- Activity.address_to_activity(address.hash, options) do
-      other_params = Map.drop(params, @activity_paging_params)
+      other_params =
+        params
+        |> Map.drop(@activity_paging_params)
+        |> then(&if user_operations_read?, do: &1, else: Map.put(&1, :user_operations, false))
 
       {items, next_page_params} =
         paginate_list(results_plus_one, other_params, paging_options, paging_function: &Activity.paging_params/1)
@@ -852,12 +885,18 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     end
   end
 
+  # a previous page was returned without user operations, see `Activity.user_operations/2`
+  defp read_user_operations(_address, %{user_operations: false}, _options), do: {[], false}
+  defp read_user_operations(address, _params, options), do: Activity.user_operations(address.hash, options)
+
   defp activity_paging_options(%{block_number: block_number, transaction_index: transaction_index} = params) do
     %PagingOptions{
       PagingOptions.default_paging_options()
       | key: %{
           block_number: block_number,
           transaction_index: transaction_index,
+          bundle_index: params[:bundle_index],
+          user_operation_index: params[:user_operation_index],
           log_index: params[:log_index],
           index_in_batch: params[:index_in_batch],
           index: params[:index]
@@ -880,7 +919,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     TransactionInterpretationService.interpret_batch(transactions)
   end
 
-  # Address participants of all three entity types are loaded per type, keeping the feed order.
+  # Address participants are loaded per entity type, keeping the feed order.
   defp preload_activity_participants(items) do
     items
     |> Activity.batch_map([:transaction, :safe_transaction, :coin_transfer], fn transactions ->
@@ -901,6 +940,14 @@ defmodule BlockScoutWeb.API.V2.AddressController do
         @api_true
       )
       |> Instance.preload_nft(@api_true)
+    end)
+    |> Activity.batch_map([:user_operation], fn user_operations ->
+      Chain.preload_address_participants(
+        user_operations,
+        @user_operation_address_fields,
+        @user_operation_participant_necessity_by_association,
+        @api_true
+      )
     end)
     |> Activity.batch_map([:internal_transaction], fn internal_transactions ->
       Chain.preload_address_participants(

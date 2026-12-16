@@ -23,6 +23,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
     Token.Instance,
     TokenTransfer,
     Transaction,
+    UserOperationHelper,
     Wei,
     Withdrawal
   }
@@ -39,6 +40,8 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
   @first_topic_hex_string_1 "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65"
   @instances_amount_in_collection 9
+  # runtime bytecode of Safe proxy v1.3.0
+  @safe_proxy_code "0x608060405273ffffffffffffffffffffffffffffffffffffffff600054167fa619486e0000000000000000000000000000000000000000000000000000000060003514156050578060005260206000f35b3660008037600080366000845af43d6000803e60008114156070573d6000fd5b3d6000f3fea2646970667358221220d1429297349653a4918076d650332de1a1068c5f3e07c5c82360c277770b955264736f6c63430007060033"
   @resolved_delegate_proxy "0x608060408181523060009081526001602090815282822054908290529181207FBF40FAC1000000000000000000000000000000000000000000000000000000009093529173FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF9091169063BF40FAC19061006D9060846101E2565B602060405180830381865AFA15801561008A573D6000803E3D6000FD5B505050506040513D601F19601F820116820180604052508101906100AE91906102C5565B905073FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF8116610157576040517F08C379A000000000000000000000000000000000000000000000000000000000815260206004820152603960248201527F5265736F6C76656444656C656761746550726F78793A2074617267657420616460448201527F6472657373206D75737420626520696E697469616C697A656400000000000000606482015260840160405180910390FD5B6000808273FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF16600036604051610182929190610302565B600060405180830381855AF49150503D80600081146101BD576040519150601F19603F3D011682016040523D82523D6000602084013E6101C2565B606091505B5090925090508115156001036101DA57805160208201F35B805160208201FD5B600060208083526000845481600182811C91508083168061020457607F831692505B858310810361023A577F4E487B710000000000000000000000000000000000000000000000000000000085526022600452602485FD5B878601838152602001818015610257576001811461028B576102B6565B7FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF008616825284151560051B820196506102B6565B60008B81526020902060005B868110156102B057815484820152908501908901610297565B83019750505B50949998505050505050505050565B6000602082840312156102D757600080FD5B815173FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF811681146102FB57600080FD5B9392505050565B818382376000910190815291905056FEA164736F6C634300080F000A"
 
   setup :set_mox_global
@@ -2782,7 +2785,8 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
       request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
 
-      assert %{"message" => "Activity is available only for EOAs and Safe accounts"} = json_response(request, 404)
+      assert %{"message" => "Activity is available only for EOAs, Safe accounts and ERC-4337 accounts"} =
+               json_response(request, 404)
     end
 
     # waits for the default statement timeout of the feed queries
@@ -2808,12 +2812,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
         Keyword.merge(original_config, enabled: true, service_url: "http://localhost:#{bypass.port}")
       )
 
-      # runtime bytecode of Safe proxy v1.3.0
-      address =
-        insert(:contract_address,
-          contract_code:
-            "0x608060405273ffffffffffffffffffffffffffffffffffffffff600054167fa619486e0000000000000000000000000000000000000000000000000000000060003514156050578060005260206000f35b3660008037600080366000845af43d6000803e60008114156070573d6000fd5b3d6000f3fea2646970667358221220d1429297349653a4918076d650332de1a1068c5f3e07c5c82360c277770b955264736f6c63430007060033"
-        )
+      address = insert(:contract_address, contract_code: @safe_proxy_code)
 
       coin_transfer =
         :transaction
@@ -2991,6 +2990,180 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                },
                %{"type" => "transaction", "transaction" => %{"hash" => ^sent_transaction_hash}, "summary" => ^summary}
              ] = items
+    end
+
+    test "returns user operations of ERC-4337 account", %{conn: conn} do
+      UserOperationHelper.setup_user_operations(%{})
+
+      account = insert(:contract_address)
+      entry_point = insert(:address)
+
+      bundle =
+        :transaction
+        |> insert(to_address: entry_point, value: 0)
+        |> with_block(status: :ok)
+
+      user_operation =
+        UserOperationHelper.insert_user_operation(bundle,
+          sender_address: account,
+          entry_point_address: entry_point,
+          user_logs_start_index: 1,
+          user_logs_count: 1
+        )
+
+      for log_index <- 0..1 do
+        insert(:token_transfer,
+          transaction: bundle,
+          block: bundle.block,
+          block_number: bundle.block_number,
+          log_index: log_index,
+          from_address: account
+        )
+      end
+
+      operation_hash = to_string(user_operation.hash)
+      transaction_hash = to_string(bundle.hash)
+      account_hash = Address.checksum(account.hash)
+      entry_point_hash = Address.checksum(entry_point.hash)
+      block_number = to_string(bundle.block_number)
+
+      request = get(conn, "/api/v2/addresses/#{account.hash}/activity")
+
+      assert %{
+               "items" => [
+                 %{
+                   "type" => "user_operation",
+                   "summary" => nil,
+                   "token_transfers" => [%{"log_index" => 1, "transaction_hash" => ^transaction_hash}],
+                   "token_transfers_overflow" => false,
+                   "user_operation" => %{
+                     "hash" => ^operation_hash,
+                     "address" => %{"hash" => ^account_hash},
+                     "entry_point" => %{"hash" => ^entry_point_hash},
+                     "entry_point_version" => "v0.7",
+                     "transaction_hash" => ^transaction_hash,
+                     "block_number" => ^block_number,
+                     "status" => true,
+                     "fee" => "1000",
+                     "timestamp" => timestamp
+                   }
+                 },
+                 %{"type" => "token_transfer", "token_transfer" => %{"log_index" => 0}}
+               ],
+               "next_page_params" => nil
+             } = json_response(request, 200)
+
+      assert {:ok, _, 0} = DateTime.from_iso8601(timestamp)
+    end
+
+    test "returns user operations with addresses absent in the database", %{conn: conn} do
+      UserOperationHelper.setup_user_operations(%{})
+
+      sender_hash = address_hash()
+      entry_point_hash = address_hash()
+
+      :transaction
+      |> insert()
+      |> with_block(status: :ok)
+      |> UserOperationHelper.insert_user_operation(
+        sender_address: nil,
+        sender: sender_hash,
+        entry_point_address: nil,
+        entry_point: entry_point_hash
+      )
+
+      sender_hash_string = Address.checksum(sender_hash)
+      entry_point_hash_string = Address.checksum(entry_point_hash)
+
+      request = get(conn, "/api/v2/addresses/#{sender_hash}/activity")
+
+      assert %{
+               "items" => [
+                 %{
+                   "user_operation" => %{
+                     "address" => %{"hash" => ^sender_hash_string},
+                     "entry_point" => %{"hash" => ^entry_point_hash_string}
+                   }
+                 }
+               ]
+             } = json_response(request, 200)
+    end
+
+    test "returns failed user operations of Safe account", %{conn: conn} do
+      UserOperationHelper.setup_user_operations(%{})
+
+      address = insert(:contract_address, contract_code: @safe_proxy_code)
+
+      :transaction
+      |> insert()
+      |> with_block(status: :ok)
+      |> UserOperationHelper.insert_user_operation(sender_address: address, status: false)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{"items" => [%{"type" => "user_operation", "user_operation" => %{"status" => false}}]} =
+               json_response(request, 200)
+    end
+
+    test "returns the pages after a page without user operations without them too", %{conn: conn} do
+      UserOperationHelper.setup_user_operations(%{})
+
+      address = insert(:address)
+      bundle = :transaction |> insert() |> with_block(status: :ok)
+      UserOperationHelper.insert_user_operation(bundle, sender_address: address, user_logs_count: 60)
+
+      for log_index <- 0..59 do
+        insert(:token_transfer,
+          transaction: bundle,
+          block: bundle.block,
+          block_number: bundle.block_number,
+          log_index: log_index,
+          from_address: address
+        )
+      end
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity", %{"user_operations" => "false"})
+
+      assert %{"items" => items, "next_page_params" => next_page_params} = json_response(request, 200)
+      assert Enum.map(items, & &1["token_transfer"]["log_index"]) == Enum.to_list(59..10//-1)
+      assert %{"user_operations" => false, "log_index" => 10} = next_page_params
+
+      request_2nd_page = get(conn, "/api/v2/addresses/#{address.hash}/activity", next_page_params)
+
+      assert %{"items" => items, "next_page_params" => nil} = json_response(request_2nd_page, 200)
+      assert Enum.map(items, & &1["token_transfer"]["log_index"]) == Enum.to_list(9..0//-1)
+    end
+
+    test "can paginate user operations", %{conn: conn} do
+      UserOperationHelper.setup_user_operations(%{})
+
+      address = insert(:address)
+
+      user_operations =
+        for block_number <- 1..51 do
+          :transaction
+          |> insert()
+          |> with_block(insert(:block, number: block_number), status: :ok)
+          |> UserOperationHelper.insert_user_operation(sender_address: address, bundle_index: 1, index: 2)
+        end
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{"items" => items, "next_page_params" => next_page_params} = json_response(request, 200)
+      assert Enum.count(items) == 50
+
+      assert next_page_params == %{
+               "block_number" => 2,
+               "transaction_index" => 0,
+               "bundle_index" => 1,
+               "user_operation_index" => 2
+             }
+
+      request_2nd_page = get(conn, "/api/v2/addresses/#{address.hash}/activity", next_page_params)
+      oldest_hash = user_operations |> List.first() |> Map.fetch!(:hash) |> to_string()
+
+      assert %{"items" => [%{"user_operation" => %{"hash" => ^oldest_hash}}], "next_page_params" => nil} =
+               json_response(request_2nd_page, 200)
     end
 
     test "returns the token transfers of the address inside its sent transaction", %{conn: conn} do

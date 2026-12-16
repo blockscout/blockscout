@@ -6,6 +6,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.ActivityItem do
   require OpenApiSpex
 
   alias BlockScoutWeb.Schemas.API.V2.{InternalTransaction, TokenTransfer, Transaction}
+  alias BlockScoutWeb.Schemas.API.V2.Proxy.AccountAbstraction.UserOperationInList
   alias OpenApiSpex.Schema
 
   OpenApiSpex.schema(%{
@@ -45,6 +46,24 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.ActivityItem do
           }
         },
         required: [:type, :transaction, :summary],
+        additionalProperties: false
+      },
+      %Schema{
+        type: :object,
+        description:
+          "User operation (ERC-4337) sent by the address, successful or failed. `token_transfers` has the first token transfers from or to the address made by the user operation.",
+        properties: %{
+          type: %Schema{type: :string, enum: ["user_operation"]},
+          user_operation: UserOperationInList,
+          token_transfers: %Schema{type: :array, items: TokenTransfer, nullable: false},
+          token_transfers_overflow: %Schema{type: :boolean, nullable: false},
+          summary: %Schema{
+            allOf: [Transaction.Summary],
+            nullable: true,
+            description: "Human-readable summary of the user operation. Always null for now."
+          }
+        },
+        required: [:type, :user_operation, :token_transfers, :token_transfers_overflow, :summary],
         additionalProperties: false
       },
       %Schema{

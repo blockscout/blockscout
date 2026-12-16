@@ -1,9 +1,12 @@
 defmodule Explorer.Chain.Address.ActivityTest do
   use Explorer.DataCase
 
+  import ExUnit.CaptureLog
+  import Explorer.Chain.UserOperationHelper
+
   alias Explorer.Chain
   alias Explorer.Chain.Address.Activity
-  alias Explorer.Chain.{InternalTransaction, TokenTransfer, Transaction}
+  alias Explorer.Chain.{InternalTransaction, TokenTransfer, Transaction, UserOperation}
   alias Explorer.PagingOptions
 
   describe "address_to_activity/2" do
@@ -413,6 +416,182 @@ defmodule Explorer.Chain.Address.ActivityTest do
     end
   end
 
+  describe "user operations" do
+    setup :setup_user_operations
+
+    setup do
+      initial_config = Application.get_env(:explorer, Activity)
+      on_exit(fn -> Application.put_env(:explorer, Activity, initial_config || []) end)
+    end
+
+    test "are returned covering their token transfers only" do
+      account = insert(:address)
+      other_address = insert(:address)
+
+      bundle = insert_transaction(1, from_address: other_address, to_address: insert(:address), value: 0)
+      insert_user_operation(bundle, sender_address: account, user_logs_start_index: 2, user_logs_count: 2)
+
+      # of the user operation of another account in the bundle
+      insert_token_transfer(bundle, 1, from_address: other_address, to_address: account)
+      insert_token_transfer(bundle, 2, from_address: account, to_address: other_address)
+      insert_token_transfer(bundle, 3, from_address: other_address, to_address: account)
+      insert_token_transfer(bundle, 4, from_address: account, to_address: other_address)
+      insert_internal_transaction(bundle, 1, from_address: account, to_address: other_address)
+
+      {:ok, items, nil} = Activity.address_to_activity(account.hash)
+
+      assert [
+               {:user_operation, %UserOperation{}},
+               {:token_transfer, %TokenTransfer{log_index: 4}},
+               {:token_transfer, %TokenTransfer{log_index: 1}},
+               {:internal_transaction, %InternalTransaction{index: 1}}
+             ] = items
+
+      assert [
+               token_transfer: %TokenTransfer{log_index: 2, transaction: %Transaction{}},
+               token_transfer: %TokenTransfer{log_index: 3, transaction: %Transaction{}}
+             ] = Activity.nested_token_transfers(account.hash, items, [])
+    end
+
+    test "without logs cover no token transfers" do
+      account = insert(:address)
+      bundle = insert_transaction(1, to_address: insert(:address), value: 0)
+      insert_user_operation(bundle, sender_address: account, user_logs_start_index: 0, user_logs_count: 0)
+      insert_token_transfer(bundle, 0, to_address: account)
+
+      assert {:ok, [user_operation: _, token_transfer: _] = items, nil} = Activity.address_to_activity(account.hash)
+      assert [] == Activity.nested_token_transfers(account.hash, items, [])
+    end
+
+    test "have all their token transfers after the many ones of another operation of the bundle" do
+      account = insert(:address)
+      bundle = insert_transaction(1, to_address: insert(:address), value: 0)
+
+      insert_user_operation(bundle,
+        sender_address: account,
+        index: 0,
+        user_logs_start_index: 0,
+        user_logs_count: 60
+      )
+
+      insert_user_operation(bundle,
+        sender_address: account,
+        index: 1,
+        user_logs_start_index: 60,
+        user_logs_count: 2
+      )
+
+      for log_index <- 0..61, do: insert_token_transfer(bundle, log_index, from_address: account)
+
+      {:ok, items, nil} = Activity.address_to_activity(account.hash)
+      assert [user_operation: %UserOperation{index: 1}, user_operation: %UserOperation{index: 0}] = items
+
+      assert [60, 61] ++ Enum.to_list(0..10) ==
+               account.hash
+               |> Activity.nested_token_transfers(items, [])
+               |> Enum.map(fn {:token_transfer, token_transfer} -> token_transfer.log_index end)
+    end
+
+    test "are not returned when the microservice is disabled" do
+      account = insert(:address)
+      bundle = insert_transaction(1, to_address: insert(:address), value: 0)
+      insert_user_operation(bundle, sender_address: account, user_logs_start_index: 0, user_logs_count: 1)
+      insert_token_transfer(bundle, 0, to_address: account)
+
+      put_account_abstraction_config(enabled: false)
+
+      assert {:ok, [token_transfer: _], nil} = Activity.address_to_activity(account.hash)
+    end
+
+    # waits for the default statement timeout of the user operations query
+    test "don't fail the feed when they can't be read in time" do
+      account = insert(:address)
+      insert_user_operation(insert_transaction(1, value: 0), sender_address: account)
+      slow_down_user_operations()
+
+      log = capture_log(fn -> assert {[], false} = Activity.user_operations(account.hash, []) end)
+
+      assert log =~ "aborted after running longer than 2000 ms"
+    end
+
+    test "cover no token transfers when the feed is asked to do without them" do
+      account = insert(:address)
+      bundle = insert_transaction(1, to_address: insert(:address), value: 0)
+      insert_user_operation(bundle, sender_address: account, user_logs_start_index: 0, user_logs_count: 2)
+      for log_index <- 0..1, do: insert_token_transfer(bundle, log_index, to_address: account)
+
+      key = paging_key(%{block_number: 1, transaction_index: 0, log_index: 1})
+      paging_options = %PagingOptions{page_size: 10, key: key}
+
+      assert {:ok, [token_transfer: %TokenTransfer{log_index: 0}], nil} =
+               Activity.address_to_activity(account.hash, paging_options: paging_options, user_operations: [])
+    end
+
+    test "are paged through without gaps and duplicates at any scan limit" do
+      account = insert(:address)
+      other_address = insert(:address)
+
+      # the row the scan limit counts, but not on the feed
+      insert_transaction(6, from_address: other_address, to_address: account, value: 0)
+
+      bundle = insert_transaction(5, from_address: other_address, to_address: insert(:address), value: 0)
+
+      for index <- 0..1 do
+        insert_user_operation(bundle,
+          sender_address: account,
+          index: index,
+          user_logs_start_index: index * 2,
+          user_logs_count: 2
+        )
+      end
+
+      for log_index <- 0..4, do: insert_token_transfer(bundle, log_index, from_address: account)
+      insert_internal_transaction(bundle, 1, from_address: account, to_address: other_address)
+
+      insert_transaction(4, from_address: account, to_address: other_address)
+
+      older_bundle = insert_transaction(3, from_address: other_address, to_address: insert(:address), value: 0)
+      insert_user_operation(older_bundle, sender_address: account, bundle_index: 1)
+
+      insert_transaction(2, from_address: other_address, to_address: account, value: 1)
+
+      # the bundle sent by the account covers its user operation
+      own_bundle = insert_transaction(1, from_address: account, to_address: insert(:address), value: 0)
+      insert_user_operation(own_bundle, sender_address: account, user_logs_start_index: 0, user_logs_count: 1)
+      insert_token_transfer(own_bundle, 0, from_address: account)
+
+      expected = [
+        {:user_operation, 5, {0, 1}},
+        {:user_operation, 5, {0, 0}},
+        {:token_transfer, 5, 4},
+        {:internal_transaction, 5, 1},
+        {:transaction, 4, nil},
+        {:user_operation, 3, {1, 0}},
+        {:coin_transfer, 2, nil},
+        {:transaction, 1, nil}
+      ]
+
+      for scan_limit <- [1, 2, 3, 1000], page_size <- 1..4 do
+        put_scan_limit(scan_limit)
+
+        assert expected == account.hash |> fetch_all_pages(page_size, nil) |> Enum.map(&position/1),
+               "scan limit #{scan_limit}, page size #{page_size}"
+      end
+    end
+
+    test "make the feed available for a smart contract" do
+      account = insert(:contract_address)
+      insert_user_operation(insert_transaction(1, []), sender_address: account)
+
+      assert Activity.available?(account)
+      refute Activity.available?(insert(:contract_address))
+
+      put_account_abstraction_config(enabled: false)
+
+      refute Activity.available?(account)
+    end
+  end
+
   describe "batch_map/3" do
     test "maps entities of the given types in one call keeping the order" do
       items = [{:transaction, 1}, {:token_transfer, 2}, {:coin_transfer, 3}, {:internal_transaction, 4}]
@@ -430,6 +609,17 @@ defmodule Explorer.Chain.Address.ActivityTest do
       assert items == Activity.batch_map(items, [:transaction], fn _ -> flunk("must not be called") end)
     end
   end
+
+  defp position({:user_operation, operation}),
+    do: {:user_operation, operation.block_number, {operation.bundle_index, operation.index}}
+
+  defp position({:token_transfer, token_transfer}),
+    do: {:token_transfer, token_transfer.block_number, token_transfer.log_index}
+
+  defp position({:internal_transaction, internal_transaction}),
+    do: {:internal_transaction, internal_transaction.block_number, internal_transaction.index}
+
+  defp position({type, transaction}), do: {type, transaction.block_number, nil}
 
   defp types_and_blocks(address_hash, options) do
     {:ok, items, nil} = Activity.address_to_activity(address_hash, options)
@@ -457,7 +647,12 @@ defmodule Explorer.Chain.Address.ActivityTest do
     end
   end
 
-  defp paging_key(paging_params), do: Map.merge(%{log_index: nil, index_in_batch: nil, index: nil}, paging_params)
+  defp paging_key(paging_params) do
+    Map.merge(
+      %{bundle_index: nil, user_operation_index: nil, log_index: nil, index_in_batch: nil, index: nil},
+      paging_params
+    )
+  end
 
   defp put_scan_limit(scan_limit, token_transfers_scan_limit \\ nil) do
     config = Application.get_env(:explorer, Activity) || []

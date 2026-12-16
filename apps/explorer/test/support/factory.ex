@@ -66,6 +66,7 @@ defmodule Explorer.Factory do
     Token.UIMultiplierChange,
     Transaction,
     TransactionError,
+    UserOperation,
     Wei,
     Withdrawal
   }
@@ -1290,6 +1291,31 @@ defmodule Explorer.Factory do
       |> Base.encode16(case: :lower)
 
     build(:transaction, to_address: address, input: "0x" <> input_data)
+  end
+
+  def user_operation_factory do
+    %UserOperation{
+      hash: user_operation_hash(),
+      sender_address: build(:address),
+      entry_point_address: build(:address),
+      entry_point_version: "v0.7",
+      bundle_index: 0,
+      index: 0,
+      user_logs_start_index: 0,
+      user_logs_count: 0,
+      status: true,
+      gas_price: Decimal.new(10),
+      gas_used: Decimal.new(100)
+    }
+  end
+
+  def user_operation_hash do
+    {:ok, user_operation_hash} =
+      "user_operation_hash"
+      |> sequence(& &1)
+      |> Hash.Full.cast()
+
+    user_operation_hash
   end
 
   def transaction_hash do

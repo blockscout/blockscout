@@ -37,7 +37,7 @@ defmodule BlockScoutWeb.API.V2.FallbackController do
   @disabled "API endpoint is disabled"
   @service_disabled "Service is disabled"
   @not_a_smart_contract "Address is not a smart-contract"
-  @activity_not_available "Activity is available only for EOAs and Safe accounts"
+  @activity_not_available "Activity is available only for EOAs, Safe accounts and ERC-4337 accounts"
   @statement_timeout "Database query timed out"
 
   def call(conn, {:format, _params}) do

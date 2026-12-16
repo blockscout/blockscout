@@ -2134,7 +2134,10 @@ defmodule Explorer.Chain do
   each transaction separately, not to all of them together.
 
   The `:limit` option changes the limit. With the `:address_hash` option, only
-  the token transfers from or to the address are returned.
+  the token transfers from or to the address are returned. With the
+  `:log_index_ranges` option, a list of ranges in the order of the transaction
+  hashes, only the token transfers with a log index in the range are returned. A
+  hash may be repeated with another range, and the limit applies to each range.
 
   Returns a map from a transaction hash to its token transfers ordered by log
   index.
@@ -2144,6 +2147,7 @@ defmodule Explorer.Chain do
           | api?()
           | {:address_hash, Hash.Address.t()}
           | {:limit, pos_integer()}
+          | {:log_index_ranges, [Range.t()]}
         ]) :: %{Hash.Full.t() => [TokenTransfer.t()]}
   def transactions_to_token_transfers([], _options), do: %{}
 
@@ -2181,11 +2185,17 @@ defmodule Explorer.Chain do
     # The lateral query selects the primary keys only, so that the token
     # transfers are loaded with the associations the same way as in
     # `transaction_to_token_transfers/2`.
+    page_query =
+      case options[:log_index_ranges] do
+        nil -> transaction_hashes_lateral_query(transaction_hashes, transaction_token_transfers_query)
+        ranges -> log_index_ranges_lateral_query(transaction_hashes, ranges, transaction_token_transfers_query)
+      end
+
     TokenTransfer
     |> join(
       :inner,
       [token_transfer],
-      page in subquery(transaction_hashes_lateral_query(transaction_hashes, transaction_token_transfers_query)),
+      page in subquery(page_query),
       on:
         token_transfer.transaction_hash == page.transaction_hash and token_transfer.block_hash == page.block_hash and
           token_transfer.log_index == page.log_index
@@ -2197,6 +2207,29 @@ defmodule Explorer.Chain do
     |> Map.new(fn {transaction_hash, token_transfers} ->
       {transaction_hash, Enum.sort_by(token_transfers, & &1.log_index)}
     end)
+  end
+
+  # Same as `transaction_hashes_lateral_query/2`, with a log index range for each hash.
+  defp log_index_ranges_lateral_query(transaction_hashes, ranges, per_transaction_query) do
+    per_range_query =
+      where(
+        per_transaction_query,
+        [token_transfer],
+        token_transfer.log_index >= parent_as(:transaction_hashes).first_log_index and
+          token_transfer.log_index <= parent_as(:transaction_hashes).last_log_index
+      )
+
+    from(
+      transaction_hash in fragment(
+        "SELECT unnest(?) AS hash, unnest(?) AS first_log_index, unnest(?) AS last_log_index",
+        type(^transaction_hashes, {:array, Hash.Full}),
+        type(^Enum.map(ranges, & &1.first), {:array, :integer}),
+        type(^Enum.map(ranges, & &1.last), {:array, :integer})
+      ),
+      as: :transaction_hashes,
+      cross_lateral_join: entity in subquery(per_range_query),
+      select: entity
+    )
   end
 
   # Each token is loaded once, not once per token transfer. A token transfer

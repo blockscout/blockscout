@@ -12,6 +12,7 @@ defmodule BlockScoutWeb.API.V2.AddressView do
   alias Explorer.Chain.Address
   alias Explorer.Chain.Address.{Activity, Counters}
   alias Explorer.Chain.Token.Instance
+  alias Explorer.Chain.UserOperation
 
   @api_true [api?: true]
 
@@ -257,17 +258,26 @@ defmodule BlockScoutWeb.API.V2.AddressView do
   defp prepare_activity_item({type, transaction}, summaries, nested_token_transfers)
        when type in [:transaction, :safe_transaction] do
     token_transfers = Map.get(nested_token_transfers, transaction["hash"], [])
-    preview_count = Chain.get_token_transfers_per_transaction_preview_count()
 
     %{
       "type" => to_string(type),
-      "transaction" => %{
-        transaction
-        | "token_transfers" => Enum.take(token_transfers, preview_count),
-          "token_transfers_overflow" => Enum.count(token_transfers) > preview_count
-      },
+      "transaction" => Map.merge(transaction, token_transfers_preview(token_transfers)),
       "summary" => Map.get(summaries, transaction["hash"])
     }
+  end
+
+  defp prepare_activity_item({:user_operation, user_operation}, _summaries, nested_token_transfers) do
+    log_indexes = UserOperation.log_indexes(user_operation)
+
+    nested_token_transfers
+    |> Map.get(user_operation.transaction_hash, [])
+    |> Enum.filter(&(&1["log_index"] in log_indexes))
+    |> token_transfers_preview()
+    |> Map.merge(%{
+      "type" => "user_operation",
+      "user_operation" => prepare_user_operation(user_operation),
+      "summary" => nil
+    })
   end
 
   defp prepare_activity_item({:coin_transfer, transaction}, _summaries, _nested_token_transfers) do
@@ -282,6 +292,30 @@ defmodule BlockScoutWeb.API.V2.AddressView do
     %{
       "type" => "internal_transaction",
       "internal_transaction" => InternalTransactionView.prepare_internal_transaction(internal_transaction)
+    }
+  end
+
+  defp token_transfers_preview(token_transfers) do
+    preview_count = Chain.get_token_transfers_per_transaction_preview_count()
+
+    %{
+      "token_transfers" => Enum.take(token_transfers, preview_count),
+      "token_transfers_overflow" => Enum.count(token_transfers) > preview_count
+    }
+  end
+
+  # The same format as of the items of `/api/v2/proxy/account-abstraction/operations`.
+  defp prepare_user_operation(user_operation) do
+    %{
+      "hash" => user_operation.hash,
+      "address" => Helper.address_with_info(user_operation.sender_address, user_operation.sender),
+      "entry_point" => Helper.address_with_info(user_operation.entry_point_address, user_operation.entry_point),
+      "entry_point_version" => user_operation.entry_point_version,
+      "transaction_hash" => user_operation.transaction_hash,
+      "block_number" => to_string(user_operation.block_number),
+      "status" => user_operation.status,
+      "fee" => user_operation.gas_price |> Decimal.mult(user_operation.gas_used) |> Decimal.to_string(:normal),
+      "timestamp" => user_operation.timestamp
     }
   end
 

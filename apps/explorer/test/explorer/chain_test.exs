@@ -1939,6 +1939,27 @@ defmodule Explorer.ChainTest do
       assert Enum.map(token_transfers[transaction.hash], & &1.log_index) == [1, 2]
     end
 
+    test "applies the limit to each log index range of a transaction" do
+      transaction = :transaction |> insert() |> with_block()
+
+      for log_index <- 0..5 do
+        insert(:token_transfer,
+          transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
+          log_index: log_index
+        )
+      end
+
+      token_transfers =
+        Chain.transactions_to_token_transfers([transaction.hash, transaction.hash],
+          log_index_ranges: [0..2, 4..5],
+          limit: 2
+        )
+
+      assert [0, 1, 4, 5] == Enum.map(token_transfers[transaction.hash], & &1.log_index)
+    end
+
     test "hides the token transfers of scam tokens" do
       initial_hide_scam_addresses = Application.get_env(:block_scout_web, :hide_scam_addresses)
       Application.put_env(:block_scout_web, :hide_scam_addresses, true)
