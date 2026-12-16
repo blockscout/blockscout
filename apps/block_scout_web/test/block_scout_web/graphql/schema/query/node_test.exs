@@ -233,6 +233,26 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.NodeTest do
              }
     end
 
+    for {name, id} <- [
+          {"malformed JSON", "{"},
+          {"JSON which is not an object", "1"},
+          {"a missing field", ~s({"block_number": 1, "index": 0})},
+          {"a field of a wrong type", ~s({"block_number": "1", "index": 0, "transaction_hash": null})},
+          {"a too large number", ~s({"block_number": 2147483648, "index": 0, "transaction_hash": null})},
+          {"an invalid transaction hash", ~s({"block_number": 1, "index": 0, "transaction_hash": "0x1"})},
+          {"a transaction hash which is not a string", ~s({"block_number": 1, "index": 0, "transaction_hash": 1})}
+        ] do
+      test "returns an error for an 'id' with #{name}", %{conn: conn} do
+        conn =
+          get(conn, "/api/v1/graphql",
+            query: @log_query,
+            variables: %{"id" => Base.encode64("Log:" <> unquote(id))}
+          )
+
+        assert %{"errors" => [%{"message" => "Invalid log ID."}]} = json_response(conn, 200)
+      end
+    end
+
     test "with 'id' for a non-existent log", %{conn: conn} do
       id =
         Base.encode64("Log:" <> Utils.JSON.encode!(%{block_number: 1, index: 0, transaction_hash: nil}))

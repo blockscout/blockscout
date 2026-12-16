@@ -167,6 +167,7 @@ defmodule Explorer.GraphQL do
           limit: ^max_rows
         )
         |> InternalTransaction.where_address_fields_match(address_hash, direction, @api_true)
+        |> where_address_internal_transaction_not_in_delete_queue()
         |> where_address_internal_transaction_not_pending()
         # The same as `InternalTransaction.where_is_different_from_parent_transaction/1`, but without query parameters:
         # the address indexes are partial, and generic plans use them only if the condition is constant
@@ -186,6 +187,18 @@ defmodule Explorer.GraphQL do
           page.transaction_index == internal_transaction.transaction_index and
           page.index == internal_transaction.index,
       order_by: ^sorting
+    )
+  end
+
+  # After a reorg, internal transactions of the replaced block stay in the database until the queue is processed
+  defp where_address_internal_transaction_not_in_delete_queue(query) do
+    where(
+      query,
+      [it],
+      fragment(
+        "(SELECT 1 FROM internal_transactions_delete_queue WHERE block_number = ? LIMIT 1) IS NULL",
+        it.block_number
+      )
     )
   end
 
@@ -250,11 +263,17 @@ defmodule Explorer.GraphQL do
   Returns a query to fetch logs of the given transaction.
 
   Orders logs by ascending index. The result has to be passed to `prepare_logs/1`.
+
+  Until the optimized fields migration finishes, logs are joined by the transaction hash. The block number has to
+  match as well: logs left from a block that lost consensus don't belong to the current inclusion of the transaction.
   """
   @spec transaction_to_logs_query(Transaction.t()) :: Ecto.Query.t()
   def transaction_to_logs_query(%Transaction{hash: hash}) do
     Log.join_transaction_query()
-    |> where([transaction: transaction], transaction.hash == ^hash)
+    |> where(
+      [log, transaction: transaction],
+      transaction.hash == ^hash and log.block_number == transaction.block_number
+    )
     |> order_by([log], asc: log.index)
   end
 

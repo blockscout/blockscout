@@ -92,6 +92,103 @@ defmodule BlockScoutWeb.GraphQL.Middleware.PaginationLimitTest do
     end
   end
 
+  describe "normalized arguments" do
+    setup do
+      address = insert(:contract_address)
+      transaction = :transaction |> insert() |> with_block()
+
+      for index <- 1..5 do
+        insert(:log,
+          address: address,
+          transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
+          index: index
+        )
+
+        insert(:internal_transaction,
+          transaction: transaction,
+          from_address: address,
+          index: index,
+          block_number: transaction.block_number,
+          transaction_index: transaction.index
+        )
+      end
+
+      %{address_hash: to_string(address.hash), transaction_hash: to_string(transaction.hash)}
+    end
+
+    for {parent, type, field, expected} <- [
+          {"address", "AddressHash", "logs", [5, 4, 3, 2, 1]},
+          {"address", "AddressHash", "internal_transactions", [5, 4, 3, 2, 1]},
+          {"transaction", "FullHash", "logs", [1, 2, 3, 4, 5]}
+        ] do
+      @nested_query """
+      query ($hash: #{type}!, $first: Int, $last: Int, $count: Int, $after: String, $before: String) {
+        #{parent}(hash: $hash) {
+          #{field}(first: $first, last: $last, count: $count, after: $after, before: $before) {
+            pageInfo { hasNextPage hasPreviousPage }
+            edges { node { index } }
+          }
+        }
+      }
+      """
+
+      for {name, variables, {start, count}, has_next?, has_previous?} <- [
+            {"'first' and a close 'before'", %{"first" => 5, "before" => Connection.offset_to_cursor(2)}, {0, 2}, true,
+             false},
+            {"'first' and a distant 'before'", %{"first" => 1, "before" => Connection.offset_to_cursor(3)}, {0, 1},
+             true, false},
+            {"'first', 'after' and 'before'",
+             %{"first" => 5, "after" => Connection.offset_to_cursor(0), "before" => Connection.offset_to_cursor(3)},
+             {1, 2}, true, true},
+            {"'before' preceding 'after'",
+             %{"first" => 5, "after" => Connection.offset_to_cursor(2), "before" => Connection.offset_to_cursor(1)},
+             {0, 0}, true, true},
+            {"'before' above the maximum offset", %{"first" => 2, "before" => Connection.offset_to_cursor(100)}, {0, 2},
+             true, false},
+            {"'last' and 'before'", %{"last" => 1, "before" => Connection.offset_to_cursor(2)}, {1, 1}, true, true},
+            {"'before' given as null", %{"first" => nil, "last" => 2, "count" => 5, "before" => nil}, {3, 2}, false,
+             true},
+            {"'last' given as null", %{"first" => 2, "last" => nil, "after" => nil}, {0, 2}, true, false}
+          ] do
+        test "#{parent}.#{field} with #{name}", %{conn: conn} = context do
+          hash = Map.fetch!(context, unquote(:"#{parent}_hash"))
+          variables = Map.put(unquote(Macro.escape(variables)), "hash", hash)
+
+          assert %{"data" => %{unquote(parent) => %{unquote(field) => connection}}} =
+                   request(conn, unquote(@nested_query), variables)
+
+          assert Enum.map(connection["edges"], & &1["node"]["index"]) ==
+                   Enum.slice(unquote(expected), unquote(start), unquote(count))
+
+          assert connection["pageInfo"] == %{
+                   "hasNextPage" => unquote(has_next?),
+                   "hasPreviousPage" => unquote(has_previous?)
+                 }
+        end
+      end
+
+      test "#{parent}.#{field} returns an error without 'first' and 'last'", %{conn: conn} = context do
+        variables = %{"hash" => Map.fetch!(context, unquote(:"#{parent}_hash")), "first" => nil, "last" => nil}
+
+        assert %{"errors" => [%{"message" => message}]} = request(conn, unquote(@nested_query), variables)
+        assert message =~ "You must either supply"
+      end
+
+      test "#{parent}.#{field} checks the offset if 'before' is null", %{conn: conn} = context do
+        variables = %{
+          "hash" => Map.fetch!(context, unquote(:"#{parent}_hash")),
+          "last" => 1,
+          "count" => 5,
+          "before" => nil
+        }
+
+        conn |> request(unquote(@nested_query), variables) |> assert_rejected()
+      end
+    end
+  end
+
   describe "nested connections" do
     for field <- ~w(transactions token_transfers logs internal_transactions) do
       test "rejects an offset above the maximum in address.#{field}", %{conn: conn} do

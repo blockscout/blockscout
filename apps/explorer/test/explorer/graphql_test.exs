@@ -255,6 +255,17 @@ defmodule Explorer.GraphQLTest do
       assert Enum.map(internal_transactions, &key/1) == tl(context.newest_first)
     end
 
+    test "excludes internal transactions of blocks in the delete queue before pagination", context do
+      [{block_number, _, _} | rest] = context.newest_first
+      insert(:internal_transaction_delete_queue, block_number: block_number)
+
+      assert {:ok, internal_transactions} = GraphQL.address_to_internal_transactions(context.address.hash, 1, 0)
+      assert Enum.map(internal_transactions, &key/1) == Enum.take(rest, 1)
+
+      assert {:ok, internal_transactions} = GraphQL.address_to_internal_transactions(context.address.hash, 10, 0)
+      assert Enum.map(internal_transactions, &key/1) == rest
+    end
+
     test "limits the rows read for each address field", %{address: address} do
       {sql, params} =
         Repo.to_sql(:all, GraphQL.address_to_internal_transactions_query(address.hash, 5, 10))
@@ -460,6 +471,23 @@ defmodule Explorer.GraphQLTest do
       logs = transaction |> GraphQL.transaction_to_logs_query() |> Repo.replica().all()
 
       assert Enum.map(logs, & &1.index) == [0, 1, 2]
+    end
+
+    for {started?, finished?} <- [{false, false}, {true, false}, {true, true}] do
+      test "excludes logs of an earlier inclusion with migration started: #{started?}, finished: #{finished?}" do
+        set_logs_migration_state(unquote(started?), unquote(finished?))
+
+        stale_block = insert(:block, consensus: false)
+        transaction = :transaction |> insert() |> with_block(insert(:block))
+
+        for {block, index} <- [{stale_block, 0}, {transaction.block, 1}] do
+          insert(:log, transaction: transaction, block: block, block_number: block.number, index: index)
+        end
+
+        logs = transaction |> GraphQL.transaction_to_logs_query() |> Repo.replica().all()
+
+        assert Enum.map(logs, &{&1.block_number, &1.index}) == [{transaction.block_number, 1}]
+      end
     end
 
     test "returns nothing for a pending transaction" do

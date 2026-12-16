@@ -62,14 +62,7 @@ defmodule BlockScoutWeb.GraphQL.Schema do
           InternalTransaction.get_by(%{transaction_hash: transaction_hash, index: index}, resolution)
 
         %{type: :log, id: id}, resolution ->
-          %{"block_number" => block_number, "index" => index, "transaction_hash" => transaction_hash_string} =
-            Utils.JSON.decode!(id)
-
-          # On Celo, a log may have no transaction
-          {:ok, transaction_hash} =
-            if transaction_hash_string, do: Chain.string_to_full_hash(transaction_hash_string), else: {:ok, nil}
-
-          Log.get_by(%{block_number: block_number, index: index, transaction_hash: transaction_hash}, resolution)
+          with {:ok, log_key} <- decode_log_id(id), do: Log.get_by(log_key, resolution)
 
         %{type: :token_transfer, id: id}, resolution ->
           %{"transaction_hash" => transaction_hash_string, "log_index" => log_index} = Utils.JSON.decode!(id)
@@ -149,6 +142,23 @@ defmodule BlockScoutWeb.GraphQL.Schema do
       end)
     end
   end
+
+  # `block_number` and `index` are stored as 4-byte integers
+  @max_integer 2_147_483_647
+
+  defp decode_log_id(id) do
+    with {:ok, %{"block_number" => block_number, "index" => index, "transaction_hash" => transaction_hash_string}}
+         when block_number in 0..@max_integer and index in 0..@max_integer <- Utils.JSON.decode(id),
+         {:ok, transaction_hash} <- decode_log_transaction_hash(transaction_hash_string) do
+      {:ok, %{block_number: block_number, index: index, transaction_hash: transaction_hash}}
+    else
+      _ -> {:error, "Invalid log ID."}
+    end
+  end
+
+  # On Celo, a log may have no transaction
+  defp decode_log_transaction_hash(nil), do: {:ok, nil}
+  defp decode_log_transaction_hash(transaction_hash_string), do: Chain.string_to_full_hash(transaction_hash_string)
 
   def context(context) do
     if Application.get_env(:block_scout_web, Api.GraphQL)[:enabled] do

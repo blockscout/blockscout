@@ -368,10 +368,10 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
 
   defp process_complexity(params, child_complexity) do
     case params do
-      %{first: first} ->
+      %{first: first} when is_integer(first) ->
         first * child_complexity
 
-      %{last: last} ->
+      %{last: last} when is_integer(last) ->
         last * child_complexity
 
       %{} ->
