@@ -63,7 +63,6 @@ defmodule EthereumJSONRPC.ArbitrumTest do
 
   @rollup_address "0x042b2e6c5e99d4c521bd49beed5e99651d9b0cf4"
   @get_node_creation_block_for_log_lookup_selector "0xf63a434a"
-  @get_node_selector "0x92c8134c"
   @get_assertion_creation_block_for_log_lookup_selector "0x13c56ca7"
 
   # Raw 20-byte binaries as the ABI decoder returns them for the `address` type.
@@ -180,28 +179,13 @@ defmodule EthereumJSONRPC.ArbitrumTest do
                {:ok, 21_000_253}
     end
 
-    # An older Rollup contract does not have this function, and the call is
-    # reverted. The second call reads `createdAtBlock` from `getNode`. It is the
-    # eleventh of the twelve fields of the node.
-    test "reads createdAtBlock from getNode when the contract does not have the new function" do
-      expect(EthereumJSONRPC.Mox, :json_rpc, 2, fn [%{id: id, method: "eth_call", params: [%{data: data}, _]}],
+    # A Rollup contract before nitro-contracts v1.1.0 does not have this
+    # function, and the call is reverted. The function returns the error and
+    # sends no other request: there is intentionally no fallback to `getNode`.
+    test "returns the error when the contract does not have the function" do
+      expect(EthereumJSONRPC.Mox, :json_rpc, 1, fn [%{id: id, method: "eth_call", params: [%{data: data}, _]}],
                                                    _options ->
-        cond do
-          String.starts_with?(data, @get_node_creation_block_for_log_lookup_selector) ->
-            {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: 3, message: "execution reverted"}}]}
-
-          String.starts_with?(data, @get_node_selector) ->
-            node_fields = String.duplicate(word(0), 10) <> word(21_000_253) <> word(0)
-            {:ok, [%{id: id, jsonrpc: "2.0", result: "0x" <> node_fields}]}
-        end
-      end)
-
-      assert Arbitrum.get_node_creation_block_number(@rollup_address, 17_824, json_rpc_named_arguments()) ==
-               {:ok, 21_000_253}
-    end
-
-    test "returns the error when both calls fail" do
-      expect(EthereumJSONRPC.Mox, :json_rpc, 2, fn [%{id: id, method: "eth_call"}], _options ->
+        assert String.starts_with?(data, @get_node_creation_block_for_log_lookup_selector)
         {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: 3, message: "execution reverted"}}]}
       end)
 

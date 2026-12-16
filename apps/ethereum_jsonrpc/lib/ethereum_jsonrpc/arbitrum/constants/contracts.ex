@@ -125,12 +125,6 @@ defmodule EthereumJSONRPC.Arbitrum.Constants.Contracts do
   def latest_confirmed_selector, do: "65f7f80d"
 
   @doc """
-    Returns selector of the `getNode(uint64 nodeNum)` function
-  """
-  @spec get_node_selector() :: <<_::64>>
-  def get_node_selector, do: "92c8134c"
-
-  @doc """
     Returns selector of the `getNodeCreationBlockForLogLookup(uint64 nodeNum)` function
   """
   @spec get_node_creation_block_for_log_lookup_selector() :: <<_::64>>
@@ -195,39 +189,6 @@ defmodule EthereumJSONRPC.Arbitrum.Constants.Contracts do
             "internalType" => "uint64",
             "name" => "",
             "type" => "uint64"
-          }
-        ],
-        "stateMutability" => "view",
-        "type" => "function"
-      },
-      %{
-        "inputs" => [
-          %{
-            "internalType" => "uint64",
-            "name" => "",
-            "type" => "uint64"
-          }
-        ],
-        "name" => "getNode",
-        "outputs" => [
-          %{
-            "type" => "tuple",
-            "name" => "",
-            "internalType" => "struct Node",
-            "components" => [
-              %{"type" => "bytes32", "name" => "stateHash", "internalType" => "bytes32"},
-              %{"type" => "bytes32", "name" => "challengeHash", "internalType" => "bytes32"},
-              %{"type" => "bytes32", "name" => "confirmData", "internalType" => "bytes32"},
-              %{"type" => "uint64", "name" => "prevNum", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "deadlineBlock", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "noChildConfirmedBeforeBlock", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "stakerCount", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "childStakerCount", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "firstChildBlock", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "latestChildNumber", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "createdAtBlock", "internalType" => "uint64"},
-              %{"type" => "bytes32", "name" => "nodeHash", "internalType" => "bytes32"}
-            ]
           }
         ],
         "stateMutability" => "view",

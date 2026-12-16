@@ -168,9 +168,16 @@ defmodule EthereumJSONRPC.Arbitrum do
 
     The function calls the Rollup contract method `getNodeCreationBlockForLogLookup(nodeNum)`.
     The result of this method is correct for a search of the `NodeCreated` event,
-    also when the parent chain is an Arbitrum chain. Contracts before nitro-contracts
-    v1.1.0 do not have this method. If the call fails, the function reads the
-    `createdAtBlock` property from `getNode(nodeNum)` instead.
+    also when the parent chain is an Arbitrum chain.
+
+    Rollup contracts before nitro-contracts v1.1.0 do not have this method, and
+    the function returns an error for them. This is intentional. There is no
+    fallback to the `createdAtBlock` property of `getNode(nodeNum)`, for these reasons:
+    - If the parent chain is an Arbitrum chain, `createdAtBlock` is a block
+      number of L1, not of the parent chain. A search of the `NodeCreated` event
+      by this number reads the wrong block.
+    - No new chain gets a contract older than v1.1.0, and the support of such
+      chains is not planned.
 
     ## Parameters
     - `rollup_address`: The address of the Arbitrum rollup contract from which
@@ -198,29 +205,8 @@ defmodule EthereumJSONRPC.Arbitrum do
       {:ok, [block_number]} ->
         {:ok, block_number}
 
-      {:error, _} ->
-        get_node_creation_block_number_from_node(rollup_address, node_index, json_rpc_l1_named_arguments)
-    end
-  end
-
-  # Reads the `createdAtBlock` property of the rollup node. This is the fallback
-  # for the Rollup contracts that do not have `getNodeCreationBlockForLogLookup`.
-  @spec get_node_creation_block_number_from_node(
-          EthereumJSONRPC.address(),
-          non_neg_integer(),
-          EthereumJSONRPC.json_rpc_named_arguments()
-        ) :: {:ok, non_neg_integer()} | {:error, any()}
-  defp get_node_creation_block_number_from_node(rollup_address, node_index, json_rpc_l1_named_arguments) do
-    case read_contract(
-           rollup_address,
-           ArbitrumContracts.get_node_selector(),
-           [node_index],
-           ArbitrumContracts.rollup_contract_abi(),
-           json_rpc_l1_named_arguments
-         ) do
-      # `createdAtBlock` property of node tuple
-      {:ok, [fields]} -> {:ok, fields |> Kernel.elem(10)}
-      {:error, err} -> {:error, err}
+      {:error, err} ->
+        {:error, err}
     end
   end
 
