@@ -410,8 +410,23 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.TestCase do
       # Options:
       #   - `protocol`: `:bold` for an assertion (the default), or `:legacy` for
       #     a rollup node
+      #   - `log_index`: the position of the `SendRootUpdated` log of the
+      #     confirmation in the receipt, 0 by default. The confirmation event
+      #     is the next log, as the Rollup contract emits it.
       #   - `confirmation_event?`: when `false`, the receipt holds no
       #     confirmation event
+      #   - `false_confirmation_event?`: when `true`, the receipt also holds a
+      #     log of another contract with the topics and the data of the
+      #     confirmation event, before the `SendRootUpdated` log. The mock does
+      #     not answer a request to the address of this log.
+      #   - `creation_block_call`: the answer of the Rollup contract to the
+      #     call for the block of the creation: `:ok` (the default),
+      #     `:reverted`, or `:failed` for an error of the RPC node that is not
+      #     a revert
+      #   - `creation_event?`: when `false`, the block of the creation holds no
+      #     creation event
+      #   - `created_rollup_block_hash`: the rollup block hash in the creation
+      #     event, the hash of the confirmation by default
       def build_confirmed_state(l1_transaction_hash, rollup_block_hash, batch_number, position_in_batch, options \\ []) do
         %{
           l1_transaction_hash: l1_transaction_hash,
@@ -419,7 +434,12 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.TestCase do
           batch_number: batch_number,
           position_in_batch: position_in_batch,
           protocol: Keyword.get(options, :protocol, :bold),
-          confirmation_event?: Keyword.get(options, :confirmation_event?, true)
+          log_index: Keyword.get(options, :log_index, 0),
+          confirmation_event?: Keyword.get(options, :confirmation_event?, true),
+          false_confirmation_event?: Keyword.get(options, :false_confirmation_event?, false),
+          creation_block_call: Keyword.get(options, :creation_block_call, :ok),
+          creation_event?: Keyword.get(options, :creation_event?, true),
+          created_rollup_block_hash: Keyword.get(options, :created_rollup_block_hash, rollup_block_hash)
         }
       end
 
@@ -537,14 +557,14 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.TestCase do
                 {:ok, nil}
 
               states ->
-                {:ok, %{"logs" => states |> Enum.filter(& &1.confirmation_event?) |> Enum.map(&confirmation_log/1)}}
+                {:ok, %{"logs" => Enum.flat_map(states, &receipt_logs/1)}}
             end
 
           %{method: "eth_getLogs", params: [%{address: @rollup_address, topics: [_creation_topic, identifier]}]},
           _options ->
             {:ok,
              confirmed_states
-             |> Enum.filter(&(confirmed_state_identifier(&1) == identifier))
+             |> Enum.filter(&(&1.creation_event? and confirmed_state_identifier(&1) == identifier))
              |> Enum.map(&creation_log/1)}
 
           %{method: "eth_getBlockByNumber", params: [block_quantity, false]}, _options ->
@@ -565,8 +585,8 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.TestCase do
 
                 # The call of the Rollup contract for the parent chain block of
                 # the creation of an assertion or a rollup node.
-                %{id: id, method: "eth_call", params: [%{to: @rollup_address} | _]} ->
-                  %{id: id, jsonrpc: "2.0", result: "0x" <> word(@creation_l1_block)}
+                %{id: id, method: "eth_call", params: [%{to: @rollup_address, data: data} | _]} ->
+                  creation_block_response(id, data, confirmed_states)
               end)
 
             {:ok, responses}
@@ -583,6 +603,55 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.TestCase do
 
       defp confirmed_state_identifier(%{protocol: :legacy, l1_transaction_hash: "0x" <> l1_transaction_hash}) do
         "0x" <> String.duplicate("0", 48) <> String.slice(l1_transaction_hash, -16, 16)
+      end
+
+      # The answer of the Rollup contract to the call for the block of the
+      # creation. The argument of the call is the identifier of the assertion
+      # or of the rollup node, so the data of the call ends with it.
+      defp creation_block_response(id, data, confirmed_states) do
+        confirmed_state =
+          Enum.find(confirmed_states, fn confirmed_state ->
+            "0x" <> identifier = confirmed_state_identifier(confirmed_state)
+            String.ends_with?(data, identifier)
+          end)
+
+        case confirmed_state.creation_block_call do
+          :ok -> %{id: id, jsonrpc: "2.0", result: "0x" <> word(@creation_l1_block)}
+          :reverted -> %{id: id, jsonrpc: "2.0", error: %{code: 3, message: "execution reverted"}}
+          :failed -> %{id: id, jsonrpc: "2.0", error: %{code: -32_005, message: "limit exceeded"}}
+        end
+      end
+
+      # The logs of the Rollup contract in the receipt of a confirmation. The
+      # receipt in the tests does not hold the `SendRootUpdated` log itself,
+      # because the discovery does not read it from the receipt.
+      defp receipt_logs(confirmed_state) do
+        confirmation_logs =
+          if confirmed_state.confirmation_event? do
+            [
+              confirmed_state
+              |> confirmation_log()
+              |> Map.put("logIndex", integer_to_quantity(confirmed_state.log_index + 1))
+            ]
+          else
+            []
+          end
+
+        false_confirmation_logs =
+          if confirmed_state.false_confirmation_event? do
+            [
+              confirmed_state
+              |> confirmation_log()
+              |> Map.merge(%{
+                "address" => "0x" <> String.duplicate("f", 40),
+                "logIndex" => integer_to_quantity(confirmed_state.log_index - 1)
+              })
+            ]
+          else
+            []
+          end
+
+        false_confirmation_logs ++ confirmation_logs
       end
 
       # Builds the `AssertionConfirmed` or the `NodeConfirmed` event log of the
@@ -609,7 +678,7 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.TestCase do
       # the rollup after the assertion or the node takes five words: the rollup
       # block hash, the send root, the batch number, the position in the batch,
       # and the status of the machine. The other words are zero.
-      defp creation_log(%{rollup_block_hash: "0x" <> rollup_block_hash, protocol: protocol} = confirmed_state) do
+      defp creation_log(%{created_rollup_block_hash: "0x" <> rollup_block_hash, protocol: protocol} = confirmed_state) do
         "0x" <> send_root = @send_root
 
         after_state =

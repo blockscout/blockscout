@@ -46,7 +46,7 @@ The Rollup contract can confirm an assertion with a block hash that is not on th
 
 The discovery finds the number of a confirmed rollup block by its hash, first in the database and then on the rollup RPC node. If the node answers that it has no block with the hash, the discovery does not send the request again. It then proves that the hash is wrong:
 
-1. It reads the receipt of the parent chain transaction of the event. The receipt holds the `AssertionConfirmed` event (BoLD protocol) or the `NodeConfirmed` event (legacy protocol) of the Rollup contract.
+1. It reads the receipt of the parent chain transaction of the event. It takes the log that follows the `SendRootUpdated` log in the receipt. This log is the `AssertionConfirmed` event (BoLD protocol) or the `NodeConfirmed` event (legacy protocol) of the Rollup contract. The discovery does not search the other logs of the receipt, because a contract that is not the Rollup contract can emit a log with the same topic and data.
 2. It asks the contract that emitted this event for the parent chain block of the creation of the assertion or the node. After an upgrade of the protocol, this contract can differ from the current Rollup contract.
 3. It reads the `AssertionCreated` or the `NodeCreated` event from this block. The event holds the batch number and the position in the batch of the confirmed state.
 4. It computes the rollup block number of the state. The number is `end_block` of the batch before, plus the position in the batch. If the batch before is not in the database, the discovery uses `start_block` of the batch of the state minus 1.
@@ -58,11 +58,22 @@ The window is not ready in these cases:
 
 - The database has neither of the two batches, and the batch discovery can add them later.
 - The database and the rollup RPC node do not have the rollup block at the computed number yet.
-- A step from 1 to 3 fails, for example the receipt holds no confirmation event.
+- A request of a step from 1 to 3 fails.
 
-For a window that is not ready, the process imports nothing and keeps its cursor. The next run reads the same window, and the other tasks of the tracker run in between. The backfill process then runs again after the recheck interval of the main process. A batch can be in a gap between the batches in the database. Then the window stays in this state until the inspection for missing batches adds the batch. The discovery writes a warning with the batch number in each run.
+For a window that is not ready, the process imports nothing and keeps its cursor. The next run reads the same window, and the other tasks of the tracker run in between. The backfill process then runs again after the recheck interval of the main process. The discovery writes a warning in each run.
 
-One case is different. The batch of the state is below the lowest batch in the database, and the discovery of historical batches is complete. No batch discovery adds this batch later, and the event confirms only rollup blocks that the instance does not index. The discovery skips this event with a warning. The main process imports the other rows of the window and moves its cursor. The backfill process also imports the other rows, and it sets its cursor to `INDEXER_ARBITRUM_L1_ROLLUP_INIT_BLOCK`, as its second stop rule does.
+A batch can be in a gap between the batches in the database. Then the window stays not ready until the batch is in the database, and the warning names the batch number. The inspection for missing batches adds such a batch only in some cases. It runs only if the database had batches at the start of the indexer, and it reads only the batches below the highest batch of that moment. Thus a gap above this batch can stay, and the discovery of confirmations then waits at this window. The gaps in the batches are a separate problem of the batch discovery.
+
+Two cases are different, because a later run gives the same result. The discovery skips the event in both cases. The main process imports the other rows of the window and moves its cursor.
+
+The first case: the batch of the state is below the lowest batch in the database, and the discovery of historical batches is complete. No batch discovery adds this batch later, and the event confirms only rollup blocks that the instance does not index. The discovery skips this event with a warning. The backfill process also imports the other rows, and it sets its cursor to `INDEXER_ARBITRUM_L1_ROLLUP_INIT_BLOCK`, as its second stop rule does.
+
+The second case: the data of the parent chain does not give the confirmed state. This data does not change, so a window that waits for it stops the discovery of confirmations. The discovery skips the event with an error in the log. It does not prove that the hash is wrong in this case. A later event with a higher `top` also confirms the rollup blocks of the skipped event. The state is unresolvable in these cases:
+
+- The log after the `SendRootUpdated` log is not the confirmation event of the rollup block.
+- The contract reverts the call for the block of the creation. A Rollup contract of the legacy protocol before nitro-contracts v1.1.0 does this, because it does not have the `getNodeCreationBlockForLogLookup` method. The discovery recognizes a reverted call by the message `execution reverted` of the RPC node. If the node gives another message, the window is not ready.
+- The block of the creation does not hold the creation event.
+- The creation event holds a different rollup block hash.
 
 ## The lower bound of other discoveries
 

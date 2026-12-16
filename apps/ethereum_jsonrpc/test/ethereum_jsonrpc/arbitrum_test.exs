@@ -189,7 +189,29 @@ defmodule EthereumJSONRPC.ArbitrumTest do
         {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: 3, message: "execution reverted"}}]}
       end)
 
-      assert {:error, _} = Arbitrum.get_node_creation_block_number(@rollup_address, 17_824, json_rpc_named_arguments())
+      assert Arbitrum.get_node_creation_block_number(@rollup_address, 17_824, json_rpc_named_arguments()) ==
+               {:error, :execution_reverted}
+    end
+
+    # An error of the RPC node that is not a revert stays as it is. The caller
+    # can send the request again later.
+    test "returns the error of the RPC node when it is not a revert" do
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: -32_005, message: "limit exceeded"}}]}
+      end)
+
+      assert Arbitrum.get_node_creation_block_number(@rollup_address, 17_824, json_rpc_named_arguments()) ==
+               {:error, "(-32005) limit exceeded"}
+    end
+
+    # A failed request gives an error without the code of the RPC node.
+    test "returns the error of a failed request" do
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{method: "eth_call"}], _options ->
+        {:error, :timeout}
+      end)
+
+      assert Arbitrum.get_node_creation_block_number(@rollup_address, 17_824, json_rpc_named_arguments()) ==
+               {:error, "timeout"}
     end
   end
 
@@ -207,17 +229,18 @@ defmodule EthereumJSONRPC.ArbitrumTest do
                {:ok, 9_401_355}
     end
 
-    test "returns the error when the call fails" do
+    # The contract reverts the call if it does not have the assertion. Some RPC
+    # nodes add the data of the revert to the error.
+    test "returns :execution_reverted when the contract reverts the call" do
       expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call"}], _options ->
-        {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: 3, message: "execution reverted"}}]}
+        {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: 3, message: "execution reverted", data: "0x"}}]}
       end)
 
-      assert {:error, _} =
-               Arbitrum.get_assertion_creation_block_number(
-                 @rollup_address,
-                 "0x89afd1f0eecaca6bd0d9ea71efef1dfad56bd650481bb7b7a598ef4fcc409f60",
-                 json_rpc_named_arguments()
-               )
+      assert Arbitrum.get_assertion_creation_block_number(
+               @rollup_address,
+               "0x89afd1f0eecaca6bd0d9ea71efef1dfad56bd650481bb7b7a598ef4fcc409f60",
+               json_rpc_named_arguments()
+             ) == {:error, :execution_reverted}
     end
   end
 

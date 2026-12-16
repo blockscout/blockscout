@@ -353,10 +353,38 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
         assert rows() == []
       end
 
-      # The receipt of the transaction of the event holds no confirmation event
-      # of the Rollup contract. The discovery cannot prove that the block hash is
-      # wrong, so it does not skip the event. The window is not ready.
-      test "keeps the cursor when the transaction has no confirmation event of the Rollup contract", %{
+      # The Rollup contract answers the call for the block of the creation with
+      # an error that is not a revert. A later call can give the block, so the
+      # window is not ready.
+      test "keeps the cursor when the call for the block of the creation fails", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [build_send_root_updated_log(block_hash, transaction_hash, @confirmation_l1_block)],
+          confirmed_states: [build_confirmed_state(transaction_hash, block_hash, 8, 0, creation_block_call: :failed)]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "cannot be handled now"
+        assert log =~ "limit exceeded"
+        assert cursor(:main) == @main_cursor
+        assert rows() == []
+      end
+
+      # The data of the parent chain does not give the confirmed state of the
+      # event, and a later run reads the same data. The process skips the event
+      # and moves its cursor. Without this, the window stays not ready in every
+      # run, and the discovery of confirmations stops.
+      test "moves the cursor over an event with an unresolvable state", %{
         json_rpc_named_arguments: json_rpc_named_arguments
       } do
         seed_blocks(1..12)
@@ -374,8 +402,9 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
 
         log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
 
-        assert log =~ "has no AssertionConfirmed or NodeConfirmed event"
-        assert cursor(:main) == @main_cursor
+        assert log =~ "is skipped"
+        assert log =~ "is not an AssertionConfirmed or a NodeConfirmed event"
+        assert cursor(:main) == @safe_l1_block
         assert rows() == []
       end
 

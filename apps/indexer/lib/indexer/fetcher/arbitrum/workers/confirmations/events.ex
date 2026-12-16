@@ -86,7 +86,8 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
 
     The function makes these steps:
     1. It reads the receipt of the parent chain transaction of the event.
-    2. It finds the `AssertionConfirmed` event (BoLD protocol) or the
+    2. It takes the log that follows the `SendRootUpdated` log in the receipt.
+       This log must be the `AssertionConfirmed` event (BoLD protocol) or the
        `NodeConfirmed` event (legacy protocol) with the same rollup block hash
        and the same send root. The contract that emitted this event is the
        Rollup contract of the confirmation. After an upgrade of the protocol,
@@ -99,6 +100,15 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
     Each request is sent once. The caller reads the same window of the parent
     chain again later, so a failed request is repeated then.
 
+    A step can also give a result that the data of the parent chain fixes. A
+    repeat of the step gives the same result, so the state is unresolvable:
+    - The log after the `SendRootUpdated` log is not the confirmation event of
+      the rollup block.
+    - The contract reverts the call for the block of the creation. For example,
+      a Rollup contract before nitro-contracts v1.1.0 does not have the method.
+    - The block of the creation does not hold the creation event.
+    - The creation event holds a different rollup block hash.
+
     ## Parameters
     - `event`: The `SendRootUpdated` event log map from `eth_getLogs`
     - `json_rpc_named_arguments`: JSON RPC connection configuration of the parent chain
@@ -106,15 +116,19 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
     ## Returns
     - `{:ok, rollup_state}` with the batch number and the position in the batch
       of the confirmed state, see `t:EthereumJSONRPC.Arbitrum.rollup_state/0`
-    - `{:error, reason}` if a step fails. `reason` is a string for a log message.
+    - `{:error, reason}` if a request fails. A later call can give the state.
+    - `{:unresolvable, reason}` if the state is unresolvable. A later call
+      gives the same result.
+
+    `reason` is a string for a log message.
   """
   @spec get_confirmed_rollup_state(%{String.t() => any()}, EthereumJSONRPC.json_rpc_named_arguments()) ::
-          {:ok, ArbitrumRpc.rollup_state()} | {:error, String.t()}
+          {:ok, ArbitrumRpc.rollup_state()} | {:error, String.t()} | {:unresolvable, String.t()}
   def get_confirmed_rollup_state(event, json_rpc_named_arguments) do
-    [_, send_root, rollup_block_hash] = event["topics"]
+    [_, _send_root, rollup_block_hash] = event["topics"]
 
     with {:ok, receipt} <- get_receipt(event["transactionHash"], json_rpc_named_arguments),
-         {:ok, confirmation_log} <- find_confirmation_log(receipt, rollup_block_hash, send_root),
+         {:ok, confirmation_log} <- find_confirmation_log(receipt, event),
          {:ok, creation_block} <- get_creation_block(confirmation_log, json_rpc_named_arguments),
          {:ok, creation_log} <- get_creation_log(confirmation_log, creation_block, json_rpc_named_arguments) do
       rollup_state = parse_creation_log(confirmation_log, creation_log)
@@ -122,7 +136,7 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
       if same_hash?(rollup_state.rollup_block_hash, rollup_block_hash) do
         {:ok, rollup_state}
       else
-        {:error, "the created state holds the rollup block #{rollup_state.rollup_block_hash}"}
+        {:unresolvable, "the created state holds the rollup block #{rollup_state.rollup_block_hash}"}
       end
     end
   end
@@ -152,24 +166,38 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
   end
 
   # Finds the `AssertionConfirmed` or the `NodeConfirmed` event of the receipt
-  # that confirms the given rollup block hash and send root. The data of both
-  # events is the rollup block hash and then the send root.
-  @spec find_confirmation_log(%{String.t() => any()}, String.t(), String.t()) ::
-          {:ok, %{String.t() => any()}} | {:error, String.t()}
-  defp find_confirmation_log(receipt, "0x" <> rollup_block_hash, "0x" <> send_root) do
+  # that confirms the rollup block hash and the send root of the given
+  # `SendRootUpdated` event. The data of both events is the rollup block hash
+  # and then the send root.
+  #
+  # The Rollup contract calls the Outbox contract, which emits `SendRootUpdated`,
+  # and then emits the confirmation event without another call in between. Thus
+  # the confirmation event is the next log of the receipt. The function reads
+  # only this log. A log with the same topic and data at another position can
+  # come from a contract that is not the Rollup contract, and the caller sends
+  # requests to the address of the log.
+  @spec find_confirmation_log(%{String.t() => any()}, %{String.t() => any()}) ::
+          {:ok, %{String.t() => any()}} | {:unresolvable, String.t()}
+  defp find_confirmation_log(receipt, %{"topics" => [_, "0x" <> send_root, "0x" <> rollup_block_hash]} = event) do
     expected_data = "0x" <> rollup_block_hash <> send_root
+    expected_log_index = quantity_to_integer(event["logIndex"]) + 1
 
-    confirmation_log =
+    next_log =
       receipt
       |> Map.get("logs", [])
-      |> Enum.find(fn log ->
-        match?([topic, _] when topic in [@assertion_confirmed_topic, @node_confirmed_topic], log["topics"]) and
-          same_hash?(log["data"], expected_data)
-      end)
+      |> Enum.find(fn log -> quantity_to_integer(log["logIndex"]) == expected_log_index end)
 
-    case confirmation_log do
-      nil -> {:error, "the transaction has no AssertionConfirmed or NodeConfirmed event for this rollup block"}
-      log -> {:ok, log}
+    case next_log do
+      %{"topics" => [topic, _], "data" => data} = log
+      when topic in [@assertion_confirmed_topic, @node_confirmed_topic] ->
+        if same_hash?(data, expected_data) do
+          {:ok, log}
+        else
+          {:unresolvable, "the confirmation event after the SendRootUpdated event holds other data"}
+        end
+
+      _ ->
+        {:unresolvable, "the log after the SendRootUpdated event is not an AssertionConfirmed or a NodeConfirmed event"}
     end
   end
 
@@ -177,7 +205,7 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
   # assertion or node was created. The indexed parameter of the confirmation
   # event is the hash of the assertion or the number of the node.
   @spec get_creation_block(%{String.t() => any()}, EthereumJSONRPC.json_rpc_named_arguments()) ::
-          {:ok, non_neg_integer()} | {:error, String.t()}
+          {:ok, non_neg_integer()} | {:error, String.t()} | {:unresolvable, String.t()}
   defp get_creation_block(%{"address" => rollup_address, "topics" => [topic, identifier]}, json_rpc_named_arguments) do
     result =
       case topic do
@@ -193,8 +221,14 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
       end
 
     case result do
-      {:ok, creation_block} -> {:ok, creation_block}
-      {:error, reason} -> {:error, "cannot get the creation block of #{identifier}: #{inspect(reason)}"}
+      {:ok, creation_block} ->
+        {:ok, creation_block}
+
+      {:error, :execution_reverted} ->
+        {:unresolvable, "the contract #{rollup_address} reverted the call for the creation block of #{identifier}"}
+
+      {:error, reason} ->
+        {:error, "cannot get the creation block of #{identifier}: #{inspect(reason)}"}
     end
   end
 
@@ -202,7 +236,7 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
   # assertion or node from the parent chain block of its creation. The indexed
   # identifier in the filter leaves one event.
   @spec get_creation_log(%{String.t() => any()}, non_neg_integer(), EthereumJSONRPC.json_rpc_named_arguments()) ::
-          {:ok, %{String.t() => any()}} | {:error, String.t()}
+          {:ok, %{String.t() => any()}} | {:error, String.t()} | {:unresolvable, String.t()}
   defp get_creation_log(
          %{"address" => rollup_address, "topics" => [topic, identifier]},
          creation_block,
@@ -228,7 +262,7 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events do
         {:ok, creation_log}
 
       {:ok, _} ->
-        {:error, "the parent chain block #{creation_block} has no creation event of #{identifier}"}
+        {:unresolvable, "the parent chain block #{creation_block} has no creation event of #{identifier}"}
 
       {:error, reason} ->
         {:error, "cannot get the creation event of #{identifier}: #{inspect(reason)}"}

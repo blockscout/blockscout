@@ -55,16 +55,24 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery do
        hashes are the same, the number is the `top` of the event.
 
     Step 2 reads the batches from the database. If the batch is not in the
-    database yet, or a step fails, the module returns `:not_ready` for the
-    window. The caller reads the same window again later. One case is different:
-    the batch is below the lowest batch in the database, and the discovery of
-    historical batches is complete. No batch discovery adds this batch later,
-    and the event confirms only rollup blocks that the instance does not index.
-    The module skips this event and sets `below_indexed_range?` in the result.
+    database yet, or a request fails, the module returns `:not_ready` for the
+    window. The caller reads the same window again later.
+
+    Two cases are different, because a later run gives the same result:
+    - The batch is below the lowest batch in the database, and the discovery of
+      historical batches is complete. No batch discovery adds this batch later,
+      and the event confirms only rollup blocks that the instance does not index.
+      The module skips this event and sets `below_indexed_range?` in the result.
+    - The data of the parent chain does not give the confirmed state, see the
+      unresolvable results of `get_confirmed_rollup_state/2`. The module skips
+      this event with an error in the log. It does not prove that the hash is
+      wrong in this case. A window that stays not ready stops the discovery of
+      confirmations, and a later event with a higher `top` also confirms the
+      rollup blocks of the skipped event.
   """
 
   import EthereumJSONRPC, only: [quantity_to_integer: 1]
-  import Indexer.Fetcher.Arbitrum.Utils.Logging, only: [log_info: 1, log_warning: 1]
+  import Indexer.Fetcher.Arbitrum.Utils.Logging, only: [log_error: 1, log_info: 1, log_warning: 1]
 
   alias EthereumJSONRPC.Block.ByNumber, as: BlockByNumber
 
@@ -99,9 +107,11 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery do
   # - `:orphaned`: the block hash of the event is not on the rollup chain
   # - `:below_indexed_range`: the event confirms only rollup blocks below the
   #   batches that the instance indexes
+  # - `:unresolvable`: the data of the parent chain does not give the number,
+  #   and a later run gives the same result
   # - `:not_ready`: the number is not known now, and it can be known later
   @typep rollup_block_number_result ::
-           {:ok, non_neg_integer()} | :orphaned | :below_indexed_range | :not_ready
+           {:ok, non_neg_integer()} | :orphaned | :below_indexed_range | :unresolvable | :not_ready
 
   # The events of one window after the parse: the map of `top` to the hash of the
   # lifecycle transaction, the basic lifecycle transactions, and the requests of
@@ -283,7 +293,7 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery do
         {:ok, top} ->
           {:cont, {:ok, add_confirmation(parsed_logs, event, top, rollup_block_hash), below_indexed_range?}}
 
-        :orphaned ->
+        skipped when skipped in [:orphaned, :unresolvable] ->
           {:cont, {:ok, parsed_logs, below_indexed_range?}}
 
         :below_indexed_range ->
@@ -381,6 +391,10 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery do
         )
 
         :below_indexed_range
+
+      {:unresolvable, reason} ->
+        log_error("#{event_description} is skipped: #{reason}")
+        :unresolvable
 
       {:error, reason} ->
         log_warning("#{event_description} cannot be handled now: #{reason}")

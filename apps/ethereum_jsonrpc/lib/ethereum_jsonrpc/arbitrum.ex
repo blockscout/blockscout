@@ -186,14 +186,17 @@ defmodule EthereumJSONRPC.Arbitrum do
     - `json_rpc_named_arguments`: Configuration parameters for the JSON RPC connection (parent chain).
 
     ## Returns
-    - {:ok, number} - where `number` is block number (parent chain) in which the rollup node was created
-      {:error, _} - in case of any failure
+    - `{:ok, number}` - where `number` is block number (parent chain) in which the rollup node was created
+    - `{:error, :execution_reverted}` - the contract reverted the call. The
+      contract does not have the method, or it does not have the node. The
+      same call gives the same result later.
+    - `{:error, _}` - in case of any other failure, for example a failed request
   """
   @spec get_node_creation_block_number(
           EthereumJSONRPC.address(),
           non_neg_integer(),
           EthereumJSONRPC.json_rpc_named_arguments()
-        ) :: {:ok, non_neg_integer()} | {:error, any()}
+        ) :: {:ok, non_neg_integer()} | {:error, :execution_reverted} | {:error, any()}
   def get_node_creation_block_number(rollup_address, node_index, json_rpc_l1_named_arguments) do
     case read_contract(
            rollup_address,
@@ -202,11 +205,8 @@ defmodule EthereumJSONRPC.Arbitrum do
            ArbitrumContracts.rollup_contract_abi(),
            json_rpc_l1_named_arguments
          ) do
-      {:ok, [block_number]} ->
-        {:ok, block_number}
-
-      {:error, err} ->
-        {:error, err}
+      {:ok, [block_number]} -> {:ok, block_number}
+      {:error, err} -> {:error, creation_block_error(err)}
     end
   end
 
@@ -224,14 +224,17 @@ defmodule EthereumJSONRPC.Arbitrum do
     - `json_rpc_named_arguments`: Configuration parameters for the JSON RPC connection (parent chain).
 
     ## Returns
-    - {:ok, number} - where `number` is block number (parent chain) in which the assertion was created
-      {:error, _} - in case of any failure
+    - `{:ok, number}` - where `number` is block number (parent chain) in which the assertion was created
+    - `{:error, :execution_reverted}` - the contract reverted the call. The
+      contract does not have the method, or it does not have the assertion. The
+      same call gives the same result later.
+    - `{:error, _}` - in case of any other failure, for example a failed request
   """
   @spec get_assertion_creation_block_number(
           EthereumJSONRPC.address(),
           EthereumJSONRPC.hash(),
           EthereumJSONRPC.json_rpc_named_arguments()
-        ) :: {:ok, non_neg_integer()} | {:error, any()}
+        ) :: {:ok, non_neg_integer()} | {:error, :execution_reverted} | {:error, any()}
   def get_assertion_creation_block_number(rollup_address, "0x" <> assertion_hash, json_rpc_l1_named_arguments) do
     case read_contract(
            rollup_address,
@@ -241,9 +244,27 @@ defmodule EthereumJSONRPC.Arbitrum do
            json_rpc_l1_named_arguments
          ) do
       {:ok, [block_number]} -> {:ok, block_number}
-      {:error, err} -> {:error, err}
+      {:error, err} -> {:error, creation_block_error(err)}
     end
   end
+
+  # Tells a call that the contract reverted from the other failures of a call.
+  #
+  # `read_contract/5` gives the error of the RPC node as the string
+  # "(code) message", and the error of a failed request as a string without the
+  # code. A node gives the message "execution reverted" for a reverted call. If
+  # a node words it in another way, the error stays as it is, and the caller
+  # handles it as a failed request.
+  @spec creation_block_error(any()) :: :execution_reverted | any()
+  defp creation_block_error("(" <> _ = error) do
+    if error |> String.downcase() |> String.contains?("execution reverted") do
+      :execution_reverted
+    else
+      error
+    end
+  end
+
+  defp creation_block_error(error), do: error
 
   @doc """
     Parses a `NodeCreated` event of the Rollup contract and extracts the state of
