@@ -20,6 +20,18 @@ defmodule Explorer.Chain.Address.Activity do
   `log_index` descending, then its internal transactions by `index` descending.
   An ERC-1155 batch transfer is returned as one item per token, in the batch
   order.
+
+  Some queries drop most of the rows they scan: received coin transfers and
+  internal transactions filter by a positive value, and a Safe account gets many
+  incoming transactions and internal transactions without one; token transfers
+  drop the ones of the address's own transactions and, when they are hidden, of
+  scam tokens, which an address can get by tens of thousands. Such a query scans
+  at most `@default_scan_limit` newest rows of the address after the paging key,
+  `@default_token_transfers_scan_limit` for the cheaper token transfer rows, and
+  when they don't fill the page, the page is cut at the oldest row it scanned:
+  the query knows nothing about the rows past it. The next round continues from
+  there, and when `@scan_rounds` rounds run out before the page is full, the
+  feed returns the paging params to continue from.
   """
 
   import Ecto.Query
@@ -30,6 +42,9 @@ defmodule Explorer.Chain.Address.Activity do
   alias Explorer.Helper, as: ExplorerHelper
 
   @default_statement_timeout :timer.seconds(5)
+  @default_scan_limit 1000
+  @default_token_transfers_scan_limit 5000
+  @scan_rounds 3
 
   @type item_type :: :transaction | :coin_transfer | :token_transfer | :internal_transaction
 
@@ -59,12 +74,15 @@ defmodule Explorer.Chain.Address.Activity do
   end
 
   @doc """
-  Returns up to `paging_options.page_size` activity items of the address.
+  Returns up to `paging_options.page_size` activity items of the address and
+  the paging params to continue from when the scan limit (see the module doc)
+  left the page short, `nil` otherwise. A short page, even an empty one, with
+  `nil` is the end of the feed.
 
   The paging key is a map with `:block_number`, `:transaction_index`,
   `:log_index`, `:index_in_batch` and `:index` keys built from
-  `paging_params/1` of the last item of the previous page; the keys absent
-  there are `nil`.
+  `paging_params/1` of the last item of the previous page or from the returned
+  paging params; the keys absent there are `nil`.
 
   Token transfers come with `:transaction` preloaded. Internal transactions
   come with `:transaction_hash`, `:block` and address hashes resolved, but
@@ -81,16 +99,19 @@ defmodule Explorer.Chain.Address.Activity do
           | Chain.api?()
           | {:show_scam_tokens?, boolean() | nil}
           | {:statement_timeout, pos_integer()}
-        ]) :: {:ok, [item()]} | {:error, :statement_timeout}
+        ]) :: {:ok, [item()], paging_params() | nil} | {:error, :statement_timeout}
   def address_to_activity(address_hash, options \\ []) do
     repo = Chain.select_repo(options)
     statement_timeout = Keyword.get(options, :statement_timeout, @default_statement_timeout)
 
-    repo.transaction(fn ->
-      # `SET` doesn't accept bind parameters; `Integer.to_string/1` keeps the value an integer.
-      repo.query!("SET LOCAL statement_timeout = #{Integer.to_string(statement_timeout)}")
-      fetch_activity(address_hash, options, repo)
-    end)
+    {:ok, {items, continuation}} =
+      repo.transaction(fn ->
+        # `SET` doesn't accept bind parameters; `Integer.to_string/1` keeps the value an integer.
+        repo.query!("SET LOCAL statement_timeout = #{Integer.to_string(statement_timeout)}")
+        fetch_activity(address_hash, options, repo)
+      end)
+
+    {:ok, items, continuation}
   rescue
     error in Postgrex.Error ->
       case error do
@@ -101,34 +122,127 @@ defmodule Explorer.Chain.Address.Activity do
 
   defp fetch_activity(address_hash, options, repo) do
     paging_options = Keyword.get(options, :paging_options, PagingOptions.default_paging_options())
+    # the tests lower them through the application environment
+    config = Application.get_env(:explorer, __MODULE__, [])
 
-    transactions =
-      Enum.sort_by(
-        sent_transactions(address_hash, paging_options, repo) ++
-          received_coin_transfers(address_hash, paging_options, repo),
-        &sort_key/1,
-        :desc
-      )
+    scan_limits = %{
+      default: Keyword.get(config, :scan_limit, @default_scan_limit),
+      token_transfers: Keyword.get(config, :token_transfers_scan_limit, @default_token_transfers_scan_limit)
+    }
 
-    # Transfers older than the `page_size`-th transaction can't get on the page.
-    # Bounding their queries by its block keeps them from scanning the transfers
-    # of the address's own transactions, which the deduplication filters out.
-    min_block_number = min_block_number(transactions, paging_options.page_size)
+    {items, continuation} = fetch_rounds(address_hash, paging_options, @scan_rounds, scan_limits, options, repo)
 
-    [
-      transactions,
-      token_transfers(address_hash, :from, min_block_number, paging_options, options, repo),
-      token_transfers(address_hash, :to, min_block_number, paging_options, options, repo),
-      internal_transactions(address_hash, :from, min_block_number, paging_options, options, repo),
-      internal_transactions(address_hash, :to, min_block_number, paging_options, options, repo)
-    ]
-    |> Enum.concat()
-    # a transfer to self is returned by both the `from` and the `to` query
-    |> Enum.uniq_by(&sort_key/1)
-    |> Enum.sort_by(&sort_key/1, :desc)
-    |> Enum.take(paging_options.page_size)
-    |> batch_map([:internal_transaction], &resolve_internal_transactions(&1, options, repo))
+    {batch_map(items, [:internal_transaction], &resolve_internal_transactions(&1, options, repo)), continuation}
   end
+
+  defp fetch_rounds(address_hash, %PagingOptions{} = paging_options, rounds_left, scan_limits, options, repo) do
+    {items, boundary} = fetch_round(address_hash, paging_options, scan_limits, options, repo)
+    missing_count = paging_options.page_size - Enum.count(items)
+
+    cond do
+      is_nil(boundary) or missing_count == 0 ->
+        {items, nil}
+
+      rounds_left == 1 ->
+        {items, paging_params(boundary)}
+
+      true ->
+        next_paging_options = %PagingOptions{paging_options | page_size: missing_count, key: paging_key(boundary)}
+
+        {next_items, continuation} =
+          fetch_rounds(address_hash, next_paging_options, rounds_left - 1, scan_limits, options, repo)
+
+        {items ++ next_items, continuation}
+    end
+  end
+
+  # Returns the page items not older than the boundary, which is the newest of
+  # the oldest scanned rows of the queries that hit the scan limit without
+  # filling the page.
+  #
+  # Each query is bounded by the block of the `page_size`-th item found so far
+  # or of the boundary so far, whichever is newer: the older items don't get on
+  # the page. The received coin transfers query reads the most expensive rows,
+  # so it goes last and gets the narrowest bound. The bound by the sent
+  # transactions also keeps the transfer queries from scanning the transfers of
+  # the address's own transactions, which they filter out.
+  defp fetch_round(address_hash, paging_options, scan_limits, options, repo) do
+    page_size = paging_options.page_size
+    sent_transactions = sent_transactions(address_hash, paging_options, repo)
+
+    min_block_number = min_block_number(sent_transactions, nil, page_size)
+
+    {internal_transactions_from, internal_transactions_from_boundary} =
+      internal_transactions(address_hash, :from, min_block_number, paging_options, scan_limits.default, options, repo)
+
+    found = sent_transactions ++ internal_transactions_from
+    boundary = newest_boundary([internal_transactions_from_boundary])
+    min_block_number = min_block_number(found, boundary, page_size)
+
+    {internal_transactions_to, internal_transactions_to_boundary} =
+      internal_transactions(address_hash, :to, min_block_number, paging_options, scan_limits.default, options, repo)
+
+    found = found ++ internal_transactions_to
+    boundary = newest_boundary([boundary, internal_transactions_to_boundary])
+    min_block_number = min_block_number(found, boundary, page_size)
+
+    {token_transfers_from, token_transfers_from_boundary} =
+      token_transfers(address_hash, :from, min_block_number, paging_options, scan_limits.token_transfers, options, repo)
+
+    found = found ++ token_transfers_from
+    boundary = newest_boundary([boundary, token_transfers_from_boundary])
+    min_block_number = min_block_number(found, boundary, page_size)
+
+    {token_transfers_to, token_transfers_to_boundary} =
+      token_transfers(address_hash, :to, min_block_number, paging_options, scan_limits.token_transfers, options, repo)
+
+    found = found ++ token_transfers_to
+    boundary = newest_boundary([boundary, token_transfers_to_boundary])
+    min_block_number = min_block_number(found, boundary, page_size)
+
+    {coin_transfers, coin_transfers_boundary} =
+      received_coin_transfers(address_hash, min_block_number, paging_options, scan_limits.default, repo)
+
+    boundary = newest_boundary([boundary, coin_transfers_boundary])
+
+    items =
+      (found ++ coin_transfers)
+      # a transfer to self is returned by both the `from` and the `to` query
+      |> Enum.uniq_by(&sort_key/1)
+      |> Enum.sort_by(&sort_key/1, :desc)
+      |> take_not_older_than(boundary)
+      |> Enum.take(page_size)
+
+    {items, boundary}
+  end
+
+  defp min_block_number(found_items, boundary, page_size) do
+    page_size_th_item =
+      found_items
+      |> Enum.uniq_by(&sort_key/1)
+      |> Enum.sort_by(&sort_key/1, :desc)
+      |> Enum.at(page_size - 1)
+
+    [page_size_th_item, boundary]
+    |> Enum.reject(&is_nil/1)
+    |> Enum.map(fn {_type, entity} -> entity.block_number end)
+    |> Enum.max(fn -> nil end)
+  end
+
+  defp newest_boundary(boundaries) do
+    boundaries
+    |> Enum.reject(&is_nil/1)
+    |> Enum.max_by(&sort_key/1, fn -> nil end)
+  end
+
+  defp take_not_older_than(sorted_items, nil), do: sorted_items
+
+  defp take_not_older_than(sorted_items, boundary) do
+    boundary_sort_key = sort_key(boundary)
+    Enum.take_while(sorted_items, &(sort_key(&1) >= boundary_sort_key))
+  end
+
+  defp paging_key(item), do: Map.merge(%{log_index: nil, index_in_batch: nil, index: nil}, paging_params(item))
 
   @doc """
   Returns the paging params pointing right after the given activity item.
@@ -191,47 +305,175 @@ defmodule Explorer.Chain.Address.Activity do
 
   defp sent_transactions(address_hash, paging_options, repo) do
     Transaction
-    |> where([transaction], transaction.from_address_hash == ^address_hash)
-    |> transactions(:transaction, paging_options, repo)
-  end
-
-  defp received_coin_transfers(address_hash, paging_options, repo) do
-    Transaction
-    |> where(
-      [transaction],
-      transaction.to_address_hash == ^address_hash and transaction.from_address_hash != ^address_hash and
-        transaction.value > ^0 and transaction.status == :ok
-    )
-    |> transactions(:coin_transfer, paging_options, repo)
-  end
-
-  defp transactions(query, type, paging_options, repo) do
-    query
-    |> where([transaction], transaction.block_consensus == true and not is_nil(transaction.block_number))
-    |> page_transactions(paging_options)
-    |> order_by([transaction], desc: transaction.block_number, desc: transaction.index)
+    |> where([transaction], transaction.from_address_hash == ^address_hash and transaction.block_consensus == true)
+    |> transactions_query(paging_options)
     |> limit(^paging_options.page_size)
     |> repo.all()
-    |> Enum.map(&{type, &1})
+    |> Enum.map(&{:transaction, &1})
   end
 
-  defp token_transfers(address_hash, direction, min_block_number, paging_options, options, repo) do
-    TokenTransfer.only_consensus_transfers_query()
-    |> TokenTransfer.filter_by_direction(direction, address_hash)
-    |> join(:inner, [token_transfer], transaction in assoc(token_transfer, :transaction), as: :transaction)
-    |> where([transaction: transaction], transaction.from_address_hash != ^address_hash)
-    |> where_min_block_number(min_block_number)
-    |> ExplorerHelper.maybe_hide_scam_addresses_for_token_transfers(options)
-    |> page_token_transfers(paging_options)
-    |> order_by([token_transfer], desc: token_transfer.block_number, desc: token_transfer.log_index)
+  defp received_coin_transfers(address_hash, min_block_number, paging_options, scan_limit, repo) do
+    query =
+      Transaction
+      |> where([transaction], transaction.to_address_hash == ^address_hash)
+      |> where_min_block_number(min_block_number)
+      |> transactions_query(paging_options)
+
+    coin_transfers =
+      query
+      |> limit(^scan_limit)
+      |> subquery()
+      |> where(
+        [transaction],
+        transaction.block_consensus == true and transaction.from_address_hash != ^address_hash and
+          transaction.value > ^0 and transaction.status == :ok
+      )
+      |> order_by([transaction], desc: transaction.block_number, desc: transaction.index)
+      |> limit(^paging_options.page_size)
+      |> repo.all()
+      |> Enum.map(&{:coin_transfer, &1})
+
+    boundary =
+      if Enum.count(coin_transfers) < paging_options.page_size,
+        do: scan_boundary(query, :coin_transfer, [:block_number, :index], scan_limit, repo)
+
+    {coin_transfers, boundary}
+  end
+
+  defp transactions_query(query, paging_options) do
+    query
+    |> where([transaction], not is_nil(transaction.block_number))
+    |> page_transactions(paging_options)
+    |> order_by([transaction], desc: transaction.block_number, desc: transaction.index)
+  end
+
+  # Returns the `scan_limit`-th row of the ordered query as an item of the given
+  # type, with only the given fields loaded, or `nil` if the query has fewer
+  # rows. The fields are the columns of the index the query scans, so the
+  # database can skip the table rows on the pages the visibility map marks as
+  # all-visible. The pages of the newest `transactions` rows mostly aren't, as
+  # the rows are updated after the import, so for them it still visits the table.
+  #
+  # The callers skip it when the scanned rows filled the page: the page doesn't
+  # get past the oldest of them then.
+  defp scan_boundary(query, type, fields, scan_limit, repo) do
+    boundary =
+      query
+      |> select([entity], struct(entity, ^fields))
+      |> offset(^(scan_limit - 1))
+      |> limit(1)
+      |> repo.one()
+
+    case boundary do
+      nil -> nil
+      entity -> {type, entity}
+    end
+  end
+
+  # The transfers of the paging key's block are read by a query of their own:
+  # the paging key orders them by their transactions, and the transaction index
+  # is in the transactions table only. Reading them by an index scan within one
+  # block needs no scan limit. The transfers of the older blocks are read like
+  # the received coin transfers.
+  #
+  # The scan boundary query reads the scanned rows again. A CTE shared by both
+  # queries would read them once, but PostgreSQL before 17 doesn't know the
+  # order of the CTE rows: it would read and sort all of them, joined with the
+  # transactions, even when the first rows fill the page.
+  defp token_transfers(address_hash, direction, min_block_number, paging_options, scan_limit, options, repo) do
+    query =
+      TokenTransfer.only_consensus_transfers_query()
+      |> TokenTransfer.filter_by_direction(direction, address_hash)
+      |> where_min_block_number(min_block_number)
+      |> order_by([token_transfer], desc: token_transfer.block_number, desc: token_transfer.log_index)
+
+    older_blocks_query = where_older_than_paging_key_block(query, paging_options)
+
     # one log more than the page size: the log of the batch the previous page
     # ended in is fetched again, and it may have no batch items left
-    |> limit(^(paging_options.page_size + 1))
-    |> preload([transaction: transaction], transaction: transaction)
+    rows_limit = paging_options.page_size + 1
+
+    older_blocks_token_transfers =
+      older_blocks_query
+      |> limit(^scan_limit)
+      |> subquery()
+      |> filter_token_transfers(address_hash, options)
+      |> order_by([token_transfer], desc: token_transfer.block_number, desc: token_transfer.log_index)
+      |> limit(^rows_limit)
+      |> repo.all()
+
+    token_transfers =
+      paging_key_block_token_transfers(query, address_hash, paging_options, rows_limit, options, repo) ++
+        older_blocks_token_transfers
+
+    boundary =
+      if Enum.count(token_transfers) < rows_limit,
+        do: token_transfers_scan_boundary(older_blocks_query, scan_limit, repo)
+
+    items =
+      token_transfers
+      |> Chain.flat_1155_batch_token_transfers()
+      |> Enum.map(&{:token_transfer, &1})
+      |> drop_returned_batch_items(paging_options)
+
+    {items, boundary}
+  end
+
+  defp paging_key_block_token_transfers(
+         query,
+         address_hash,
+         %PagingOptions{key: %{block_number: block_number}} = paging_options,
+         rows_limit,
+         options,
+         repo
+       ) do
+    query
+    |> where([token_transfer], token_transfer.block_number == ^block_number)
+    |> filter_token_transfers(address_hash, options)
+    |> page_token_transfers(paging_options)
+    |> limit(^rows_limit)
     |> repo.all()
-    |> Chain.flat_1155_batch_token_transfers()
-    |> Enum.map(&{:token_transfer, &1})
-    |> drop_returned_batch_items(paging_options)
+  end
+
+  defp paging_key_block_token_transfers(_query, _address_hash, _paging_options, _rows_limit, _options, _repo), do: []
+
+  defp where_older_than_paging_key_block(query, %PagingOptions{key: %{block_number: block_number}}),
+    do: where(query, [token_transfer], token_transfer.block_number < ^block_number)
+
+  defp where_older_than_paging_key_block(query, _paging_options), do: query
+
+  # The first binding is the token transfer, of the table or of a subquery.
+  defp filter_token_transfers(query, address_hash, options) do
+    query
+    |> join(:inner, [token_transfer], transaction in Transaction,
+      on: transaction.hash == token_transfer.transaction_hash,
+      as: :transaction
+    )
+    |> where([transaction: transaction], transaction.from_address_hash != ^address_hash)
+    |> ExplorerHelper.maybe_hide_scam_addresses_for_token_transfers_without_token_join(options)
+    |> preload([transaction: transaction], transaction: transaction)
+  end
+
+  # Returns the oldest item of the `scan_limit`-th token transfer of the ordered
+  # query, or `nil` if the query has fewer rows. An ERC-1155 batch is scanned
+  # whole, so the boundary is its last item.
+  defp token_transfers_scan_boundary(query, scan_limit, repo) do
+    boundary =
+      query
+      |> offset(^(scan_limit - 1))
+      |> limit(1)
+      |> repo.one()
+
+    case boundary do
+      nil ->
+        nil
+
+      token_transfer ->
+        [repo.preload(token_transfer, :transaction)]
+        |> Chain.flat_1155_batch_token_transfers()
+        |> Enum.map(&{:token_transfer, &1})
+        |> Enum.min_by(&sort_key/1)
+    end
   end
 
   defp drop_returned_batch_items(
@@ -247,36 +489,48 @@ defmodule Explorer.Chain.Address.Activity do
 
   defp drop_returned_batch_items(token_transfer_items, _paging_options), do: token_transfer_items
 
-  defp internal_transactions(address_hash, direction, min_block_number, paging_options, options, repo) do
-    InternalTransaction
-    |> InternalTransaction.where_nonpending_operation()
-    |> InternalTransaction.where_address_fields_match(address_hash, direction, options)
-    |> InternalTransaction.where_is_different_from_parent_transaction()
-    |> where([internal_transaction], internal_transaction.value > ^0 and is_nil(internal_transaction.error_id))
-    |> InternalTransaction.join_transaction_query()
-    # a failed transaction reverts its internal transactions, even the ones without an error
-    |> where(
-      [transaction: transaction],
-      transaction.from_address_hash != ^address_hash and transaction.status == :ok
-    )
-    |> select_merge([transaction: transaction], %{transaction_hash: transaction.hash})
-    |> where_min_block_number(min_block_number)
-    |> page_internal_transactions(paging_options)
-    |> order_by([internal_transaction],
-      desc: internal_transaction.block_number,
-      desc: internal_transaction.transaction_index,
-      desc: internal_transaction.index
-    )
-    |> limit(^paging_options.page_size)
-    |> repo.all()
-    |> Enum.map(&{:internal_transaction, &1})
-  end
+  defp internal_transactions(address_hash, direction, min_block_number, paging_options, scan_limit, options, repo) do
+    # `where_is_different_from_parent_transaction/1` is the condition of the
+    # partial indexes on the address fields
+    query =
+      InternalTransaction
+      |> InternalTransaction.where_address_fields_match(address_hash, direction, options)
+      |> InternalTransaction.where_is_different_from_parent_transaction()
+      |> where_min_block_number(min_block_number)
+      |> page_internal_transactions(paging_options)
+      |> order_by([internal_transaction],
+        desc: internal_transaction.block_number,
+        desc: internal_transaction.transaction_index,
+        desc: internal_transaction.index
+      )
 
-  defp min_block_number(sorted_transactions, page_size) do
-    case Enum.at(sorted_transactions, page_size - 1) do
-      nil -> nil
-      {_type, transaction} -> transaction.block_number
-    end
+    internal_transactions =
+      query
+      |> limit(^scan_limit)
+      |> subquery()
+      |> InternalTransaction.where_nonpending_operation()
+      |> where([internal_transaction], internal_transaction.value > ^0 and is_nil(internal_transaction.error_id))
+      |> InternalTransaction.join_transaction_query()
+      # a failed transaction reverts its internal transactions, even the ones without an error
+      |> where(
+        [transaction: transaction],
+        transaction.from_address_hash != ^address_hash and transaction.status == :ok
+      )
+      |> select_merge([transaction: transaction], %{transaction_hash: transaction.hash})
+      |> order_by([internal_transaction],
+        desc: internal_transaction.block_number,
+        desc: internal_transaction.transaction_index,
+        desc: internal_transaction.index
+      )
+      |> limit(^paging_options.page_size)
+      |> repo.all()
+      |> Enum.map(&{:internal_transaction, &1})
+
+    boundary =
+      if Enum.count(internal_transactions) < paging_options.page_size,
+        do: scan_boundary(query, :internal_transaction, [:block_number, :transaction_index, :index], scan_limit, repo)
+
+    {internal_transactions, boundary}
   end
 
   defp where_min_block_number(query, nil), do: query
@@ -291,14 +545,17 @@ defmodule Explorer.Chain.Address.Activity do
     |> repo.preload(:block)
   end
 
+  # In the paging conditions below, the explicit `block_number` bound limits the
+  # index range the query scans: the database can't do it with the condition on
+  # the whole key, and would scan all the rows newer than the paging key.
   defp page_transactions(query, %PagingOptions{
          key: %{block_number: block_number, transaction_index: transaction_index}
        }) do
     where(
       query,
       [transaction],
-      transaction.block_number < ^block_number or
-        (transaction.block_number == ^block_number and transaction.index < ^transaction_index)
+      transaction.block_number <= ^block_number and
+        (transaction.block_number < ^block_number or transaction.index < ^transaction_index)
     )
   end
 
@@ -311,10 +568,9 @@ defmodule Explorer.Chain.Address.Activity do
     condition =
       dynamic(
         [token_transfer, transaction: transaction],
-        token_transfer.block_number < ^block_number or
-          (token_transfer.block_number == ^block_number and
-             (transaction.index < ^transaction_index or
-                (transaction.index == ^transaction_index and ^same_transaction_token_transfers_condition(key))))
+        token_transfer.block_number <= ^block_number and
+          (token_transfer.block_number < ^block_number or transaction.index < ^transaction_index or
+             (transaction.index == ^transaction_index and ^same_transaction_token_transfers_condition(key)))
       )
 
     where(query, ^condition)
@@ -354,10 +610,10 @@ defmodule Explorer.Chain.Address.Activity do
     condition =
       dynamic(
         [internal_transaction],
-        internal_transaction.block_number < ^block_number or
-          (internal_transaction.block_number == ^block_number and
-             (internal_transaction.transaction_index < ^transaction_index or
-                (internal_transaction.transaction_index == ^transaction_index and ^same_transaction_condition)))
+        internal_transaction.block_number <= ^block_number and
+          (internal_transaction.block_number < ^block_number or
+             internal_transaction.transaction_index < ^transaction_index or
+             (internal_transaction.transaction_index == ^transaction_index and ^same_transaction_condition))
       )
 
     where(query, ^condition)

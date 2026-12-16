@@ -6,6 +6,11 @@ defmodule Explorer.Chain.Address.ActivityTest do
   alias Explorer.PagingOptions
 
   describe "address_to_activity/2" do
+    setup do
+      initial_config = Application.get_env(:explorer, Activity)
+      on_exit(fn -> Application.put_env(:explorer, Activity, initial_config || []) end)
+    end
+
     test "returns sent transactions, received coin transfers, token transfers and internal coin transfers, newest first" do
       address = insert(:address)
       other_address = insert(:address)
@@ -45,7 +50,7 @@ defmodule Explorer.Chain.Address.ActivityTest do
                    to_address_hash: ^address_hash
                  }},
                 {:transaction, %Transaction{hash: ^sent_transaction_hash}}
-              ]} = Activity.address_to_activity(address.hash)
+              ], nil} = Activity.address_to_activity(address.hash)
     end
 
     test "skips failed received coin transfers and internal transactions, but not failed sent transactions" do
@@ -87,7 +92,7 @@ defmodule Explorer.Chain.Address.ActivityTest do
               [
                 {:internal_transaction, %InternalTransaction{transaction_hash: ^transaction_hash, index: 2}},
                 {:transaction, %Transaction{hash: ^failed_sent_transaction_hash}}
-              ]} = Activity.address_to_activity(address.hash)
+              ], nil} = Activity.address_to_activity(address.hash)
     end
 
     test "returns a transfer to self once" do
@@ -95,7 +100,7 @@ defmodule Explorer.Chain.Address.ActivityTest do
       transaction = insert_transaction(1, from_address: insert(:address), to_address: insert(:address), value: 0)
       insert_token_transfer(transaction, 0, from_address: address, to_address: address)
 
-      assert {:ok, [{:token_transfer, %TokenTransfer{log_index: 0}}]} = Activity.address_to_activity(address.hash)
+      assert {:ok, [{:token_transfer, %TokenTransfer{log_index: 0}}], nil} = Activity.address_to_activity(address.hash)
     end
 
     test "returns an ERC-1155 batch transfer as one item per token in the batch order" do
@@ -103,7 +108,7 @@ defmodule Explorer.Chain.Address.ActivityTest do
       transaction = insert_transaction(1, from_address: insert(:address), to_address: insert(:address), value: 0)
       insert_batch_token_transfer(transaction, 0, to_address: address, token_ids: [7, 8, 9], amounts: [70, 80, 90])
 
-      {:ok, activity} = Activity.address_to_activity(address.hash)
+      {:ok, activity, nil} = Activity.address_to_activity(address.hash)
 
       items =
         Enum.map(activity, fn {:token_transfer, token_transfer} ->
@@ -114,12 +119,17 @@ defmodule Explorer.Chain.Address.ActivityTest do
       assert items == [{[7], 70, 0}, {[8], 80, 1}, {[9], 90, 2}]
     end
 
-    test "pages through all items without gaps and duplicates" do
+    test "pages through all items without gaps and duplicates at any scan limit" do
       address = insert(:address)
       other_address = insert(:address)
 
+      # the rows the scan limit counts, but not on the feed
+      insert_transaction(6, from_address: other_address, to_address: address, value: 0)
+      insert_transaction(0, from_address: other_address, to_address: address, value: 0)
+
       sent_transaction = insert_transaction(5, from_address: address, to_address: other_address)
       insert_token_transfer(sent_transaction, 0, from_address: address, to_address: other_address)
+      insert_token_transfer(sent_transaction, 1, from_address: other_address, to_address: address)
 
       coin_transfer = insert_transaction(4, from_address: other_address, to_address: address, value: 1)
 
@@ -135,13 +145,14 @@ defmodule Explorer.Chain.Address.ActivityTest do
       insert_token_transfer(coin_transfer, 2, from_address: other_address, to_address: address)
       insert_internal_transaction(coin_transfer, 1, from_address: other_address, to_address: address)
       insert_internal_transaction(coin_transfer, 2, from_address: other_address, to_address: address)
+      insert_internal_transaction(coin_transfer, 3, from_address: address, to_address: other_address, value: 0)
 
       block = insert(:block, number: 3)
       :transaction |> insert(from_address: address) |> with_block(block, status: :ok)
 
       other_transaction =
         :transaction
-        |> insert(from_address: other_address, value: 0)
+        |> insert(from_address: other_address, to_address: address, value: 0)
         |> with_block(block, status: :ok)
 
       insert_token_transfer(other_transaction, 0, from_address: other_address, to_address: address)
@@ -150,15 +161,105 @@ defmodule Explorer.Chain.Address.ActivityTest do
 
       older_transaction = insert_transaction(1, from_address: other_address, to_address: insert(:address), value: 0)
       insert_token_transfer(older_transaction, 0, from_address: other_address, to_address: address)
+      insert_internal_transaction(older_transaction, 1, from_address: other_address, to_address: address, value: 0)
+      insert_internal_transaction(older_transaction, 2, from_address: address, to_address: other_address)
 
-      {:ok, activity} = Activity.address_to_activity(address.hash)
+      {:ok, activity, nil} = Activity.address_to_activity(address.hash)
       expected = Enum.map(activity, &Activity.paging_params/1)
 
-      assert Enum.count(expected) == 13
+      assert Enum.count(expected) == 14
 
-      for page_size <- 1..4 do
-        assert expected == Enum.map(fetch_all_pages(address.hash, page_size, nil), &Activity.paging_params/1)
+      for scan_limit <- [1, 2, 3, 1000], page_size <- 1..4 do
+        put_scan_limit(scan_limit)
+
+        assert expected == Enum.map(fetch_all_pages(address.hash, page_size, nil), &Activity.paging_params/1),
+               "scan limit #{scan_limit}, page size #{page_size}"
       end
+    end
+
+    test "cuts the page at the scan limit and returns the paging params to continue from" do
+      address = insert(:address)
+      other_address = insert(:address)
+
+      transaction = insert_transaction(1, from_address: other_address, to_address: insert(:address), value: 0)
+      insert_token_transfer(transaction, 0, from_address: other_address, to_address: address)
+
+      received_transactions =
+        for block_number <- 2..6,
+            do: insert_transaction(block_number, from_address: other_address, to_address: address, value: 0)
+
+      assert {:ok, [{:token_transfer, %TokenTransfer{log_index: 0}}], nil} = Activity.address_to_activity(address.hash)
+
+      put_scan_limit(1, 1000)
+      continuation = %{block_number: 4, transaction_index: Enum.at(received_transactions, 2).index}
+
+      # each of the three rounds scans one received transaction
+      assert {:ok, [], ^continuation} = Activity.address_to_activity(address.hash)
+
+      paging_options = %PagingOptions{PagingOptions.default_paging_options() | key: paging_key(continuation)}
+
+      assert {:ok, [{:token_transfer, %TokenTransfer{log_index: 0}}], nil} =
+               Activity.address_to_activity(address.hash, paging_options: paging_options)
+    end
+
+    test "keeps an ERC-1155 batch whole when the scan limit ends on it" do
+      address = insert(:address)
+      other_address = insert(:address)
+
+      transaction = insert_transaction(2, from_address: other_address, to_address: insert(:address), value: 0)
+
+      insert_batch_token_transfer(transaction, 0,
+        from_address: other_address,
+        to_address: address,
+        token_ids: [1, 2, 3],
+        amounts: [10, 20, 30]
+      )
+
+      older_transaction = insert_transaction(1, from_address: other_address, to_address: insert(:address), value: 0)
+      insert_token_transfer(older_transaction, 0, from_address: other_address, to_address: address)
+
+      put_scan_limit(1)
+
+      assert {:ok, items, nil} = Activity.address_to_activity(address.hash)
+
+      assert [{2, 0}, {2, 1}, {2, 2}, {1, nil}] ==
+               Enum.map(items, fn {:token_transfer, token_transfer} ->
+                 {token_transfer.block_number, token_transfer.index_in_batch}
+               end)
+    end
+
+    test "hides the transfers of scam tokens, scanning them within the scan limit" do
+      initial_hide_scam_addresses = Application.get_env(:block_scout_web, :hide_scam_addresses)
+      Application.put_env(:block_scout_web, :hide_scam_addresses, true)
+      on_exit(fn -> Application.put_env(:block_scout_web, :hide_scam_addresses, initial_hide_scam_addresses) end)
+
+      address = insert(:address)
+      other_address = insert(:address)
+
+      transaction = insert_transaction(1, from_address: other_address, to_address: insert(:address), value: 0)
+      insert_token_transfer(transaction, 0, from_address: other_address, to_address: address)
+
+      for block_number <- 2..6 do
+        scam_transaction =
+          insert_transaction(block_number, from_address: other_address, to_address: insert(:address), value: 0)
+
+        scam_token_transfer =
+          insert_token_transfer(scam_transaction, 0, from_address: other_address, to_address: address)
+
+        insert(:scam_badge_to_address, address_hash: scam_token_transfer.token_contract_address_hash)
+      end
+
+      assert {:ok, [{:token_transfer, %TokenTransfer{block_number: 1}}], nil} =
+               Activity.address_to_activity(address.hash)
+
+      assert {:ok, shown_items, nil} = Activity.address_to_activity(address.hash, show_scam_tokens?: true)
+      assert Enum.count(shown_items) == 6
+
+      put_scan_limit(1)
+
+      # each of the three rounds scans one transfer of a scam token
+      assert {:ok, [], %{block_number: 4, log_index: 0}} = Activity.address_to_activity(address.hash)
+      assert [{:token_transfer, %TokenTransfer{block_number: 1}}] = fetch_all_pages(address.hash, 1, nil)
     end
 
     test "returns an error when a query takes longer than the statement timeout" do
@@ -169,7 +270,7 @@ defmodule Explorer.Chain.Address.ActivityTest do
       end)
 
       # the connection is usable, and the timeout doesn't apply after the error
-      assert {:ok, []} = Activity.address_to_activity(address.hash)
+      assert {:ok, [], nil} = Activity.address_to_activity(address.hash)
     end
   end
 
@@ -191,17 +292,40 @@ defmodule Explorer.Chain.Address.ActivityTest do
     end
   end
 
-  defp fetch_all_pages(address_hash, page_size, key) do
+  # fails instead of looping when the paging doesn't move on
+  defp fetch_all_pages(address_hash, page_size, key, pages_left \\ 100)
+
+  defp fetch_all_pages(_address_hash, _page_size, _key, 0), do: flunk("the feed has too many pages")
+
+  defp fetch_all_pages(address_hash, page_size, key, pages_left) do
     paging_options = %PagingOptions{page_size: page_size, key: key}
 
     case Activity.address_to_activity(address_hash, paging_options: paging_options) do
-      {:ok, []} ->
+      {:ok, [], nil} ->
         []
 
-      {:ok, items} ->
-        key = Map.merge(%{log_index: nil, index_in_batch: nil, index: nil}, Activity.paging_params(List.last(items)))
-        items ++ fetch_all_pages(address_hash, page_size, key)
+      {:ok, items, nil} ->
+        next_key = paging_key(Activity.paging_params(List.last(items)))
+        items ++ fetch_all_pages(address_hash, page_size, next_key, pages_left - 1)
+
+      {:ok, items, continuation} ->
+        items ++ fetch_all_pages(address_hash, page_size, paging_key(continuation), pages_left - 1)
     end
+  end
+
+  defp paging_key(paging_params), do: Map.merge(%{log_index: nil, index_in_batch: nil, index: nil}, paging_params)
+
+  defp put_scan_limit(scan_limit, token_transfers_scan_limit \\ nil) do
+    config = Application.get_env(:explorer, Activity) || []
+
+    Application.put_env(
+      :explorer,
+      Activity,
+      Keyword.merge(config,
+        scan_limit: scan_limit,
+        token_transfers_scan_limit: token_transfers_scan_limit || scan_limit
+      )
+    )
   end
 
   defp insert_batch_token_transfer(transaction, log_index, attrs) do

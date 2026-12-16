@@ -24,6 +24,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
       addresses_sorting: 1,
       token_transfers_types_options: 1,
       address_transactions_sorting: 1,
+      delete_parameters_from_next_page_params: 1,
       nft_types_options: 1
     ]
 
@@ -743,7 +744,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   operation :activity,
     summary: "List activity of a specific address",
     description:
-      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, native coin transfers received by the address, token transfers, and native coin transfers via internal transactions. Token transfers and internal transactions of a transaction sent by the address are not listed separately. Available only for EOAs, including the ones with an EIP-7702 delegation, and Safe accounts.",
+      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, native coin transfers received by the address, token transfers, and native coin transfers via internal transactions. Token transfers and internal transactions of a transaction sent by the address are not listed separately. Available only for EOAs, including the ones with an EIP-7702 delegation, and Safe accounts. A request scans a limited number of the address's transactions, internal transactions, and token transfers, so a page may have fewer items than the page size, even none, while `next_page_params` points to the rest of the feed.",
     parameters:
       base_params() ++
         [address_hash_param()] ++
@@ -819,11 +820,14 @@ defmodule BlockScoutWeb.API.V2.AddressController do
       |> fetch_scam_token_toggle(conn)
 
     with {:activity_available, true} <- {:activity_available, Activity.available?(address)},
-         {:ok, results_plus_one} <- Activity.address_to_activity(address.hash, options) do
+         {:ok, results_plus_one, continuation} <- Activity.address_to_activity(address.hash, options) do
+      other_params = Map.drop(params, @activity_paging_params)
+
       {items, next_page_params} =
-        paginate_list(results_plus_one, Map.drop(params, @activity_paging_params), paging_options,
-          paging_function: &Activity.paging_params/1
-        )
+        paginate_list(results_plus_one, other_params, paging_options, paging_function: &Activity.paging_params/1)
+
+      # the feed stopped scanning before the page got full
+      next_page_params = next_page_params || continuation_page_params(continuation, other_params)
 
       items = preload_activity_participants(items)
       # requested before the ENS names and metadata of the feed are added, which
@@ -854,6 +858,14 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   end
 
   defp activity_paging_options(_params), do: PagingOptions.default_paging_options()
+
+  defp continuation_page_params(nil, _params), do: nil
+
+  defp continuation_page_params(continuation, params) do
+    params
+    |> delete_parameters_from_next_page_params()
+    |> Map.merge(continuation)
+  end
 
   defp sent_transactions_summaries(items) do
     sent_transactions = for {:transaction, transaction} <- items, do: transaction

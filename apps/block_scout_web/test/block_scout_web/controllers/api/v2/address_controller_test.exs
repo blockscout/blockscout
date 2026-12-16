@@ -3107,6 +3107,40 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                "next_page_params" => nil
              } = json_response(request_2nd_page, 200)
     end
+
+    test "returns next page params when the feed stops scanning before the page gets full", %{conn: conn} do
+      initial_config = Application.get_env(:explorer, Explorer.Chain.Address.Activity) || []
+      Application.put_env(:explorer, Explorer.Chain.Address.Activity, Keyword.merge(initial_config, scan_limit: 1))
+      on_exit(fn -> Application.put_env(:explorer, Explorer.Chain.Address.Activity, initial_config) end)
+
+      address = insert(:address)
+
+      coin_transfer =
+        :transaction
+        |> insert(to_address: address, value: 1)
+        |> with_block(insert(:block, number: 1), status: :ok)
+
+      [_, block_3_transaction | _] =
+        for block_number <- 2..5 do
+          :transaction
+          |> insert(to_address: address, value: 0)
+          |> with_block(insert(:block, number: block_number), status: :ok)
+        end
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      # each of the three rounds scans one received transaction
+      assert %{"items" => [], "next_page_params" => next_page_params} = json_response(request, 200)
+      assert next_page_params == %{"block_number" => 3, "transaction_index" => block_3_transaction.index}
+
+      request_2nd_page = get(conn, "/api/v2/addresses/#{address.hash}/activity", next_page_params)
+      coin_transfer_hash = to_string(coin_transfer.hash)
+
+      assert %{
+               "items" => [%{"type" => "coin_transfer", "transaction" => %{"hash" => ^coin_transfer_hash}}],
+               "next_page_params" => nil
+             } = json_response(request_2nd_page, 200)
+    end
   end
 
   describe "/addresses/{address_hash}/blocks-validated" do
