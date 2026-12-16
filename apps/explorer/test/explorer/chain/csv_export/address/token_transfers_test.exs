@@ -134,6 +134,36 @@ defmodule Explorer.Chain.Address.TokenTransfersTest do
       assert Enum.at(row, 10) == "1000000000000000000"
     end
 
+    test "neutralizes a token symbol that a spreadsheet would evaluate as a formula" do
+      address = insert(:address)
+      token = insert(:token, symbol: "=1+1")
+      transaction = :transaction |> insert(from_address: address) |> with_block()
+
+      insert(:token_transfer,
+        transaction: transaction,
+        block_number: transaction.block_number,
+        from_address: address,
+        token_contract_address: token.contract_address
+      )
+
+      {:ok, now} = DateTime.now("Etc/UTC")
+
+      [row] =
+        address.hash
+        |> AddressTokenTransfersCsvExporter.export(
+          now |> DateTime.add(-1, :minute) |> DateTime.to_iso8601(),
+          DateTime.to_iso8601(now),
+          [],
+          nil,
+          nil
+        )
+        |> Enum.to_list()
+        |> Enum.drop(1)
+        |> Enum.map(&(&1 |> IO.iodata_to_binary() |> String.trim() |> String.split(",")))
+
+      assert Enum.at(row, 8) == "'=1+1"
+    end
+
     test "fetches all token transfers" do
       address = insert(:address)
 
