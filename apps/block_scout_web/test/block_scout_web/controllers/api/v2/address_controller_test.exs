@@ -3056,6 +3056,62 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       assert {:ok, _, 0} = DateTime.from_iso8601(timestamp)
     end
 
+    test "returns the summaries of user operations and transactions with one request", %{
+      conn: conn,
+      original_config: original_config
+    } do
+      UserOperationHelper.setup_user_operations(%{})
+      bypass = Bypass.open()
+
+      Application.put_env(
+        :block_scout_web,
+        BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        Keyword.merge(original_config, enabled: true, service_url: "http://localhost:#{bypass.port}")
+      )
+
+      address = insert(:address)
+
+      transaction =
+        :transaction |> insert(from_address: address) |> with_block(insert(:block, number: 1), status: :ok)
+
+      [_failed_user_operation, user_operation] =
+        for {block_number, status} <- [{2, false}, {3, true}] do
+          :transaction
+          |> insert()
+          |> with_block(insert(:block, number: block_number), status: :ok)
+          |> UserOperationHelper.insert_user_operation(sender_address: address, status: status)
+        end
+
+      summary = fn hash ->
+        %{
+          "success" => true,
+          "data" => %{
+            "summaries" => [%{"summary_template" => "summary of #{hash}", "summary_template_variables" => %{}}]
+          }
+        }
+      end
+
+      expect_summary_cache_misses(bypass)
+
+      Bypass.expect_once(bypass, "POST", "/transactions/summary/batch", fn conn ->
+        {:ok, body, conn} = Conn.read_body(conn)
+        Conn.resp(conn, 200, body |> Jason.decode!() |> Enum.map(&summary.(&1["data"]["hash"])) |> Jason.encode!())
+      end)
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+      assert %{
+               "items" => [
+                 %{"type" => "user_operation", "summary" => user_operation_summary},
+                 %{"type" => "user_operation", "summary" => nil, "user_operation" => %{"status" => false}},
+                 %{"type" => "transaction", "summary" => transaction_summary}
+               ]
+             } = json_response(request, 200)
+
+      assert user_operation_summary == summary.(user_operation.hash)
+      assert transaction_summary == summary.(transaction.hash)
+    end
+
     test "returns user operations with addresses absent in the database", %{conn: conn} do
       UserOperationHelper.setup_user_operations(%{})
 

@@ -765,7 +765,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   operation :activity,
     summary: "List activity of a specific address",
     description:
-      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, user operations (ERC-4337) sent by the address, native coin transfers received by the address, successful calls of `execTransaction` to the address with their summaries if it is a Safe account, token transfers, and native coin transfers via internal transactions. Token transfers from or to the address in a transaction sent by it, in a Safe transaction or made by its user operation are not listed separately, but inside the item. Internal transactions of a transaction sent by the address are not listed. Available only for EOAs, including the ones with an EIP-7702 delegation, Safe accounts and ERC-4337 accounts, the smart contracts that have sent user operations. User operations of an account with tens of thousands of them may be omitted, with their token transfers listed separately. A request scans a limited number of the address's transactions, internal transactions, and token transfers, so a page may have fewer items than the page size, even none, while `next_page_params` points to the rest of the feed.",
+      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, user operations (ERC-4337) sent by the address with their summaries, native coin transfers received by the address, successful calls of `execTransaction` to the address with their summaries if it is a Safe account, token transfers, and native coin transfers via internal transactions. Token transfers from or to the address in a transaction sent by it, in a Safe transaction or made by its user operation are not listed separately, but inside the item. Internal transactions of a transaction sent by the address are not listed. Available only for EOAs, including the ones with an EIP-7702 delegation, Safe accounts and ERC-4337 accounts, the smart contracts that have sent user operations. User operations of an account with tens of thousands of them may be omitted, with their token transfers listed separately. A request scans a limited number of the address's transactions, internal transactions, and token transfers, so a page may have fewer items than the page size, even none, while `next_page_params` points to the rest of the feed.",
     parameters:
       base_params() ++
         [address_hash_param()] ++
@@ -870,7 +870,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
 
       # requested before the ENS names and metadata of the feed are added, which
       # the request bodies of the single transaction summary don't have either
-      summaries = transactions_summaries(items_with_nested)
+      summaries = summaries(items_with_nested)
 
       {items, nested_token_transfers} = items_with_nested |> preload_activity_meta() |> Enum.split(Enum.count(items))
 
@@ -914,9 +914,9 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     |> Map.merge(continuation)
   end
 
-  defp transactions_summaries(items) do
-    transactions = for {type, transaction} <- items, type in [:transaction, :safe_transaction], do: transaction
-    TransactionInterpretationService.interpret_batch(transactions)
+  defp summaries(items) do
+    items_with_summary = for {type, item} <- items, type in [:transaction, :safe_transaction, :user_operation], do: item
+    TransactionInterpretationService.interpret_batch(items_with_summary)
   end
 
   # Address participants are loaded per entity type, keeping the feed order.

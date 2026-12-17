@@ -1299,6 +1299,7 @@ defmodule Explorer.Factory do
       sender_address: build(:address),
       entry_point_address: build(:address),
       entry_point_version: "v0.7",
+      call_data: "0x",
       bundle_index: 0,
       index: 0,
       user_logs_start_index: 0,

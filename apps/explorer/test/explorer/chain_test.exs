@@ -1877,6 +1877,54 @@ defmodule Explorer.ChainTest do
       refute Map.has_key?(logs, transaction_without_logs.hash)
     end
 
+    test "applies the limit to each log index range of a transaction" do
+      transaction = :transaction |> insert() |> with_block() |> Repo.preload(:block)
+
+      for index <- 0..70 do
+        insert(:log,
+          transaction: transaction,
+          index: index,
+          block: transaction.block,
+          block_number: transaction.block_number
+        )
+      end
+
+      logs = Chain.transactions_to_logs([transaction, transaction], log_index_ranges: [0..59, 65..66])
+
+      assert Enum.to_list(0..49) ++ [65, 66] == Enum.map(logs[transaction.hash], & &1.index)
+    end
+
+    test "skips the logs left from a reorged block the transaction was in" do
+      transaction = :transaction |> insert() |> with_block() |> Repo.preload(:block)
+      reorged_block = insert(:block, consensus: false)
+
+      insert(:log,
+        transaction: transaction,
+        index: 0,
+        block: reorged_block,
+        block_number: reorged_block.number
+      )
+
+      log =
+        insert(:log,
+          transaction: transaction,
+          index: 1,
+          block: transaction.block,
+          block_number: transaction.block_number
+        )
+
+      assert_only_log = fn options ->
+        logs = Chain.transactions_to_logs([transaction], options)
+        assert [{log.index, transaction.block_hash}] == Enum.map(logs[transaction.hash], &{&1.index, &1.block.hash})
+      end
+
+      assert_only_log.([])
+      assert_only_log.(log_index_ranges: [0..1])
+
+      set_fill_logs_optimized_fields_migration_started()
+      assert_only_log.([])
+    end
+
     test "returns an empty map without transactions" do
       assert Chain.transactions_to_logs([], []) == %{}
     end

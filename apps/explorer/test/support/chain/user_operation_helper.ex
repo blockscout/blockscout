@@ -24,6 +24,7 @@ defmodule Explorer.Chain.UserOperationHelper do
       sender bytea NOT NULL,
       entry_point bytea NOT NULL,
       entry_point_version text NOT NULL,
+      call_data bytea NOT NULL,
       transaction_hash bytea NOT NULL,
       block_number int NOT NULL,
       block_hash bytea NOT NULL,

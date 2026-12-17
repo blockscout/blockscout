@@ -266,7 +266,7 @@ defmodule BlockScoutWeb.API.V2.AddressView do
     }
   end
 
-  defp prepare_activity_item({:user_operation, user_operation}, _summaries, nested_token_transfers) do
+  defp prepare_activity_item({:user_operation, user_operation}, summaries, nested_token_transfers) do
     log_indexes = UserOperation.log_indexes(user_operation)
 
     nested_token_transfers
@@ -276,7 +276,7 @@ defmodule BlockScoutWeb.API.V2.AddressView do
     |> Map.merge(%{
       "type" => "user_operation",
       "user_operation" => prepare_user_operation(user_operation),
-      "summary" => nil
+      "summary" => Map.get(summaries, user_operation.hash)
     })
   end
 

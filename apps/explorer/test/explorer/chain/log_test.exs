@@ -5,6 +5,7 @@ defmodule Explorer.Chain.LogTest do
   import Mox
 
   alias Ecto.Changeset
+  alias Explorer.Chain
   alias Explorer.Chain.{Address, Data, Log, SmartContract}
   alias Explorer.SmartContract.SigProviderInterface
   alias Explorer.Utility.LogFirstTopic
@@ -311,26 +312,19 @@ defmodule Explorer.Chain.LogTest do
     end
   end
 
-  describe "user_op_to_logs/2" do
+  describe "Chain.transactions_to_logs/2 with log index ranges" do
     test "restores the fields of logs stored in the optimized format" do
       set_fill_logs_optimized_fields_migration_started()
 
-      transaction = :transaction |> insert() |> with_block()
+      transaction = :transaction |> insert() |> with_block() |> Repo.preload(:block)
       %Address{hash: address_hash} = address = insert(:address)
       first_topic = topic(@first_topic_hex_string_1)
       data = %Data{bytes: <<1, 2, 3>>}
 
       log = insert_optimized_log(transaction, address, first_topic, data)
+      logs = Chain.transactions_to_logs([transaction], log_index_ranges: [log.index..log.index], api?: true)
 
-      user_op = %{
-        "transaction_hash" => transaction.hash,
-        "block_hash" => transaction.block_hash,
-        "user_logs_start_index" => log.index,
-        "user_logs_count" => 1
-      }
-
-      assert [%Log{address_hash: ^address_hash, first_topic: ^first_topic, data: ^data}] =
-               Log.user_op_to_logs(user_op, api?: true)
+      assert [%Log{address_hash: ^address_hash, first_topic: ^first_topic, data: ^data}] = logs[transaction.hash]
     end
   end
 

@@ -821,20 +821,6 @@ defmodule Explorer.Chain.TokenTransfer do
   end
 
   @doc """
-  Fetches token transfers from logs.
-  """
-  @spec logs_to_token_transfers([Log.t()], Keyword.t()) :: [TokenTransfer.t()]
-  def logs_to_token_transfers(logs, options) do
-    necessity_by_association = Keyword.get(options, :necessity_by_association, %{})
-
-    logs
-    |> logs_to_token_transfers_query()
-    |> limit(^Enum.count(logs))
-    |> Chain.join_associations(necessity_by_association)
-    |> Chain.select_repo(options).all()
-  end
-
-  @doc """
     Builds a query to fetch token transfers by their composite IDs.
 
     ## Parameters
@@ -856,21 +842,6 @@ defmodule Explorer.Chain.TokenTransfer do
       [tt],
       ^QueryHelper.tuple_in([:transaction_hash, :block_hash, :log_index], formatted_ids)
     )
-  end
-
-  defp logs_to_token_transfers_query(query \\ __MODULE__, logs)
-
-  defp logs_to_token_transfers_query(query, [log | tail]) do
-    query
-    |> or_where(
-      [tt],
-      tt.transaction_hash == ^log.transaction_hash and tt.block_hash == ^log.block_hash and tt.log_index == ^log.index
-    )
-    |> logs_to_token_transfers_query(tail)
-  end
-
-  defp logs_to_token_transfers_query(query, []) do
-    query
   end
 
   @doc """

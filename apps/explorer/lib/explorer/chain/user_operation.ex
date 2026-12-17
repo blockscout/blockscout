@@ -12,11 +12,34 @@ defmodule Explorer.Chain.UserOperation do
 
   use Explorer.Schema
   alias Explorer.Chain
-  alias Explorer.Chain.{Address, Hash, Transaction}
+  alias Explorer.Chain.{Address, Data, Hash, Transaction}
   alias Explorer.Repo.StatementTimeout
   alias Explorer.Utility.Microservice
 
   @default_statement_timeout :timer.seconds(2)
+
+  # The methods of the accounts that make a call, the same ones `user-ops-indexer`
+  # decodes: `EXECUTE_SELECTORS` in `user-ops-indexer-logic/src/indexer/common.rs`
+  # of `blockscout-rs`. The first parameters of all of them are the target, the
+  # value and the call data of the call.
+  @execute_method_ids for signature <- [
+                            "execute(address,uint256,bytes,uint8)",
+                            "execute(address,uint256,bytes)",
+                            "execute_ncC(address,uint256,bytes)",
+                            "execTransactionFromEntrypoint(address,uint256,bytes)",
+                            "executeAndRevert(address,uint256,bytes,uint8)",
+                            "execFromEntryPoint(address,uint256,bytes)",
+                            "execTransactionFromEntrypoint(address,uint256,bytes,uint8,address,address,uint256)",
+                            "executeCall(address,uint256,bytes)",
+                            "executeUserOp(address,uint256,bytes,uint8)",
+                            "execFromEntryPointWithFee(address,uint256,bytes,(address,address,uint256))",
+                            "execTransactionFromEntrypoint(address,uint256,bytes,uint8)",
+                            "send(address,uint256,bytes)",
+                            "execute(address,uint256,bytes,bytes)",
+                            "callContract(address,uint256,bytes,bool)",
+                            "exec(address,uint256,bytes)"
+                          ],
+                          do: signature |> ExKeccak.hash_256() |> binary_part(0, 4)
 
   @type api? :: {:api?, true | false}
 
@@ -27,6 +50,7 @@ defmodule Explorer.Chain.UserOperation do
   * `sender` - the account the user operation is sent from.
   * `entry_point` - the EntryPoint contract that executed the user operation.
   * `entry_point_version` - the version of the EntryPoint contract, such as `v0.7`.
+  * `call_data` - the call data of the account, see `preload_call_data/2`.
   * `transaction_hash` - the hash of the bundle transaction.
   * `bundle_index` - the index of the bundle within the transaction.
   * `index` - the index of the user operation within the bundle.
@@ -44,6 +68,8 @@ defmodule Explorer.Chain.UserOperation do
     field(:block_number, :integer, null: false)
     field(:block_hash, Hash.Full, null: false)
     field(:entry_point_version, :string, null: false)
+    # it may be large, and only the summaries need it
+    field(:call_data, Data, load_in_query: false, null: false)
     field(:transaction_hash, Hash.Full, null: false)
     field(:bundle_index, :integer, null: false)
     field(:index, :integer, null: false)
@@ -104,6 +130,48 @@ defmodule Explorer.Chain.UserOperation do
   @spec log_indexes(t()) :: Range.t()
   def log_indexes(%__MODULE__{user_logs_start_index: start_index, user_logs_count: count}),
     do: start_index..(start_index + count - 1)//1
+
+  @doc """
+  Sets `call_data` of the user operations, which the queries don't load by
+  default, with one query.
+  """
+  @spec preload_call_data([t()], [api?]) :: [t()]
+  def preload_call_data([], _options), do: []
+
+  def preload_call_data(user_operations, options) do
+    hashes = Enum.map(user_operations, & &1.hash)
+
+    call_data =
+      __MODULE__
+      |> where([operation], operation.hash in ^hashes)
+      |> select([operation], {operation.hash, operation.call_data})
+      |> Chain.select_repo(options).all()
+      |> Map.new()
+
+    Enum.map(user_operations, fn %__MODULE__{} = user_operation ->
+      %__MODULE__{user_operation | call_data: call_data[user_operation.hash]}
+    end)
+  end
+
+  @doc """
+  Returns the target and the call data of the call the account makes in the user
+  operation, or `nil` when `call_data` is not a known method of an account that
+  makes a call. `call_data` must be loaded.
+  """
+  @spec execute_call(t()) :: {Hash.Address.t(), Data.t()} | nil
+  def execute_call(%__MODULE__{call_data: %Data{bytes: <<method_id::binary-size(4), params::binary>>}})
+      when method_id in @execute_method_ids do
+    with <<_padding::binary-size(12), target::binary-size(20), _value::binary-size(32), offset::256, _::binary>> <-
+           params,
+         <<_::binary-size(^offset), length::256, call_data::binary-size(length), _::binary>> <- params,
+         {:ok, target_hash} <- Hash.Address.cast(target) do
+      {target_hash, %Data{bytes: call_data}}
+    else
+      _ -> nil
+    end
+  end
+
+  def execute_call(%__MODULE__{}), do: nil
 
   @doc """
   Checks whether the address has sent user operations. Returns `false` when the

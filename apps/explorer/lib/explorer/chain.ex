@@ -2032,27 +2032,47 @@ defmodule Explorer.Chain do
   Finds the `t:Explorer.Chain.Log.t/0`s of each of the given transactions with
   one query: the same ones `transaction_to_logs/2` returns for a transaction
   without a paging key, except that their `transaction` and `block` are the
-  given transactions and their blocks instead of ones loaded again. The limit of
-  #{@default_page_size} logs, the first ones by index, applies to each
-  transaction separately, not to all of them together.
+  given transactions and their blocks instead of ones loaded again, and the logs
+  left from the reorged blocks are skipped. The limit of #{@default_page_size} logs,
+  the first ones by index, applies to each transaction separately, not to all of
+  them together.
+
+  With the `:log_index_ranges` option, a list of ranges in the order of the
+  transactions, only the logs with an index in the range are returned. A
+  transaction may be repeated with another range, and the limit applies to each
+  range.
 
   The transactions must have the `:block` association loaded.
 
   Returns a map from a transaction hash to its logs ordered by index.
   """
-  @spec transactions_to_logs([Transaction.t()], [api? | address_preloads_option]) :: %{Hash.Full.t() => [Log.t()]}
+  @spec transactions_to_logs([Transaction.t()], [
+          api? | address_preloads_option | {:log_index_ranges, [Range.t()]}
+        ]) :: %{Hash.Full.t() => [Log.t()]}
   def transactions_to_logs([], _options), do: %{}
 
   def transactions_to_logs(transactions, options) when is_list(options) do
     transaction_logs_query =
       Log.join_transaction_query()
       |> where([transaction: transaction], transaction.hash == parent_as(:transaction_hashes).hash)
+      # the database may still have the logs of a reorged block the transaction was in
+      |> where(
+        [log, transaction: transaction],
+        log.block_number == transaction.block_number and
+          (is_nil(log.block_hash) or log.block_hash == transaction.block_hash)
+      )
       |> limit(^@default_page_size)
       |> order_by([log], asc: log.index)
 
-    transactions
-    |> Enum.map(& &1.hash)
-    |> transaction_hashes_lateral_query(transaction_logs_query)
+    transaction_hashes = Enum.map(transactions, & &1.hash)
+
+    logs_query =
+      case options[:log_index_ranges] do
+        nil -> transaction_hashes_lateral_query(transaction_hashes, transaction_logs_query)
+        ranges -> log_index_ranges_lateral_query(transaction_hashes, ranges, transaction_logs_query, :index)
+      end
+
+    logs_query
     |> select_repo(options).all()
     |> Log.preload_block(select_repo(options), Enum.map(transactions, & &1.block))
     # also restores `transaction_hash` of the logs stored without it
@@ -2187,8 +2207,11 @@ defmodule Explorer.Chain do
     # `transaction_to_token_transfers/2`.
     page_query =
       case options[:log_index_ranges] do
-        nil -> transaction_hashes_lateral_query(transaction_hashes, transaction_token_transfers_query)
-        ranges -> log_index_ranges_lateral_query(transaction_hashes, ranges, transaction_token_transfers_query)
+        nil ->
+          transaction_hashes_lateral_query(transaction_hashes, transaction_token_transfers_query)
+
+        ranges ->
+          log_index_ranges_lateral_query(transaction_hashes, ranges, transaction_token_transfers_query, :log_index)
       end
 
     TokenTransfer
@@ -2209,14 +2232,14 @@ defmodule Explorer.Chain do
     end)
   end
 
-  # Same as `transaction_hashes_lateral_query/2`, with a log index range for each hash.
-  defp log_index_ranges_lateral_query(transaction_hashes, ranges, per_transaction_query) do
+  # Same as `transaction_hashes_lateral_query/2`, with a range of `log_index_field` for each hash.
+  defp log_index_ranges_lateral_query(transaction_hashes, ranges, per_transaction_query, log_index_field) do
     per_range_query =
       where(
         per_transaction_query,
-        [token_transfer],
-        token_transfer.log_index >= parent_as(:transaction_hashes).first_log_index and
-          token_transfer.log_index <= parent_as(:transaction_hashes).last_log_index
+        [entity],
+        field(entity, ^log_index_field) >= parent_as(:transaction_hashes).first_log_index and
+          field(entity, ^log_index_field) <= parent_as(:transaction_hashes).last_log_index
       )
 
     from(

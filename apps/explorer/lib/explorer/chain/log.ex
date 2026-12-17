@@ -583,53 +583,6 @@ defmodule Explorer.Chain.Log do
   end
 
   @doc """
-  Fetches logs by user operation.
-  """
-  @spec user_op_to_logs(map(), Keyword.t()) :: [t()]
-  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
-  def user_op_to_logs(user_op, options) do
-    limit = Keyword.get(options, :limit, 50)
-
-    __MODULE__
-    |> then(fn query ->
-      case Transaction.get_transactions_by_hashes([user_op["transaction_hash"]]) do
-        [%Transaction{hash: transaction_hash, block_number: block_number, index: transaction_index}] ->
-          # credo:disable-for-next-line Credo.Check.Refactor.Nesting
-          cond do
-            LogHelper.fill_optimized_fields_migration_finished?() ->
-              where(query, [log], log.block_number == ^block_number and log.transaction_index == ^transaction_index)
-
-            LogHelper.fill_optimized_fields_migration_started?() ->
-              where(
-                query,
-                [log],
-                (log.block_hash == ^user_op["block_hash"] and log.transaction_hash == ^transaction_hash) or
-                  (log.block_number == ^block_number and log.transaction_index == ^transaction_index)
-              )
-
-            true ->
-              where(
-                query,
-                [log],
-                log.block_hash == ^user_op["block_hash"] and log.transaction_hash == ^transaction_hash
-              )
-          end
-
-        _ ->
-          where(query, [log], false)
-      end
-    end)
-    |> where([log], log.index >= ^user_op["user_logs_start_index"])
-    |> order_by([log], asc: log.index)
-    |> limit(^min(user_op["user_logs_count"], limit))
-    |> Chain.select_repo(options).all()
-    |> preload_block(Chain.select_repo(options))
-    |> preload_transaction([], Chain.select_repo(options))
-    |> preload_address(options, Chain.select_repo(options))
-    |> prepare_optimized_fields(options)
-  end
-
-  @doc """
   Streams unfetched WETH token transfers.
   Returns `{:ok, any()} | {:error, any()}` (return spec taken from Ecto.Repo.transaction/2)
   Expects each_fun, a function to be called on each fetched log. It should accept log and return anything (return value will be discarded anyway)

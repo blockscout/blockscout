@@ -60,7 +60,8 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.ActivityItem do
           summary: %Schema{
             allOf: [Transaction.Summary],
             nullable: true,
-            description: "Human-readable summary of the user operation. Always null for now."
+            description:
+              "Human-readable summary of the user operation from the transaction interpreter, in the same format as `/api/v2/proxy/account-abstraction/operations/{operation_hash_param}/summary` returns. Null when the user operation failed, or the interpreter is disabled or failed."
           }
         },
         required: [:type, :user_operation, :token_transfers, :token_transfers_overflow, :summary],

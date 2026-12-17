@@ -3,11 +3,12 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
   use BlockScoutWeb.ConnCase, async: false
 
   import Explorer.Chain.SmartContract.Proxy.Models.Implementation, only: [proxy_implementations_association: 0]
+  import Explorer.Chain.UserOperationHelper
   import ExUnit.CaptureLog, only: [capture_log: 1]
   import Mox
 
   alias BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation
-  alias Explorer.Chain.{Address, Transaction}
+  alias Explorer.Chain.{Address, Transaction, UserOperation}
   alias Explorer.Repo
   alias Plug.Conn
 
@@ -318,6 +319,256 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
         assert log =~ "[warning]"
         refute log =~ "[error]"
       end
+    end
+  end
+
+  describe "user operations" do
+    setup :setup_user_operations
+
+    test "have a request body with the call, the first logs and the token transfers of the operation" do
+      hide_scam_addresses()
+      insert(:contract_method)
+      smart_contract = insert(:smart_contract)
+      insert(:address_name, address: Repo.get!(Address, smart_contract.address_hash), name: "Target", primary: true)
+      sender = insert(:contract_address)
+
+      bundle = :transaction |> insert() |> with_block(status: :ok)
+      # the log 0 is of another user operation of the bundle, and the log 1 is not of a token transfer
+      [_, %{log_index: 1} = token_transfer, scam_token_transfer | _] = insert_logs_and_token_transfers(bundle, 0..60)
+      Repo.delete!(token_transfer)
+      insert(:scam_badge_to_address, address_hash: scam_token_transfer.token_contract_address_hash)
+
+      user_operation =
+        insert_user_operation(bundle,
+          sender_address: sender,
+          call_data: execute_call_data(smart_contract.address_hash, @set_input),
+          user_logs_start_index: 1,
+          user_logs_count: 60
+        )
+
+      %{"data" => data, "logs_data" => %{"items" => logs}} = user_operation |> response() |> request_body()
+
+      assert Enum.map(logs, & &1["index"]) == Enum.to_list(1..50)
+      assert [%{"transaction_hash" => transaction_hash, "block_timestamp" => <<_::binary>>} | _] = logs
+      assert transaction_hash == to_string(bundle.hash)
+
+      # unlike on the feed, the token transfers of scam tokens are there
+      assert data["token_transfers"] |> Enum.map(& &1["log_index"]) |> Enum.sort() == Enum.to_list(2..50)
+
+      assert %{
+               "type" => 0,
+               "value" => "0",
+               "status" => "ok",
+               "method" => "set",
+               "raw_input" => @set_input,
+               "decoded_input" => %{"method_call" => "set(uint256 x)"},
+               "transaction_types" => [],
+               "internal_transactions" => []
+             } = data
+
+      assert data["hash"] == to_string(user_operation.hash)
+      assert data["from"]["hash"] == Address.checksum(sender.hash)
+      assert data["to"]["hash"] == Address.checksum(smart_contract.address_hash)
+      assert %{"is_contract" => true, "is_verified" => false} = data["from"]
+      assert %{"is_contract" => true, "is_verified" => true, "name" => "Target"} = data["to"]
+    end
+
+    test "are called by themselves in the request body when the call data is not a known call" do
+      user_operation =
+        :transaction |> insert() |> with_block(status: :ok) |> insert_user_operation(call_data: "0x12345678")
+
+      assert %{"data" => %{"from" => %{"hash" => sender}, "to" => %{"hash" => sender}, "raw_input" => "0x12345678"}} =
+               user_operation |> response() |> request_body()
+    end
+
+    test "are sent with the request bodies of the single summary together with the transactions", %{bypass: bypass} do
+      insert(:contract_method)
+      smart_contract = insert(:smart_contract)
+      sender = insert(:contract_address)
+      insert(:address_to_tag, address: sender, tag: insert(:address_tag))
+
+      bundle = :transaction |> insert() |> with_block(status: :ok)
+      insert_logs_and_token_transfers(bundle, 0..5)
+
+      user_operations =
+        for {start_index, count} <- [{3, 2}, {0, 3}, {6, 0}] do
+          insert_user_operation(bundle,
+            sender_address: sender,
+            call_data: execute_call_data(smart_contract.address_hash, @set_input),
+            user_logs_start_index: start_index,
+            user_logs_count: count
+          )
+        end
+
+      failed_user_operation = insert_user_operation(bundle, status: false)
+      transaction = :transaction |> insert() |> with_block(status: :ok)
+
+      expected_bodies = Enum.map(user_operations, &(&1 |> response() |> request_body()))
+      [operation_hash, _, _] = hashes = Enum.map(user_operations, &to_string(&1.hash))
+
+      test_pid = self()
+
+      Bypass.expect_once(bypass, "POST", "/cache/batch", fn conn ->
+        {:ok, body, conn} = Conn.read_body(conn)
+        send(test_pid, {:cache_hashes, Jason.decode!(body)})
+        Conn.resp(conn, 200, Jason.encode!(List.duplicate(@cache_miss, 4)))
+      end)
+
+      Bypass.expect_once(bypass, "POST", "/transactions/summary/batch", fn conn ->
+        {:ok, body, conn} = Conn.read_body(conn)
+        bodies = Jason.decode!(body)
+        send(test_pid, {:request_bodies, bodies})
+        results = Enum.map(bodies, &if(&1["data"]["hash"] == operation_hash, do: summary(%{}), else: @cache_miss))
+        Conn.resp(conn, 200, Jason.encode!(results))
+      end)
+
+      # as the feed has them, without the call data
+      loaded_user_operations = Enum.map(user_operations ++ [failed_user_operation], &Repo.get!(UserOperation, &1.hash))
+
+      assert TransactionInterpretation.interpret_batch([transaction | loaded_user_operations]) ==
+               %{List.first(user_operations).hash => summary(%{})}
+
+      assert_received {:cache_hashes, cache_hashes}
+      assert Enum.sort(cache_hashes) == Enum.sort([to_string(transaction.hash) | hashes])
+
+      assert_received {:request_bodies, request_bodies}
+      assert Enum.count(request_bodies) == 4
+      request_bodies = Map.new(request_bodies, &{&1["data"]["hash"], &1})
+      assert Enum.map(hashes, &request_bodies[&1]) == expected_bodies
+
+      assert [[3, 4], [0, 1, 2], []] ==
+               Enum.map(hashes, fn hash -> Enum.map(request_bodies[hash]["logs_data"]["items"], & &1["index"]) end)
+
+      assert [%{"label" => _}] = request_bodies[operation_hash]["data"]["from"]["public_tags"]
+    end
+
+    test "take the same number of queries whatever their number", %{bypass: bypass} do
+      insert(:contract_method)
+      expect_cache_misses(bypass)
+      Bypass.expect(bypass, "POST", "/transactions/summary/batch", &Conn.resp(&1, 500, ""))
+
+      [one_count, many_count] =
+        for count <- [1, 5] do
+          user_operations =
+            for _ <- 1..count do
+              bundle = :transaction |> insert() |> with_block(status: :ok)
+              insert_logs_and_token_transfers(bundle, 0..1)
+              target = insert(:contract_address)
+
+              user_operation =
+                insert_user_operation(bundle,
+                  call_data: execute_call_data(target.hash, @set_input),
+                  user_logs_count: 2
+                )
+
+              Repo.get!(UserOperation, user_operation.hash)
+            end
+
+          count_queries(fn -> TransactionInterpretation.interpret_batch(user_operations) end)
+        end
+
+      assert one_count > 0
+      assert many_count == one_count
+    end
+
+    test "have no summaries when the logs can't be read", %{bypass: bypass} do
+      expect_cache_misses(bypass)
+      user_operation = insert_user_operation(:transaction |> insert() |> with_block(status: :ok), [])
+
+      Explorer.DataCase.with_table_locked("logs", fn ->
+        assert TransactionInterpretation.interpret_batch([user_operation]) == %{}
+      end)
+    end
+  end
+
+  defp hide_scam_addresses do
+    initial_hide_scam_addresses = Application.get_env(:block_scout_web, :hide_scam_addresses)
+    Application.put_env(:block_scout_web, :hide_scam_addresses, true)
+    on_exit(fn -> Application.put_env(:block_scout_web, :hide_scam_addresses, initial_hide_scam_addresses) end)
+  end
+
+  defp insert_logs_and_token_transfers(transaction, log_indexes) do
+    address = insert(:contract_address)
+
+    for log_index <- log_indexes do
+      insert(:log,
+        transaction: transaction,
+        index: log_index,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        address: address
+      )
+
+      insert(:token_transfer,
+        transaction: transaction,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        log_index: log_index
+      )
+    end
+  end
+
+  # the call data of `execute(address,uint256,bytes)`
+  defp execute_call_data(target_hash, "0x" <> call_data) do
+    "0x" <> target = to_string(target_hash)
+    word = &(&1 |> Integer.to_string(16) |> String.pad_leading(64, "0"))
+
+    "0xb61d27f6" <>
+      String.pad_leading(target, 64, "0") <> word.(0) <> word.(96) <> word.(div(byte_size(call_data), 2)) <> call_data
+  end
+
+  # the fields of the microservice response the request body needs
+  defp response(%UserOperation{} = user_operation) do
+    {execute_target, execute_call_data} =
+      case UserOperation.execute_call(user_operation) do
+        nil -> {nil, nil}
+        {target, call_data} -> {Address.checksum(target), to_string(call_data)}
+      end
+
+    %{
+      "hash" => to_string(user_operation.hash),
+      "sender" => Address.checksum(user_operation.sender),
+      "call_data" => to_string(user_operation.call_data),
+      "execute_target" => execute_target,
+      "execute_call_data" => execute_call_data,
+      "transaction_hash" => to_string(user_operation.transaction_hash),
+      "block_hash" => to_string(user_operation.block_hash),
+      "block_number" => to_string(user_operation.block_number),
+      "user_logs_start_index" => user_operation.user_logs_start_index,
+      "user_logs_count" => user_operation.user_logs_count,
+      "status" => user_operation.status
+    }
+  end
+
+  defp request_body(response) do
+    response |> TransactionInterpretation.get_user_op_request_body() |> Utils.JSON.encode!() |> Jason.decode!()
+  end
+
+  defp count_queries(fun) do
+    test_pid = self()
+    handler_id = "count-queries-#{System.unique_integer()}"
+
+    # the background processes of the application make queries too
+    handler = fn _event, _measurements, _metadata, _config ->
+      if test_pid in [self() | Process.get(:"$callers", [])], do: send(test_pid, :query)
+    end
+
+    :ok = :telemetry.attach(handler_id, [:explorer, :repo, :query], handler, nil)
+
+    try do
+      fun.()
+    after
+      :telemetry.detach(handler_id)
+    end
+
+    count_messages(:query, 0)
+  end
+
+  defp count_messages(message, count) do
+    receive do
+      ^message -> count_messages(message, count + 1)
+    after
+      0 -> count
     end
   end
 
