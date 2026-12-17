@@ -136,9 +136,12 @@ defmodule Explorer.Chain.SmartContract.Proxy.ERC8167Test do
 
     test "takes only canonical ABI-encoded non-zero addresses for delegates", %{
       proxy_address: proxy_address,
-      delegate_1: delegate_1
+      delegate_1: delegate_1,
+      delegate_2: delegate_2
     } do
-      %Hash{bytes: delegate_bytes} = delegate_1
+      # the malformed results carry another address than the valid one, so that
+      # an accepted malformed result is not hidden by the deduplication
+      %Hash{bytes: delegate_bytes} = delegate_2
 
       non_canonical_results = [
         # dirty upper bytes
@@ -146,7 +149,7 @@ defmodule Explorer.Chain.SmartContract.Proxy.ERC8167Test do
         # a bare 20-byte address
         "0x" <> Base.encode16(delegate_bytes, case: :lower),
         # more than one word
-        encode_address(delegate_1) <> String.duplicate("00", 32),
+        encode_address(delegate_2) <> String.duplicate("00", 32),
         # short zero value
         "0x" <> String.duplicate("00", 31),
         "0x"
