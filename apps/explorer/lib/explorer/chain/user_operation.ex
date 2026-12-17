@@ -127,10 +127,11 @@ defmodule Explorer.Chain.UserOperation do
   - `:limit` - the maximum number of user operations.
   - `:block_number` - return the user operations of this block only.
   - `:before_block_number` - return the user operations of the older blocks only.
-  - `:statement_timeout` - the timeout of the query in milliseconds, 2 seconds by
-    default. The table has no index for this order, so all the user operations
-    of the sender are read, and a sender with tens of thousands of them doesn't
-    fit in the timeout.
+  - `:statement_timeout` - the timeout of a query in milliseconds, 2 seconds by
+    default. The table has no index for this order, so the database reads either
+    all the user operations of the sender or the newest ones of all the senders.
+    An inactive sender with about ten thousand of them or more doesn't fit in the
+    timeout.
   - `:api?` - whether to use the replica.
   """
   @spec sender_to_user_operations(Hash.Address.t(), [
@@ -142,42 +143,73 @@ defmodule Explorer.Chain.UserOperation do
         ]) :: {:ok, [t()]} | {:error, :statement_timeout}
   def sender_to_user_operations(address_hash, options) do
     statement_timeout = Keyword.get(options, :statement_timeout, @default_statement_timeout)
-    query = sender_query(address_hash, options)
 
     options
     |> Chain.select_repo()
-    |> StatementTimeout.run(statement_timeout, & &1.all(query))
+    |> StatementTimeout.run(statement_timeout, fn repo ->
+      case options[:limit] do
+        nil -> address_hash |> sender_query(options) |> found_in_transactions_query(address_hash) |> repo.all()
+        limit -> newest_user_operations(address_hash, limit, options, repo)
+      end
+    end)
+  end
+
+  # A join with the transactions costs a lookup per user operation, so only the
+  # newest user operations are joined. If some of them are skipped, older ones are
+  # needed instead, and all the user operations are joined to find them.
+  defp newest_user_operations(address_hash, limit, options, repo) do
+    sender_query = sender_query(address_hash, options)
+
+    newest_query =
+      from(
+        operation in subquery(sender_query),
+        order_by: [desc: operation.block_number],
+        limit: ^limit,
+        # the order within a block depends on the transactions, so the last block is read whole
+        with_ties: true
+      )
+
+    newest_user_operations = newest_query |> transactions_query(address_hash) |> repo.all()
+    found_user_operations = Enum.reject(newest_user_operations, &is_nil(&1.transaction_index))
+
+    if Enum.count(found_user_operations) >= limit or Enum.count(newest_user_operations) < limit,
+      do: Enum.take(found_user_operations, limit),
+      else: sender_query |> found_in_transactions_query(address_hash) |> limit(^limit) |> repo.all()
   end
 
   defp sender_query(address_hash, options) do
-    # `OFFSET 0` makes the database find the user operations of the sender first.
-    # Without it, the database may walk the index by the block number through the
-    # user operations of all the senders.
-    sender_operations =
-      __MODULE__
-      |> where([operation], operation.sender == ^address_hash)
-      |> where(^block_condition(options))
-      |> offset(0)
+    __MODULE__
+    |> where([operation], operation.sender == ^address_hash)
+    |> where(^block_condition(options))
+  end
 
-    query =
-      from(
-        operation in subquery(sender_operations),
-        inner_join: transaction in Transaction,
-        on: transaction.hash == operation.transaction_hash and transaction.block_hash == operation.block_hash,
-        where: transaction.block_consensus == true and transaction.from_address_hash != ^address_hash,
-        order_by: [
-          desc: operation.block_number,
-          desc: transaction.index,
-          desc: operation.bundle_index,
-          desc: operation.index
-        ],
-        select_merge: %{transaction_index: transaction.index, timestamp: transaction.block_timestamp}
-      )
+  # `transaction_index` is `nil` for the user operations to skip.
+  defp transactions_query(query, address_hash) do
+    from(
+      operation in subquery(query),
+      left_join: transaction in Transaction,
+      as: :transaction,
+      on:
+        transaction.hash == operation.transaction_hash and transaction.block_hash == operation.block_hash and
+          transaction.block_consensus == true and transaction.from_address_hash != ^address_hash,
+      order_by: [
+        desc: operation.block_number,
+        desc: transaction.index,
+        desc: operation.bundle_index,
+        desc: operation.index
+      ],
+      select_merge: %{transaction_index: transaction.index, timestamp: transaction.block_timestamp}
+    )
+  end
 
-    case options[:limit] do
-      nil -> query
-      limit -> limit(query, ^limit)
-    end
+  # `OFFSET 0` makes the database find the user operations of the sender before the
+  # join. Without it, the database may walk the index by the block number through
+  # the user operations of all the senders, joining each of them.
+  defp found_in_transactions_query(query, address_hash) do
+    query
+    |> offset(0)
+    |> transactions_query(address_hash)
+    |> where([transaction: transaction], not is_nil(transaction.index))
   end
 
   defp block_condition(options) do

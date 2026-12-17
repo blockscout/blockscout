@@ -79,6 +79,36 @@ defmodule Explorer.Chain.UserOperationTest do
       assert {:ok, []} = UserOperation.sender_to_user_operations(sender.hash, limit: 10)
     end
 
+    test "returns the newest operations by the transaction index when the limit ends inside a block" do
+      sender = insert(:address)
+      block = insert(:block, number: 1)
+
+      for _index <- 0..2 do
+        :transaction
+        |> insert()
+        |> with_block(block, status: :ok)
+        |> insert_user_operation(sender_address: sender)
+      end
+
+      assert {:ok, [operation]} = UserOperation.sender_to_user_operations(sender.hash, limit: 1)
+      assert operation.transaction_index == 2
+    end
+
+    test "returns the operations older than the skipped ones" do
+      sender = insert(:address)
+
+      for block_number <- 1..2 do
+        insert_user_operation(insert_bundle(block_number), sender_address: sender)
+      end
+
+      for block_number <- 3..5 do
+        insert_user_operation(insert_bundle(block_number, from_address: sender), sender_address: sender)
+      end
+
+      assert {:ok, operations} = UserOperation.sender_to_user_operations(sender.hash, limit: 2)
+      assert [2, 1] == Enum.map(operations, & &1.block_number)
+    end
+
     test "returns the operations of the given block or of the older blocks" do
       sender = insert(:address)
 
