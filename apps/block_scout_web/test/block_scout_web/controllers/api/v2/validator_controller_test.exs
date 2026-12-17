@@ -213,6 +213,123 @@ defmodule BlockScoutWeb.API.V2.ValidatorControllerTest do
     end
   end
 
+  if @chain_type == :blackfort do
+    alias Explorer.Chain.Address
+    alias Explorer.Chain.Blackfort.Validator, as: ValidatorBlackfort
+    alias Explorer.Chain.Cache.Counters.Blackfort.ValidatorsCount
+
+    defp compare_item(%ValidatorBlackfort{} = validator, json) do
+      assert Address.checksum(validator.address_hash) == json["address"]["hash"]
+      assert validator.name == json["name"]
+      assert validator.commission == json["commission"]
+      assert to_string(validator.self_bonded_amount) == json["self_bonded_amount"]
+      assert to_string(validator.delegated_amount) == json["delegated_amount"]
+
+      assert json["slashing_status"] == %{
+               "slashed" => validator.slashing_status_is_slashed,
+               "block_number" => validator.slashing_status_by_block,
+               "multiplier" => validator.slashing_status_multiplier
+             }
+    end
+
+    defp check_paginated_response(first_page_resp, second_page_resp, list) do
+      assert Enum.count(first_page_resp["items"]) == 50
+      assert first_page_resp["next_page_params"] != nil
+      compare_item(Enum.at(list, 0), Enum.at(first_page_resp["items"], 0))
+      compare_item(Enum.at(list, 49), Enum.at(first_page_resp["items"], 49))
+
+      assert Enum.count(second_page_resp["items"]) == 1
+      assert second_page_resp["next_page_params"] == nil
+      compare_item(Enum.at(list, 50), Enum.at(second_page_resp["items"], 0))
+    end
+
+    describe "/validators/blackfort" do
+      test "get paginated list of the validators", %{conn: conn} do
+        validators =
+          51
+          |> insert_list(:validator_blackfort)
+          |> Enum.sort_by(& &1.address_hash.bytes)
+
+        request = get(conn, "/api/v2/validators/blackfort")
+        assert response = json_response(request, 200)
+
+        request_2nd_page = get(conn, "/api/v2/validators/blackfort", response["next_page_params"])
+        assert response_2nd_page = json_response(request_2nd_page, 200)
+
+        check_paginated_response(response, response_2nd_page, validators)
+      end
+
+      test "sort by address_hash desc", %{conn: conn} do
+        validators =
+          51
+          |> insert_list(:validator_blackfort)
+          |> Enum.sort_by(& &1.address_hash.bytes, :desc)
+
+        init_params = %{"sort" => "address_hash", "order" => "desc"}
+        request = get(conn, "/api/v2/validators/blackfort", init_params)
+        assert response = json_response(request, 200)
+
+        request_2nd_page =
+          get(conn, "/api/v2/validators/blackfort", Map.merge(init_params, response["next_page_params"]))
+
+        assert response_2nd_page = json_response(request_2nd_page, 200)
+
+        check_paginated_response(response, response_2nd_page, validators)
+      end
+
+      test "get validator with empty details and slashing info", %{conn: conn} do
+        validator =
+          insert(:validator_blackfort,
+            name: nil,
+            commission: nil,
+            self_bonded_amount: nil,
+            delegated_amount: nil,
+            slashing_status_is_slashed: true,
+            slashing_status_by_block: 100,
+            slashing_status_multiplier: 2
+          )
+
+        request = get(conn, "/api/v2/validators/blackfort")
+        assert %{"items" => [item], "next_page_params" => nil} = json_response(request, 200)
+
+        assert Address.checksum(validator.address_hash) == item["address"]["hash"]
+        assert is_nil(item["name"])
+        assert is_nil(item["commission"])
+        assert is_nil(item["self_bonded_amount"])
+        assert is_nil(item["delegated_amount"])
+        assert item["slashing_status"] == %{"slashed" => true, "block_number" => 100, "multiplier" => 2}
+      end
+
+      test "returns 422 for an invalid query parameter", %{conn: conn} do
+        request = get(conn, "/api/v2/validators/blackfort", %{"order" => "bogus"})
+        assert json_response(request, 422)
+      end
+    end
+
+    describe "/validators/blackfort/counters" do
+      test "get counters", %{conn: conn} do
+        insert(:validator_blackfort, inserted_at: DateTime.add(DateTime.utc_now(), -2, :day))
+        insert(:validator_blackfort)
+        insert(:validator_blackfort)
+
+        ValidatorsCount.consolidate()
+        :timer.sleep(500)
+
+        request = get(conn, "/api/v2/validators/blackfort/counters")
+
+        assert %{
+                 "new_validators_count_24h" => "2",
+                 "validators_count" => "3"
+               } = json_response(request, 200)
+      end
+
+      test "returns 422 for an unexpected query parameter", %{conn: conn} do
+        request = get(conn, "/api/v2/validators/blackfort/counters", %{"bogus" => "1"})
+        assert json_response(request, 422)
+      end
+    end
+  end
+
   if @chain_type == :zilliqa do
     alias Explorer.Chain.Zilliqa.Staker
 

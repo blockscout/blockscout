@@ -7,6 +7,7 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
 
   alias BlockScoutWeb.API.V2.ApiView
   alias BlockScoutWeb.Schemas.API.V2.ErrorResponses.{BadRequestResponse, NotFoundResponse}
+  alias Explorer.Chain
   alias Explorer.Chain.Blackfort.Validator, as: ValidatorBlackfort
   alias Explorer.Chain.Cache.Counters.{Blackfort, Stability}
   alias Explorer.Chain.Stability.Validator, as: ValidatorStability
@@ -34,9 +35,10 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
 
   plug(OpenApiSpex.Plug.CastAndValidate, json_render_error_v2: true)
 
-  tags(["stability"])
-
+  # Tags are set per operation: module-level `tags/1` calls accumulate, so a tag declared
+  # for one chain would leak onto the operations of the chains declared after it.
   operation :stability_validators_list,
+    tags: ["stability"],
     summary: "List Stability validators.",
     description:
       "Retrieves a paginated list of validators on the Stability chain, optionally filtered by state and sorted by state, address hash or number of blocks produced.",
@@ -128,6 +130,7 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
   end
 
   operation :stability_validators_counters,
+    tags: ["stability"],
     summary: "Get Stability validators counters.",
     description: "Retrieves aggregate counters for the Stability chain validator set.",
     parameters: base_params(),
@@ -157,13 +160,49 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
     })
   end
 
-  operation :blackfort_validators_list, false
+  operation :blackfort_validators_list,
+    tags: ["blackfort"],
+    summary: "List Blackfort validators.",
+    description:
+      "Retrieves a paginated list of validators on the Blackfort chain, ordered by address hash ascending unless `sort` and `order` say otherwise.",
+    parameters:
+      base_params() ++
+        [
+          sort_param(["address_hash"]),
+          order_param(),
+          %Parameter{
+            name: :address_hash,
+            in: :query,
+            schema: Schemas.General.AddressHash,
+            required: false,
+            description: "Cursor field — validator address hash from the previous page's `next_page_params`."
+          }
+        ],
+    responses: [
+      ok:
+        {"List of Blackfort validators.", "application/json",
+         paginated_response(
+           items: Schemas.Blackfort.Validator,
+           next_page_params_example: %{
+             "address_hash" => "0x0000000000000000000000000000000000000805"
+           }
+         )},
+      unprocessable_entity: JsonErrorResponse.response()
+    ]
 
   @doc """
     Function to handle GET requests to `/api/v2/validators/blackfort` endpoint.
   """
   @spec blackfort_validators_list(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def blackfort_validators_list(conn, params) do
+    paging_options =
+      with {:ok, address_hash_string} <- Map.fetch(params, :address_hash),
+           {:ok, address_hash} <- Chain.string_to_address_hash(address_hash_string) do
+        %{default_paging_options() | key: %{address_hash: address_hash}}
+      else
+        _ -> default_paging_options()
+      end
+
     options =
       [
         necessity_by_association: %{
@@ -171,7 +210,7 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
         }
       ]
       |> Keyword.merge(@api_true)
-      |> Keyword.merge(paging_options(params))
+      |> Keyword.merge(paging_options: paging_options)
       |> Keyword.merge(validators_blackfort_sorting(params))
 
     {validators, next_page_params} =
@@ -183,7 +222,15 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
     |> render(:blackfort_validators, %{validators: validators, next_page_params: next_page_params})
   end
 
-  operation :blackfort_validators_counters, false
+  operation :blackfort_validators_counters,
+    tags: ["blackfort"],
+    summary: "Get Blackfort validators counters.",
+    description: "Retrieves aggregate counters for the Blackfort chain validator set.",
+    parameters: base_params(),
+    responses: [
+      ok: {"Blackfort validators counters.", "application/json", Schemas.Blackfort.Counters},
+      unprocessable_entity: JsonErrorResponse.response()
+    ]
 
   @doc """
     Function to handle GET requests to `/api/v2/validators/blackfort/counters` endpoint.
@@ -212,9 +259,8 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
     end
   end
 
-  tags(["zilliqa"])
-
   operation :zilliqa_validators_list,
+    tags: ["zilliqa"],
     summary: "Zilliqa validators list.",
     description: "Retrieves the list of Zilliqa validators.",
     parameters:
@@ -273,6 +319,7 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
   end
 
   operation :zilliqa_validator,
+    tags: ["zilliqa"],
     summary: "Zilliqa validator by its BLS public key.",
     description: "Retrieves Zilliqa validator detailed info by the given BLS public key.",
     parameters: [

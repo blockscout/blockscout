@@ -714,21 +714,6 @@ defmodule BlockScoutWeb.Chain do
     ]
   end
 
-  # Clause for `Explorer.Chain.Blackfort.Validator`,
-  #  returned by `BlockScoutWeb.API.V2.ValidatorController.blackfort_validators_list/2` (`/api/v2/validators/blackfort`)
-  defp do_paging_options(%{
-         "address_hash" => address_hash_string
-       }) do
-    [
-      paging_options: %{
-        @default_paging_options
-        | key: %{
-            address_hash: parse_address_hash(address_hash_string)
-          }
-      }
-    ]
-  end
-
   defp do_paging_options(_params), do: [paging_options: @default_paging_options]
 
   # The cursor is converted to an integer because OP withdrawal nonces are
