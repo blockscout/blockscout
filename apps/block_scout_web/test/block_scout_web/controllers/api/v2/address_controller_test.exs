@@ -2997,11 +2997,12 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
       account = insert(:contract_address)
       entry_point = insert(:address)
+      insert(:market_history, date: ~D[2025-09-15], closing_price: Decimal.new("1.25"))
 
       bundle =
         :transaction
         |> insert(to_address: entry_point, value: 0)
-        |> with_block(status: :ok)
+        |> with_block(insert(:block, timestamp: ~U[2025-09-15 13:52:12.000000Z]), status: :ok)
 
       user_operation =
         UserOperationHelper.insert_user_operation(bundle,
@@ -3045,15 +3046,15 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                      "block_number" => ^block_number,
                      "status" => true,
                      "fee" => "1000",
-                     "timestamp" => timestamp
+                     "timestamp" => "2025-09-15T13:52:12.000000Z",
+                     "exchange_rate" => _,
+                     "historic_exchange_rate" => "1.25"
                    }
                  },
                  %{"type" => "token_transfer", "token_transfer" => %{"log_index" => 0}}
                ],
                "next_page_params" => nil
              } = json_response(request, 200)
-
-      assert {:ok, _, 0} = DateTime.from_iso8601(timestamp)
     end
 
     test "returns the summaries of user operations and transactions with one request", %{

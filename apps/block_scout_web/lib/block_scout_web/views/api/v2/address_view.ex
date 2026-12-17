@@ -99,6 +99,7 @@ defmodule BlockScoutWeb.API.V2.AddressView do
         [:token_transfer],
         &TransactionView.render("token_transfers.json", %{token_transfers: &1, conn: conn})
       )
+      |> Activity.batch_map([:user_operation], &Enum.zip(&1, prepare_user_operations(&1)))
       |> Enum.split(Enum.count(items))
 
     nested_token_transfers =
@@ -266,7 +267,11 @@ defmodule BlockScoutWeb.API.V2.AddressView do
     }
   end
 
-  defp prepare_activity_item({:user_operation, user_operation}, summaries, nested_token_transfers) do
+  defp prepare_activity_item(
+         {:user_operation, {user_operation, prepared_user_operation}},
+         summaries,
+         nested_token_transfers
+       ) do
     log_indexes = UserOperation.log_indexes(user_operation)
 
     nested_token_transfers
@@ -275,7 +280,7 @@ defmodule BlockScoutWeb.API.V2.AddressView do
     |> token_transfers_preview()
     |> Map.merge(%{
       "type" => "user_operation",
-      "user_operation" => prepare_user_operation(user_operation),
+      "user_operation" => prepared_user_operation,
       "summary" => Map.get(summaries, user_operation.hash)
     })
   end
@@ -305,7 +310,14 @@ defmodule BlockScoutWeb.API.V2.AddressView do
   end
 
   # The same format as of the items of `/api/v2/proxy/account-abstraction/operations`.
-  defp prepare_user_operation(user_operation) do
+  defp prepare_user_operations(user_operations) do
+    exchange_rate = Market.get_coin_exchange_rate().fiat_value
+    historic_exchange_rates = user_operations |> Enum.map(& &1.timestamp) |> Helper.historic_exchange_rates()
+
+    Enum.map(user_operations, &prepare_user_operation(&1, exchange_rate, historic_exchange_rates))
+  end
+
+  defp prepare_user_operation(user_operation, exchange_rate, historic_exchange_rates) do
     %{
       "hash" => user_operation.hash,
       "address" => Helper.address_with_info(user_operation.sender_address, user_operation.sender),
@@ -315,7 +327,9 @@ defmodule BlockScoutWeb.API.V2.AddressView do
       "block_number" => to_string(user_operation.block_number),
       "status" => user_operation.status,
       "fee" => user_operation.gas_price |> Decimal.mult(user_operation.gas_used) |> Decimal.to_string(:normal),
-      "timestamp" => user_operation.timestamp
+      "timestamp" => user_operation.timestamp,
+      "exchange_rate" => exchange_rate,
+      "historic_exchange_rate" => Helper.historic_exchange_rate(user_operation.timestamp, historic_exchange_rates)
     }
   end
 
