@@ -317,7 +317,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   defp batch_request_bodies(transactions) do
     transactions = preload_request_body_associations(transactions)
     transaction_hashes = Enum.map(transactions, & &1.hash)
-    token_transfers = Chain.transactions_to_token_transfers(transaction_hashes, token_transfer_options())
+    token_transfers = batch_token_transfers(transaction_hashes, [])
 
     # The summaries don't use zero-value calls, so they are skipped. This keeps
     # the internal transactions in the database: the zero-value calls of old
@@ -550,6 +550,32 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
     |> Enum.take(@items_limit)
   end
 
+  # Returns the same token transfers as `Chain.transactions_to_token_transfers/2`.
+  # Their addresses are loaded once for all of them, not joined to each token
+  # transfer: a lookup of a popular address is slow, as it walks the dead versions
+  # of its often updated row.
+  defp batch_token_transfers(transaction_hashes, options) do
+    {transaction_hashes, token_transfers} =
+      transaction_hashes
+      |> Chain.transactions_to_token_transfers(
+        [necessity_by_association: %{[token: reputation_association()] => :optional}] ++ options ++ @api_true
+      )
+      |> Enum.unzip()
+
+    token_transfers =
+      map_concatenated(
+        token_transfers,
+        &Chain.preload_address_participants(
+          &1,
+          [{:from_address_hash, :from_address}, {:to_address_hash, :to_address}],
+          address_necessity_by_association(),
+          @api_true
+        )
+      )
+
+    transaction_hashes |> Enum.zip(token_transfers) |> Map.new()
+  end
+
   defp token_transfer_options do
     Keyword.merge(
       [
@@ -629,9 +655,9 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
     token_transfers =
       user_operations
       |> Enum.map(& &1.transaction_hash)
-      |> Chain.transactions_to_token_transfers(
-        [log_index_ranges: Enum.map(user_operations, &first_log_indexes/1), show_scam_tokens?: true] ++
-          token_transfer_options()
+      |> batch_token_transfers(
+        log_index_ranges: Enum.map(user_operations, &first_log_indexes/1),
+        show_scam_tokens?: true
       )
 
     user_operations
@@ -764,16 +790,17 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
   defp addresses_by_hashes(hashes) do
     hashes
-    |> Chain.hashes_to_addresses(
-      necessity_by_association: %{
-        :scam_badge => :optional,
-        :names => :optional,
-        :smart_contract => :optional,
-        proxy_implementations_association() => :optional
-      },
-      api?: true
-    )
+    |> Chain.hashes_to_addresses(necessity_by_association: address_necessity_by_association(), api?: true)
     |> Map.new(&{&1.hash, &1})
+  end
+
+  defp address_necessity_by_association do
+    %{
+      :scam_badge => :optional,
+      :names => :optional,
+      :smart_contract => :optional,
+      proxy_implementations_association() => :optional
+    }
   end
 
   defp token_from_db(nil), do: %{}
