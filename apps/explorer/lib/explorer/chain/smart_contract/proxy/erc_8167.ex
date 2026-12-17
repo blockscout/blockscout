@@ -90,12 +90,14 @@ defmodule Explorer.Chain.SmartContract.Proxy.ERC8167 do
     |> Enum.map(&{:call, @implementation_signature <> Base.encode16(&1 <> <<0::224>>, case: :lower)})
     |> Enum.chunk_every(@implementation_calls_batch_size)
     |> Enum.reduce_while({:ok, []}, fn requests, {:ok, acc} ->
-      case Proxy.fetch_values(requests, proxy_address_hash) do
-        {:ok, fetched_values} ->
-          {:cont, {:ok, [Enum.map(requests, &Map.get(fetched_values, &1)) | acc]}}
-
-        :error ->
-          {:halt, :error}
+      with {:ok, fetched_values} <- Proxy.fetch_values(requests, proxy_address_hash),
+           values = Enum.map(requests, &Map.get(fetched_values, &1, :error)),
+           false <- Enum.member?(values, :error) do
+        {:cont, {:ok, [values | acc]}}
+      else
+        # a request failed or the node left a request of the batch unanswered:
+        # an incomplete list of delegates must not be taken for the resolved one
+        _ -> {:halt, :error}
       end
     end)
     |> case do
@@ -113,11 +115,16 @@ defmodule Explorer.Chain.SmartContract.Proxy.ERC8167 do
     end
   end
 
-  # A reverted call, the zero address of a removed selector or a malformed
-  # response mean that the selector has no delegate.
+  # Only a canonical ABI-encoded non-zero address is a delegate. A reverted
+  # call (nil), the zero address of a removed selector or a malformed response
+  # mean that the selector has no delegate.
   defp extract_delegate_address_hash(value) do
-    case Proxy.extract_address_hash(value) do
-      {:ok, address_hash} -> [address_hash]
+    with false <- is_nil(value),
+         {:ok, %Data{bytes: <<0::96, address_bytes::binary-size(20)>>}} when address_bytes != <<0::160>> <-
+           Data.cast(value),
+         {:ok, address_hash} <- Hash.Address.cast(address_bytes) do
+      [address_hash]
+    else
       _ -> []
     end
   end

@@ -121,6 +121,58 @@ defmodule Explorer.Chain.SmartContract.Proxy.ERC8167Test do
              }) == :error
     end
 
+    test "fails when the node leaves an implementation(bytes4) call unanswered", %{
+      proxy_address: proxy_address,
+      delegate_1: delegate_1
+    } do
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id}, _unanswered], _options ->
+        {:ok, [%{id: id, result: encode_address(delegate_1)}]}
+      end)
+
+      assert ERC8167.resolve_implementations(proxy_address, :erc8167, %{
+               selectors_getter: encode_selectors([@selector_1, @selector_2])
+             }) == :error
+    end
+
+    test "takes only canonical ABI-encoded non-zero addresses for delegates", %{
+      proxy_address: proxy_address,
+      delegate_1: delegate_1
+    } do
+      %Hash{bytes: delegate_bytes} = delegate_1
+
+      non_canonical_results = [
+        # dirty upper bytes
+        "0x" <> Base.encode16(<<1::96, delegate_bytes::binary>>, case: :lower),
+        # a bare 20-byte address
+        "0x" <> Base.encode16(delegate_bytes, case: :lower),
+        # more than one word
+        encode_address(delegate_1) <> String.duplicate("00", 32),
+        # short zero value
+        "0x" <> String.duplicate("00", 31),
+        "0x"
+      ]
+
+      selectors = Enum.map(1..Enum.count(non_canonical_results), &<<&1::32>>)
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn requests, _options when is_list(requests) ->
+        results_by_call_data =
+          selectors
+          |> Enum.zip(non_canonical_results)
+          |> Map.new(fn {selector, result} ->
+            {@implementation_signature <> Base.encode16(selector <> <<0::224>>, case: :lower), result}
+          end)
+
+        {:ok,
+         Enum.map(requests, fn %{id: id, params: [%{data: data}, _]} ->
+           %{id: id, result: Map.get(results_by_call_data, data, encode_address(delegate_1))}
+         end)}
+      end)
+
+      assert ERC8167.resolve_implementations(proxy_address, :erc8167, %{
+               selectors_getter: encode_selectors(selectors ++ [@selector_1])
+             }) == {:ok, [delegate_1]}
+    end
+
     test "requests the delegates in batches of 100 selectors", %{proxy_address: proxy_address, delegate_1: delegate_1} do
       selectors = Enum.map(1..150, &<<&1::32>>)
 
