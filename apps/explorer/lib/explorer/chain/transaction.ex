@@ -1550,6 +1550,38 @@ defmodule Explorer.Chain.Transaction do
     |> Repo.stream_reduce(initial, reducer)
   end
 
+  @op_stack_post_exec_type 0x7D
+
+  @doc """
+  Returns true if the transaction is an OP Stack post-exec transaction.
+
+  Such transactions have no recipient, but they are not executed and never create a contract.
+  """
+  @spec op_stack_post_exec_transaction?(__MODULE__.t()) :: boolean()
+  def op_stack_post_exec_transaction?(%__MODULE__{type: type}) do
+    type == @op_stack_post_exec_type and Application.get_env(:explorer, :chain_type) == :optimism
+  end
+
+  @doc """
+  Builds a dynamic condition matching contract creation transactions.
+
+  The transaction must be the first binding of the query. OP Stack post-exec transactions are excluded, see
+  `op_stack_post_exec_transaction?/1`.
+  """
+  @spec contract_creation_dynamic() :: Ecto.Query.dynamic_expr()
+  def contract_creation_dynamic do
+    if Application.get_env(:explorer, :chain_type) == :optimism do
+      # `type` is nullable, so a plain `!=` would drop transactions without a type
+      dynamic(
+        [transaction],
+        is_nil(transaction.to_address_hash) and
+          (is_nil(transaction.type) or transaction.type != @op_stack_post_exec_type)
+      )
+    else
+      dynamic([transaction], is_nil(transaction.to_address_hash))
+    end
+  end
+
   @doc """
   Returns true if the transaction is a Rootstock REMASC transaction.
   """
@@ -2989,7 +3021,7 @@ defmodule Explorer.Chain.Transaction do
   defp apply_filter_by_type_to_transactions_inner(dynamic_query, _, query), do: {dynamic_query, query}
 
   defp filter_contract_creation_dynamic(dynamic) do
-    dynamic([transaction], ^dynamic or is_nil(transaction.to_address_hash))
+    dynamic([transaction], ^dynamic or ^contract_creation_dynamic())
   end
 
   defp filter_transaction_dynamic(dynamic) do
