@@ -1212,22 +1212,33 @@ config :explorer, Explorer.Chain.Scroll.L1FeeParam,
 async_csv_export_enabled? = ConfigHelper.parse_bool_env_var("CSV_EXPORT_ASYNC_ENABLED")
 csv_export_oban_concurrency = ConfigHelper.parse_integer_env_var("CSV_EXPORT_ASYNC_OBAN_CONCURRENCY", 10)
 
+gokapi_url = ConfigHelper.parse_url_env_var("CSV_EXPORT_ASYNC_GOKAPI_URL")
+gokapi_api_key = System.get_env("CSV_EXPORT_ASYNC_GOKAPI_API_KEY")
+gokapi_configured? = gokapi_url not in [nil, ""] and gokapi_api_key not in [nil, ""]
+
+# Advanced-filter CSV export is async by default whenever the export storage
+# (Gokapi) is configured, regardless of CSV_EXPORT_ASYNC_ENABLED, which governs
+# the other CSV exports.
+advanced_filters_async_csv_export_enabled? =
+  gokapi_configured? and ConfigHelper.parse_bool_env_var("CSV_EXPORT_ASYNC_ADVANCED_FILTERS_ENABLED", "true")
+
+any_async_csv_export_enabled? = async_csv_export_enabled? or advanced_filters_async_csv_export_enabled?
+
 csv_export_queues =
-  if async_csv_export_enabled? do
+  if any_async_csv_export_enabled? do
     [csv_export: csv_export_oban_concurrency, csv_export_sanitize: 1]
   else
     []
   end
 
-config :explorer, Oban, enabled: async_csv_export_enabled?, queues: csv_export_queues
-
-gokapi_url = ConfigHelper.parse_url_env_var("CSV_EXPORT_ASYNC_GOKAPI_URL")
-gokapi_api_key = System.get_env("CSV_EXPORT_ASYNC_GOKAPI_API_KEY")
+config :explorer, Oban, enabled: any_async_csv_export_enabled?, queues: csv_export_queues
 
 default_db_timeout = if async_csv_export_enabled?, do: "1h", else: "5m"
 
 config :explorer, Explorer.Chain.CsvExport,
   async?: async_csv_export_enabled?,
+  advanced_filters_async?: advanced_filters_async_csv_export_enabled?,
+  async_db_timeout: ConfigHelper.parse_time_env_var("CSV_EXPORT_ASYNC_DB_TIMEOUT", "1h"),
   max_pending_tasks_per_ip: ConfigHelper.parse_integer_env_var("CSV_EXPORT_ASYNC_MAX_PENDING_TASKS_PER_IP", 3),
   chunk_size: ConfigHelper.parse_integer_env_var("CSV_EXPORT_ASYNC_UPLOAD_CHUNK_SIZE", 47_185_920),
   db_timeout: ConfigHelper.parse_time_env_var("CSV_EXPORT_DB_TIMEOUT", default_db_timeout),

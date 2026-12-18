@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 defmodule BlockScoutWeb.API.V2.AdvancedFilterControllerTest do
   use BlockScoutWeb.ConnCase
+  use Oban.Testing, repo: Explorer.Repo
 
   alias Explorer.Chain.Cache.BackgroundMigrations
+  alias Explorer.Chain.CsvExport.{Request, Worker}
   alias Explorer.Chain.SmartContract
   alias Explorer.Chain.{Address, AdvancedFilter, Data, Hash}
   alias Explorer.{Factory, TestHelper}
@@ -1719,6 +1721,69 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterControllerTest do
           response_2nd_page["items"]
         )
       end
+    end
+  end
+
+  describe "/advanced-filters/csv" do
+    setup do
+      original_config = Application.get_env(:explorer, Explorer.Chain.CsvExport)
+
+      on_exit(fn ->
+        if original_config do
+          Application.put_env(:explorer, Explorer.Chain.CsvExport, original_config)
+        else
+          Application.delete_env(:explorer, Explorer.Chain.CsvExport)
+        end
+      end)
+
+      put_csv_export_config = fn overrides ->
+        Application.put_env(
+          :explorer,
+          Explorer.Chain.CsvExport,
+          Keyword.merge(original_config || [], overrides)
+        )
+      end
+
+      {:ok, put_csv_export_config: put_csv_export_config}
+    end
+
+    test "queues an async export when advanced-filters async export is enabled, even if the other exports are sync",
+         %{conn: conn, put_csv_export_config: put_csv_export_config} do
+      put_csv_export_config.(async?: false, advanced_filters_async?: true, max_pending_tasks_per_ip: 3)
+
+      insert(:transaction) |> with_block()
+
+      request = get(conn, "/api/v2/advanced-filters/csv")
+
+      assert %{"request_id" => request_id} = json_response(request, 202)
+      assert %Request{status: :pending} = Request.get_by_uuid(request_id)
+
+      assert [%Oban.Job{args: %{"request_id" => ^request_id, "advanced_filters_params" => params}}] =
+               all_enqueued(worker: Worker)
+
+      assert is_binary(params)
+    end
+
+    test "returns 409 when the client has too many pending export requests",
+         %{conn: conn, put_csv_export_config: put_csv_export_config} do
+      put_csv_export_config.(async?: false, advanced_filters_async?: true, max_pending_tasks_per_ip: 1)
+
+      assert %{"request_id" => _} = conn |> get("/api/v2/advanced-filters/csv") |> json_response(202)
+      assert %{"error" => _} = conn |> get("/api/v2/advanced-filters/csv") |> json_response(409)
+    end
+
+    test "streams the CSV inline when advanced-filters async export is disabled, even if the other exports are async",
+         %{conn: conn, put_csv_export_config: put_csv_export_config} do
+      put_csv_export_config.(async?: true, advanced_filters_async?: false)
+
+      transaction = insert(:transaction) |> with_block()
+
+      request = get(conn, "/api/v2/advanced-filters/csv")
+
+      assert response = response(request, 200)
+      assert response =~ "TxHash"
+      assert response =~ to_string(transaction.hash)
+      assert all_enqueued(worker: Worker) == []
     end
   end
 
