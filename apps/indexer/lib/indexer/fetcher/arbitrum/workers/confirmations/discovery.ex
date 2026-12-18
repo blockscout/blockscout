@@ -61,6 +61,10 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery do
     database yet, or a request fails, the module returns `:not_ready` for the
     window. The caller reads the same window again later.
 
+    The module has no limit of attempts. If a request fails each time, the
+    window stays not ready and the discovery of confirmations stops. The module
+    writes a warning with the reason on each attempt.
+
     Two cases are different, because a later run gives the same result:
     - The batch is below the lowest batch in the database, and the discovery of
       historical batches is complete. No batch discovery adds this batch later,
