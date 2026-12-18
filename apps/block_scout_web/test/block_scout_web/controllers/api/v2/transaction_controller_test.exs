@@ -3063,6 +3063,43 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         check_paginated_response(response, response_2nd_page, deposits)
       end
     end
+
+    describe "transactions/{transaction_hash}/blobs" do
+      test "get 404 on non-existing transaction", %{conn: conn} do
+        transaction = build(:transaction)
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}/blobs")
+        assert %{"message" => "Not found"} = json_response(request, 404)
+      end
+
+      test "get blobs in the order the transaction references them", %{conn: conn} do
+        fetched_blob = insert(:blob)
+        not_fetched_blob = build(:blob)
+        transaction = insert(:transaction, type: 3) |> with_block()
+
+        insert(:blob_transaction,
+          hash: transaction.hash,
+          blob_versioned_hashes: [not_fetched_blob.hash, fetched_blob.hash]
+        )
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}/blobs")
+        assert %{"items" => [not_fetched_item, fetched_item]} = json_response(request, 200)
+
+        assert not_fetched_item == %{
+                 "hash" => to_string(not_fetched_blob.hash),
+                 "blob_data" => nil,
+                 "kzg_commitment" => nil,
+                 "kzg_proof" => nil
+               }
+
+        assert fetched_item == %{
+                 "hash" => to_string(fetched_blob.hash),
+                 "blob_data" => to_string(fetched_blob.blob_data),
+                 "kzg_commitment" => to_string(fetched_blob.kzg_commitment),
+                 "kzg_proof" => to_string(fetched_blob.kzg_proof)
+               }
+      end
+    end
   end
 
   defp compare_item(%Transaction{} = transaction, json) do
