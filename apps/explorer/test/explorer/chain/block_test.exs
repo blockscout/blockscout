@@ -368,6 +368,13 @@ defmodule Explorer.Chain.BlockTest do
 
       assert {:ok, []} = Block.stream_blocks_without_rewards([], &[&1 | &2])
     end
+
+    test "does not include blocks after last_block_number" do
+      %Block{hash: included_hash} = insert(:block, number: 10, consensus: true)
+      insert(:block, number: 11, consensus: true)
+
+      assert {:ok, [%Block{hash: ^included_hash}]} = Block.stream_blocks_without_rewards([], &[&1 | &2], false, 10)
+    end
   end
 
   describe "block_hash_by_number/1" do

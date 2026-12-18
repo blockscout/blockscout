@@ -59,10 +59,23 @@ defmodule Indexer.Fetcher.BlockRewardTest do
 
       assert [] = BlockReward.init([], &[&1 | &2], nil)
     end
+
+    test "skips blocks after the configured last block" do
+      put_last_block(5)
+
+      insert(:block, number: 4)
+      insert(:block, number: 5)
+      insert(:block, number: 6)
+
+      assert [4, 5] = [] |> BlockReward.init(&[&1 | &2], nil) |> Enum.sort()
+    end
   end
 
   describe "async_fetch/1" do
-    setup %{json_rpc_named_arguments: json_rpc_named_arguments} do
+    setup %{json_rpc_named_arguments: json_rpc_named_arguments} = context do
+      # Must be configured before the fetcher starts, as its initial stream already applies the limit.
+      if context[:last_block], do: put_last_block(context[:last_block])
+
       BlockReward.Supervisor.Case.start_supervised!(json_rpc_named_arguments: json_rpc_named_arguments)
 
       block = insert(:block, number: 1)
@@ -103,6 +116,25 @@ defmodule Indexer.Fetcher.BlockRewardTest do
 
       assert count(Chain.Block.Reward) == 1
       assert_receive {:balance_fields, [{^miner_hash_bytes, ^block_number}]}, 500
+    end
+
+    @tag last_block: 0
+    test "does not fetch rewards of blocks after the configured last block", %{
+      block: %Block{number: block_number}
+    } do
+      parent = self()
+
+      stub(EthereumJSONRPC.Mox, :json_rpc, fn _request, _options ->
+        send(parent, :json_rpc_called)
+        {:ok, []}
+      end)
+
+      assert :ok = BlockReward.async_fetch([block_number], false)
+
+      wait_for_tasks(BlockReward)
+
+      refute_receive :json_rpc_called, 500
+      assert count(Chain.Block.Reward) == 0
     end
 
     test "with consensus block with reward", %{
@@ -437,6 +469,13 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert_receive {:balance_fields, balance_fields}, 500
       assert {miner_hash_bytes, block_number} in balance_fields
     end
+  end
+
+  defp put_last_block(last_block) do
+    config = Application.get_env(:indexer, BlockReward, [])
+    Application.put_env(:indexer, BlockReward, Keyword.put(config, :last_block, last_block))
+
+    on_exit(fn -> Application.put_env(:indexer, BlockReward, config) end)
   end
 
   defp count(schema) do
