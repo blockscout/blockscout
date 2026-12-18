@@ -600,14 +600,15 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
       # The rollup uses the legacy protocol. The Rollup contract confirms a
       # rollup node with the `NodeConfirmed` event, and the `NodeCreated` event
       # holds the state. The result is the same as for an assertion of the BoLD
-      # protocol.
+      # protocol. The batch 8 holds the rollup blocks 9..14 here, so the block
+      # 13 of the second event is in the batch.
       test "reads the confirmed state of a rollup node of the legacy protocol", %{
         json_rpc_named_arguments: json_rpc_named_arguments
       } do
         blocks = seed_blocks(1..12)
         seed_cursors()
         seed_batch(7, 1, 8)
-        seed_batch(8, 9, 12)
+        seed_batch(8, 9, 14)
 
         orphaned_block_hash = to_string(block_hash())
         orphaned_transaction_hash = to_string(transaction_hash())
@@ -642,6 +643,73 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
         seed_blocks(1..5)
         seed_cursors()
         seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [build_send_root_updated_log(block_hash, confirmation_transaction_hash, @confirmation_l1_block)],
+          confirmed_states: [build_confirmed_state(confirmation_transaction_hash, block_hash, 8, 2)],
+          rollup_block_hashes: %{10 => block_hash}
+        )
+
+        run_main(state(json_rpc_named_arguments))
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+      end
+
+      # The state of the event is 5,000,000 messages after the start of the
+      # batch 8, but the batch holds only 4 rollup blocks. The block number of
+      # the state is above the last block of the batch, so the state is not on
+      # the rollup chain. The rollup chain does not have a block with this
+      # number, and the discovery must not wait for it. The event is orphaned:
+      # the discovery skips it with a warning, and the other event of the
+      # window gives its row.
+      test "skips an event with a position above the end of its batch", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        orphaned_block_hash = to_string(block_hash())
+        orphaned_transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(orphaned_block_hash, orphaned_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @confirmation_l1_block
+            )
+          ],
+          confirmed_states: [build_confirmed_state(orphaned_transaction_hash, orphaned_block_hash, 8, 5_000_000)]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "is skipped"
+        assert log =~ orphaned_transaction_hash
+        assert log =~ "the batch ends at the rollup block #12"
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+        assert is_nil(lifecycle_transaction(orphaned_transaction_hash))
+        assert cursor(:main) > @main_cursor
+      end
+
+      # The database has the batch 7, but not the batch 8 of the state yet. The
+      # discovery cannot compare the block number 8 + 2 with the end of the
+      # batch 8. It continues with the number, and the rollup RPC node gives the
+      # hash of the event for this number.
+      test "writes the row when the batch of the state is not in the database", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..5)
+        seed_cursors()
+        seed_batch(7, 1, 8)
 
         block_hash = to_string(block_hash())
         confirmation_transaction_hash = to_string(transaction_hash())

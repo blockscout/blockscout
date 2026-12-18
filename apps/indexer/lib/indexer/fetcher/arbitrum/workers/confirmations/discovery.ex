@@ -49,7 +49,10 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery do
        state from the creation event of the assertion, see
        `Indexer.Fetcher.Arbitrum.Workers.Confirmations.Events.get_confirmed_rollup_state/2`.
     2. It computes the rollup block number of this state: the last block of the
-       batch before, plus the position in the batch.
+       batch before, plus the position in the batch. A batch does not hold a
+       block above its last block. Thus, if the batch of the state is in the
+       database and the number is above the last block of this batch, the state
+       is not on the rollup chain, and the event is orphaned.
     3. It compares the hash of the canonical rollup block at this number with the
        hash of the event. If the hashes differ, the event is orphaned. If the
        hashes are the same, the number is the `top` of the event.
@@ -392,6 +395,10 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery do
 
         :below_indexed_range
 
+      {:orphaned, reason} ->
+        log_warning("#{event_description} is skipped: #{reason}")
+        :orphaned
+
       {:unresolvable, reason} ->
         log_error("#{event_description} is skipped: #{reason}")
         :unresolvable
@@ -410,13 +417,22 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery do
   # the position in the batch. If the batch before is not in the database, the
   # block before the first block of the batch `batch_number` gives the same value.
   #
+  # A correct state is not above the last block of the batch `batch_number`. A
+  # wrong state can hold any position. The rollup chain reaches its number late
+  # or never, so the function does not let the caller wait for this block.
+  #
   # ## Returns
   # - `{:ok, number}` if the database has one of the two batches
+  # - `{:orphaned, reason}` if the number is above the last block of the batch
+  #   `batch_number`. The state is not on the rollup chain.
   # - `{:below_indexed_range, batch_number}` if the batch is below the lowest
   #   batch in the database and the discovery of historical batches is complete
   # - `{:error, reason}` if the batch is not in the database yet
   @spec expected_rollup_block_number(EthereumJSONRPC.Arbitrum.rollup_state(), boolean()) ::
-          {:ok, non_neg_integer()} | {:below_indexed_range, non_neg_integer()} | {:error, String.t()}
+          {:ok, non_neg_integer()}
+          | {:orphaned, String.t()}
+          | {:below_indexed_range, non_neg_integer()}
+          | {:error, String.t()}
   defp expected_rollup_block_number(
          %{batch_number: batch_number, position_in_batch: position_in_batch},
          historical_batches_completed?
@@ -433,7 +449,20 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery do
         end
 
       last_block ->
-        {:ok, last_block + position_in_batch}
+        expected_number = last_block + position_in_batch
+
+        # If the batch is not in the database yet, the caller continues with the
+        # number. A window that waits for the block of this number is read again
+        # after the batch discovery adds the batch.
+        case DbSettlement.get_batch_by_number(batch_number) do
+          %Arbitrum.L1Batch{end_block: end_block} when expected_number > end_block ->
+            {:orphaned,
+             "the position #{position_in_batch} in the batch ##{batch_number} gives the rollup block " <>
+               "##{expected_number}, but the batch ends at the rollup block ##{end_block}"}
+
+          _ ->
+            {:ok, expected_number}
+        end
     end
   end
 
