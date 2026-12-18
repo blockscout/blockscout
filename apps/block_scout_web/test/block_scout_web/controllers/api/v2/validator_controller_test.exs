@@ -259,6 +259,32 @@ defmodule BlockScoutWeb.API.V2.ValidatorControllerTest do
         check_paginated_response(response, response_2nd_page, validators)
       end
 
+      test "third page is reachable and the cursor is not duplicated", %{conn: conn} do
+        validators =
+          101
+          |> insert_list(:validator_blackfort)
+          |> Enum.sort_by(& &1.address_hash.bytes)
+
+        request = get(conn, "/api/v2/validators/blackfort")
+        assert %{"next_page_params" => first_cursor} = json_response(request, 200)
+
+        request_2nd_page = get(conn, "/api/v2/validators/blackfort", first_cursor)
+        assert %{"next_page_params" => second_cursor} = json_response(request_2nd_page, 200)
+
+        assert second_cursor["address_hash"] == to_string(Enum.at(validators, 99).address_hash)
+
+        # The cursor of the request must not be echoed next to the new one.
+        refute String.contains?(
+                 String.downcase(request_2nd_page.resp_body),
+                 String.downcase(first_cursor["address_hash"])
+               )
+
+        request_3rd_page = get(conn, "/api/v2/validators/blackfort", second_cursor)
+        assert %{"items" => [item], "next_page_params" => nil} = json_response(request_3rd_page, 200)
+
+        compare_item(Enum.at(validators, 100), item)
+      end
+
       test "sort by address_hash desc", %{conn: conn} do
         validators =
           51
