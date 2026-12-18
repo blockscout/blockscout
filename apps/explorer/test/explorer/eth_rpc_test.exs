@@ -4,8 +4,9 @@ defmodule Explorer.EthRPCTest do
 
   import Mox
 
+  alias Explorer.Chain.Import
   alias Explorer.EthRPC
-  alias Explorer.Utility.LogFirstTopic
+  alias Explorer.Utility.{DeferredImportQueue, LogFirstTopic}
 
   @log_address_hash_string "0xe93c8cd0d409341205a592f8c4ac1a5fe5585cfa"
   @first_topic_hex_string "0xb3813568d9991fc951961fcb4c784893574240a28925604d09fc577c55bb7c32"
@@ -291,6 +292,22 @@ defmodule Explorer.EthRPCTest do
                @third_topic_hex_string,
                @fourth_topic_hex_string
              ]
+    end
+
+    test "returns an error while the logs of the block of the transaction are deferred" do
+      block = insert(:block, number: 10)
+      transaction = :transaction |> insert() |> with_block(block)
+      insert(:log, transaction: transaction, block: block, block_number: block.number)
+
+      # the deferred heights of the neighbor blocks don't affect the receipt
+      DeferredImportQueue.enqueue(Repo, :logs, [9, 11], Import.timestamps())
+
+      assert {:ok, %{"logs" => [_]}} = EthRPC.eth_get_transaction_receipt(to_string(transaction.hash))
+
+      DeferredImportQueue.enqueue(Repo, :logs, [10], Import.timestamps())
+
+      assert {:error, %{code: -32000, message: "Some logs within this block range have not yet been processed"}} =
+               EthRPC.eth_get_transaction_receipt(to_string(transaction.hash))
     end
   end
 

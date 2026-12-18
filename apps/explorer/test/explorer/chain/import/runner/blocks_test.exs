@@ -11,11 +11,12 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
 
   alias Ecto.Multi
   alias Explorer.Chain.Import.Runner.{Blocks, Transactions}
+  alias Explorer.Chain.Import.WriteLock
   alias Explorer.Chain.InternalTransaction.DeleteQueue, as: InternalTransactionDeleteQueue
   alias Explorer.Chain.{Address, Block, SmartContract, Token, TokenTransfer, Transaction, Wei}
   alias Explorer.Chain.Cache.BlockNumber
   alias Explorer.{Chain, Repo}
-  alias Explorer.Utility.{CountersRefetchBlock, MissingBlockRange}
+  alias Explorer.Utility.{CountersRefetchBlock, DeferredImportQueue, MissingBlockRange}
 
   describe "run/1" do
     setup do
@@ -682,6 +683,30 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
       assert %{block_hash: nil, type: 2} = pending_transaction = Repo.get_by(Transaction, hash: transaction_hash)
       assert Decimal.eq?(pending_transaction.max_priority_fee_per_gas.value, max_priority_fee_per_gas.value)
       assert Decimal.eq?(pending_transaction.max_fee_per_gas.value, max_fee_per_gas.value)
+    end
+
+    # The test must not touch the `logs` table before `with_table_locked/2`
+    test "the heights of the blocks which lost consensus are queued instead of deleting logs while the logs table is locked",
+         %{consensus_block: %{number: block_number, hash: new_block_hash} = block, options: options} do
+      initial_config = Application.get_env(:explorer, WriteLock) || []
+      Application.put_env(:explorer, WriteLock, Keyword.merge(initial_config, lock_timeout: 100))
+      :persistent_term.erase({WriteLock, "logs"})
+
+      on_exit(fn ->
+        Application.put_env(:explorer, WriteLock, initial_config)
+        :persistent_term.erase({WriteLock, "logs"})
+      end)
+
+      %Block{hash: old_block_hash} = insert(:block, number: block_number, consensus: true)
+
+      with_table_locked("logs", fn ->
+        assert {:ok, %{lose_consensus: [{^block_number, ^old_block_hash}], delete_logs: []}} =
+                 run_block_consensus_change(block, true, options)
+      end)
+
+      assert [%DeferredImportQueue{block_number: ^block_number, kind: :logs}] = Repo.all(DeferredImportQueue)
+      assert %Block{consensus: false} = Repo.get(Block, old_block_hash)
+      assert %Block{consensus: true} = Repo.get(Block, new_block_hash)
     end
 
     # Regression test for https://github.com/poanetwork/blockscout/issues/1644

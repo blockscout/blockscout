@@ -14,6 +14,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
     Helper,
     InternalTransactionsPendingStatusHelper,
     InternalTransactionView,
+    LogsPendingStatusHelper,
     TokenTransferView,
     TokenView
   }
@@ -208,9 +209,10 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
         end),
       "next_page_params" => next_page_params
     }
+    |> put_logs_pending_status(Map.get(assigns, :pending_status?, false))
   end
 
-  def render("logs.json", %{logs: logs, next_page_params: next_page_params}) do
+  def render("logs.json", %{logs: logs, next_page_params: next_page_params} = assigns) do
     decoded_logs = decode_logs(logs, false)
 
     %{
@@ -222,6 +224,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
         end),
       "next_page_params" => next_page_params
     }
+    |> put_logs_pending_status(Map.get(assigns, :pending_status?, false))
   end
 
   def render("state_changes.json", %{state_changes: state_changes, next_page_params: next_page_params}) do
@@ -284,6 +287,14 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
   end
 
   defp put_pending_status(response, _) do
+    Map.put(response, "meta", %{"status" => 1, "message" => nil})
+  end
+
+  defp put_logs_pending_status(response, true) do
+    Map.put(response, "meta", %{"status" => 2, "message" => LogsPendingStatusHelper.pending_message()})
+  end
+
+  defp put_logs_pending_status(response, _) do
     Map.put(response, "meta", %{"status" => 1, "message" => nil})
   end
 

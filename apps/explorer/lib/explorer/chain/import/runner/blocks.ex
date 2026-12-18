@@ -37,17 +37,17 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
   alias Explorer.Chain.Import.Runner
   alias Explorer.Chain.Import.Runner.Address.CurrentTokenBalances
   alias Explorer.Chain.Import.Runner.{Addresses, TokenInstances, Tokens}
+  alias Explorer.Chain.Import.WriteLock
   alias Explorer.Chain.InternalTransaction.DeleteQueue, as: InternalTransactionDeleteQueue
   alias Explorer.Chain.Zilliqa.Zrc2.TokenTransfer, as: Zrc2TokenTransfer
   alias Explorer.Prometheus.Instrumenter
   alias Explorer.Repo, as: ExplorerRepo
-  alias Explorer.Utility.{CountersRefetchBlock, MissingBlockRange}
+  alias Explorer.Utility.{CountersRefetchBlock, DeferredImportQueue, MissingBlockRange}
 
   alias Explorer.Chain.Celo.AggregatedElectionReward, as: CeloAggregatedElectionReward
   alias Explorer.Chain.Celo.ElectionReward, as: CeloElectionReward
   alias Explorer.Chain.Celo.Epoch, as: CeloEpoch
   alias Explorer.Chain.Celo.EpochReward, as: CeloEpochReward
-  alias Explorer.Utility.LogHelper
 
   @behaviour Runner
 
@@ -1277,36 +1277,27 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
 
   defp delete_logs(_, [], _), do: {:ok, []}
 
-  defp delete_logs(repo, non_consensus_blocks, %{timeout: timeout}) do
+  # While the `logs` table is locked by a conflicting lock (e.g. `VACUUM FULL`),
+  # the logs are not deleted: the heights are queued instead, and
+  # `Indexer.Fetcher.DeferredImportQueue` replaces their logs with the logs of
+  # the consensus blocks later.
+  defp delete_logs(repo, non_consensus_blocks, %{timeout: timeout, timestamps: timestamps}) do
     non_consensus_block_numbers = Enum.map(non_consensus_blocks, fn {number, _hash} -> number end)
 
-    ordered_query =
-      Log
-      |> where([l], l.block_number in ^non_consensus_block_numbers)
-      |> select([l], select_ctid(l))
-      |> then(fn query ->
-        if LogHelper.primary_key_updated?() do
-          order_by(query, [l], [l.transaction_index, l.index, l.block_number])
-        else
-          order_by(query, [l], [l.transaction_hash, l.index, l.block_hash])
-        end
-      end)
-      |> lock("FOR UPDATE")
+    case WriteLock.acquire(repo, Log) do
+      :ok ->
+        query = Log.delete_by_block_numbers_query(non_consensus_block_numbers)
+        {_count, deleted_logs} = repo.delete_all(query, timeout: timeout)
 
-    query =
-      from(l in Log,
-        inner_join: ordered_log in subquery(ordered_query),
-        on: join_on_ctid(l, ordered_log)
-      )
+        {:ok, deleted_logs}
 
-    try do
-      {_count, deleted_logs} = repo.delete_all(query, timeout: timeout)
-
-      {:ok, deleted_logs}
-    rescue
-      postgrex_error in Postgrex.Error ->
-        {:error, %{exception: postgrex_error, block_numbers: non_consensus_block_numbers}}
+      :locked ->
+        :ok = DeferredImportQueue.enqueue(repo, :logs, non_consensus_block_numbers, timestamps)
+        {:ok, []}
     end
+  rescue
+    postgrex_error in Postgrex.Error ->
+      {:error, %{exception: postgrex_error, block_numbers: Enum.map(non_consensus_blocks, &elem(&1, 0))}}
   end
 
   defp update_token_instances_owner(_, [], _), do: {:ok, []}

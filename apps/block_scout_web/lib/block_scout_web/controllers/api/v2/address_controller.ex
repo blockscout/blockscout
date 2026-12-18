@@ -43,6 +43,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     Ethereum.DepositController,
     Ethereum.DepositView,
     InternalTransactionsPendingStatusHelper,
+    LogsPendingStatusHelper,
     TransactionView,
     WithdrawalView
   }
@@ -747,6 +748,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
         {"Event logs for the specified address, with pagination.", "application/json",
          paginated_response(
            items: Schemas.Log,
+           include_pending_status?: true,
            next_page_params_example: %{"block_number" => 22_546_398, "index" => 268}
          )},
       unprocessable_entity: JsonErrorResponse.response(),
@@ -783,6 +785,8 @@ defmodule BlockScoutWeb.API.V2.AddressController do
             |> Keyword.merge(@api_true)
             |> Keyword.put(:topic, topic)
 
+          highest_pending_block_number = LogsPendingStatusHelper.highest_pending_block_number(options[:paging_options])
+
           results_plus_one = Chain.address_to_logs(address_hash, false, options)
 
           {logs, next_page_params} = paginate_list(results_plus_one, params, options[:paging_options])
@@ -792,7 +796,9 @@ defmodule BlockScoutWeb.API.V2.AddressController do
           |> put_view(TransactionView)
           |> render(:logs, %{
             logs: logs |> maybe_preload_ens_and_metadata(),
-            next_page_params: next_page_params
+            next_page_params: next_page_params,
+            pending_status?:
+              LogsPendingStatusHelper.address_logs_pending?(highest_pending_block_number, logs, next_page_params)
           })
 
         _ ->
@@ -801,7 +807,8 @@ defmodule BlockScoutWeb.API.V2.AddressController do
           |> put_view(TransactionView)
           |> render(:logs, %{
             logs: [],
-            next_page_params: nil
+            next_page_params: nil,
+            pending_status?: false
           })
       end
     end

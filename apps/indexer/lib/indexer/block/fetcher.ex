@@ -1040,8 +1040,13 @@ defmodule Indexer.Block.Fetcher do
     ArbitrumMessagesToL2Matcher.async_discover_match(transactions_with_messages_from_l1)
   end
 
-  # workaround for cases when RPC send logs with same index within one block
-  defp maybe_set_new_log_index(logs) do
+  @doc """
+  Re-numbers the logs of a block when the RPC node returns several logs with
+  the same index within the block (a workaround for buggy nodes). The logs of
+  the other blocks are returned as is.
+  """
+  @spec maybe_set_new_log_index([map()]) :: [map()]
+  def maybe_set_new_log_index(logs) do
     logs
     |> Enum.group_by(& &1.block_hash)
     |> Enum.map(fn {block_hash, logs_per_block} ->
