@@ -33,21 +33,30 @@ jobs:
         with:
           elixir-version: ${{ env.ELIXIR_VERSION }}
           otp-version: ${{ env.OTP_VERSION }}
-      - name: Skip sign-in without credentials
-        if: ${{ !secrets.MOCKATOO_TEST_EMAIL || !secrets.MOCKATOO_TEST_PASSWORD }}
-        run: echo '::notice::MOCKATOO_TEST_EMAIL and MOCKATOO_TEST_PASSWORD are absent; skipping full sign-in.'
+      - name: Check sign-in credentials
+        id: credentials
+        env:
+          MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
+          MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
+        run: |
+          if [ -z "$MOCKATOO_TEST_EMAIL" ] || [ -z "$MOCKATOO_TEST_PASSWORD" ]; then
+            echo '::notice::MOCKATOO_TEST_EMAIL and MOCKATOO_TEST_PASSWORD are absent; skipping full sign-in.'
+            echo available=false >> "$GITHUB_OUTPUT"
+          else
+            echo available=true >> "$GITHUB_OUTPUT"
+          fi
       - name: Install dependencies
-        if: ${{ secrets.MOCKATOO_TEST_EMAIL && secrets.MOCKATOO_TEST_PASSWORD }}
+        if: steps.credentials.outputs.available == 'true'
         run: |
           mix local.hex --force
           mix local.rebar --force
           mix deps.get
           mix deps.compile --skip-umbrella-children
       - name: Install Chromium
-        if: ${{ secrets.MOCKATOO_TEST_EMAIL && secrets.MOCKATOO_TEST_PASSWORD }}
+        if: steps.credentials.outputs.available == 'true'
         run: npx -y playwright@1.55.0 install --with-deps chromium
       - name: Start Blockscout
-        if: ${{ secrets.MOCKATOO_TEST_EMAIL && secrets.MOCKATOO_TEST_PASSWORD }}
+        if: steps.credentials.outputs.available == 'true'
         run: |
           mix ecto.create
           mix ecto.migrate
@@ -67,7 +76,7 @@ jobs:
           ACCOUNT_AUTH0_CLIENT_ID: unused
           ACCOUNT_AUTH0_CLIENT_SECRET: unused
       - name: Run sign-in tests
-        if: ${{ secrets.MOCKATOO_TEST_EMAIL && secrets.MOCKATOO_TEST_PASSWORD }}
+        if: steps.credentials.outputs.available == 'true'
         run: npx -y playwright@1.55.0 test apps/block_scout_web/test/e2e/mockatoo_sign_in.spec.js --workers=1
         env:
           MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
