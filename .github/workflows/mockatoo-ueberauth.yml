@@ -67,7 +67,7 @@ jobs:
           mix ecto.migrate
           cd apps/block_scout_web
           nohup mix phx.server > /tmp/blockscout.log 2>&1 &
-          timeout 120 bash -c 'until curl --fail http://127.0.0.1:4002/; do sleep 2; done'
+          timeout 120 bash -c 'until curl --fail http://127.0.0.1:4002/api/health; do sleep 2; done'
         env:
           PGPASSWORD: postgres
           PGUSER: postgres
