@@ -270,25 +270,6 @@ config :ueberauth, Ueberauth.Strategy.Auth0.OAuth,
 # Configures Ueberauth local settings
 config :ueberauth, Ueberauth, logout_url: "https://#{System.get_env("ACCOUNT_AUTH0_DOMAIN")}/v2/logout"
 
-if config_env() != :prod do
-  mockatoo_url = System.get_env("MOCKATOO_URL", "https://app.mockatoo.globalunderdog.com")
-
-  config :ueberauth, Ueberauth,
-    providers: [
-      auth0: {
-        Ueberauth.Strategy.Github,
-        [callback_path: "/auth/auth0/callback", callback_params: ["path"]]
-      }
-    ]
-
-  config :ueberauth, Ueberauth.Strategy.Github.OAuth,
-    site: mockatoo_url <> "/github/api/v3",
-    authorize_url: mockatoo_url <> "/github/login/oauth/authorize",
-    token_url: mockatoo_url <> "/github/login/oauth/access_token",
-    client_id: "mockatoo",
-    client_secret: "mockatoo-secret"
-end
-
 ########################
 ### Ethereum JSONRPC ###
 ########################
@@ -2064,4 +2045,23 @@ Code.require_file("#{config_env()}.exs", "config/runtime")
 
 for config <- "../apps/*/config/runtime/#{config_env()}.exs" |> Path.expand(__DIR__) |> Path.wildcard() do
   Code.require_file("#{config_env()}.exs", Path.dirname(config))
+end
+
+if config_env() != :prod do
+  mockatoo_url = System.get_env("MOCKATOO_URL", "https://app.mockatoo.globalunderdog.com")
+
+  config :ueberauth, Ueberauth,
+    providers: [
+      auth0: {
+        Ueberauth.Strategy.Github,
+        [callback_path: "/auth/auth0/callback", callback_params: ["path"]]
+      }
+    ]
+
+  config :ueberauth, Ueberauth.Strategy.Github.OAuth,
+    site: mockatoo_url <> "/github/api/v3",
+    authorize_url: mockatoo_url <> "/github/login/oauth/authorize",
+    token_url: mockatoo_url <> "/github/login/oauth/access_token",
+    client_id: "mockatoo",
+    client_secret: "mockatoo-secret"
 end
