@@ -57,6 +57,9 @@ jobs:
           mix local.rebar --force
           mix deps.get
           mix deps.compile --skip-umbrella-children
+      - name: Install Playwright
+        if: steps.credentials.outputs.available == 'true'
+        run: npm install --prefix "$RUNNER_TEMP/playwright" @playwright/test@1.55.0
       - name: Install Chromium
         if: steps.credentials.outputs.available == 'true'
         run: npx -y playwright@1.55.0 install --with-deps chromium
@@ -84,5 +87,6 @@ jobs:
         if: steps.credentials.outputs.available == 'true'
         run: npx -y playwright@1.55.0 test apps/block_scout_web/test/e2e/mockatoo_sign_in.spec.js --workers=1
         env:
+          NODE_PATH: ${{ runner.temp }}/playwright/node_modules
           MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
           MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
