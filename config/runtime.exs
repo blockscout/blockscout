@@ -270,7 +270,7 @@ config :ueberauth, Ueberauth.Strategy.Auth0.OAuth,
 # Configures Ueberauth local settings
 config :ueberauth, Ueberauth, logout_url: "https://#{System.get_env("ACCOUNT_AUTH0_DOMAIN")}/v2/logout"
 
-if System.get_env("NODE_ENV") != "production" do
+if config_env() != :prod do
   mockatoo_url = System.get_env("MOCKATOO_URL", "https://app.mockatoo.globalunderdog.com")
 
   config :ueberauth, Ueberauth,
