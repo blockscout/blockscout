@@ -512,6 +512,47 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
         assert owners(0..12) == Map.merge(owned_by(0..10, confirmation_transaction_hash), owned_by(11..12, nil))
       end
 
+      # The database has two blocks with the number 8: the block of the rollup
+      # chain, and a block that a reorganization of the chain replaced. The
+      # event holds the hash of the replaced block. The discovery does not take
+      # the number from the replaced block. The rollup RPC node does not have
+      # this hash, and the canonical block 8 has a different hash, so the event
+      # is orphaned.
+      test "skips an event with the hash of a replaced rollup block", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        replaced_block = insert(:block, number: 8, consensus: false)
+        replaced_block_hash = to_string(replaced_block.hash)
+        orphaned_transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(replaced_block_hash, orphaned_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @confirmation_l1_block
+            )
+          ],
+          confirmed_states: [build_confirmed_state(orphaned_transaction_hash, replaced_block_hash, 8, 0)]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "is skipped"
+        assert log =~ replaced_block_hash
+        assert log =~ rollup_block_hash(blocks, 8)
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+        assert is_nil(lifecycle_transaction(orphaned_transaction_hash))
+      end
+
       # Each event of the window is orphaned. The window gives no row, and the
       # status of no message changes.
       test "writes no row when all events of the window are orphaned", %{
