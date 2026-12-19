@@ -85,7 +85,8 @@ jobs:
           ACCOUNT_AUTH0_CLIENT_SECRET: unused
       - name: Run sign-in tests
         if: steps.credentials.outputs.available == 'true'
-        run: "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" test apps/block_scout_web/test/e2e/mockatoo_sign_in.spec.js --workers=1
+        run: |
+          "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" test apps/block_scout_web/test/e2e/mockatoo_sign_in.spec.js --workers=1
         env:
           NODE_PATH: ${{ runner.temp }}/playwright/node_modules
           MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
