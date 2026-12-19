@@ -45,6 +45,11 @@ jobs:
           else
             echo available=true >> "$GITHUB_OUTPUT"
           fi
+      - name: Install FFmpeg development libraries
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavdevice-dev
       - name: Install dependencies
         if: steps.credentials.outputs.available == 'true'
         run: |
