@@ -83,6 +83,7 @@ jobs:
           SECRET_KEY_BASE: 27Swe6KtEtM37WyEYRjKWyxYULNtrxlkCEKur4qoV+Lwtk8lafsR16ifz1XBByJ
           ACCOUNT_AUTH0_CLIENT_ID: unused
           ACCOUNT_AUTH0_CLIENT_SECRET: unused
+          ACCOUNT_ENABLED: "true"
       - name: Run sign-in tests
         if: steps.credentials.outputs.available == 'true'
         run: |
