@@ -121,7 +121,7 @@ defmodule BlockScoutWeb.Mixfile do
       # deprecation + `warnings_as_errors`). meck 1.x keeps the same API.
       {:meck, "~> 1.2", override: true, only: [:test], runtime: false},
       {:mock, "~> 0.3.0", only: [:test], runtime: false},
-      {:phoenix, "== 1.6.17"},
+      {:phoenix, "== 1.8.19"},
       {:phoenix_ecto, "~> 4.1"},
       {:phoenix_html, "== 4.4.0"},
       {:phoenix_html_helpers, "~> 1.0"},
