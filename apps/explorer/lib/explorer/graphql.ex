@@ -234,27 +234,15 @@ defmodule Explorer.GraphQL do
   """
   @spec address_to_logs_query(Hash.Address.t(), non_neg_integer(), non_neg_integer()) :: Ecto.Query.t()
   def address_to_logs_query(address_hash, limit, offset) do
-    max_rows = offset + limit
-
-    address_hash
-    |> Log.address_match_union_query(
-      fn address_match_dynamic ->
-        # The block is looked up for each log: with a join, PostgreSQL may walk through `blocks` from the latest one
-        # down to the latest log of the address
-        Log
-        |> where([log], ^address_match_dynamic)
-        |> where(
-          [log],
-          fragment("(SELECT 1 FROM blocks WHERE number = ? AND consensus = true LIMIT 1) IS NOT NULL", log.block_number)
-        )
-      end,
-      fn query ->
-        query
-        |> order_by([log], desc: log.block_number, desc: log.index)
-        |> limit(^max_rows)
-      end
+    Log
+    |> Log.address_match_query(address_hash, @api_true)
+    # The block is looked up for each log: with a join, PostgreSQL may walk through `blocks` from the latest one
+    # down to the latest log of the address
+    |> where(
+      [log],
+      fragment("(SELECT 1 FROM blocks WHERE number = ? AND consensus = true LIMIT 1) IS NOT NULL", log.block_number)
     )
-    # Overrides the outer limit, the branches of the union keep theirs
+    |> order_by([log], desc: log.block_number, desc: log.index)
     |> limit(^limit)
     |> offset(^offset)
   end
@@ -264,16 +252,13 @@ defmodule Explorer.GraphQL do
 
   Orders logs by ascending index. The result has to be passed to `prepare_logs/1`.
 
-  Until the optimized fields migration finishes, logs are joined by the transaction hash. The block number has to
-  match as well: logs left from a block that lost consensus don't belong to the current inclusion of the transaction.
+  Logs are matched by the position of the consensus transaction (see `Explorer.Chain.Log.join_transaction_query/1`),
+  so logs left from a block that lost consensus don't belong to the current inclusion of the transaction.
   """
   @spec transaction_to_logs_query(Transaction.t()) :: Ecto.Query.t()
   def transaction_to_logs_query(%Transaction{hash: hash}) do
     Log.join_transaction_query()
-    |> where(
-      [log, transaction: transaction],
-      transaction.hash == ^hash and log.block_number == transaction.block_number
-    )
+    |> where([transaction: transaction], transaction.hash == ^hash)
     |> order_by([log], asc: log.index)
   end
 
