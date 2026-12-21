@@ -9,7 +9,8 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
 
   alias BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation
   alias Explorer.Chain.{Address, Transaction, UserOperation}
-  alias Explorer.Repo
+  alias Explorer.{Repo, TestHelper}
+  alias Explorer.SmartContract.SigProviderInterface
   alias Plug.Conn
 
   # set(uint256) of SimpleStorage, the ABI of the `:smart_contract` and `:contract_method` factories
@@ -312,6 +313,86 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
                cached_result
 
       assert %{"type" => "address", "value" => %{"public_tags" => [%{label: "template"}]}} = address_variable
+    end
+
+    test "returns the cached summaries and marks the others when their request bodies are not built in time", %{
+      bypass: bypass
+    } do
+      original_sig_provider_config = Application.get_env(:explorer, SigProviderInterface)
+
+      # Sig-provider accepts the connection and never answers
+      {:ok, sig_provider_socket} = :gen_tcp.listen(0, [:binary, active: false])
+      {:ok, sig_provider_port} = :inet.port(sig_provider_socket)
+
+      Application.put_env(:explorer, SigProviderInterface,
+        enabled: true,
+        service_url: "http://localhost:#{sig_provider_port}"
+      )
+
+      Application.put_env(
+        :block_scout_web,
+        TransactionInterpretation,
+        Keyword.merge(Application.get_env(:block_scout_web, TransactionInterpretation), batch_bodies_timeout: 500)
+      )
+
+      on_exit(fn -> Application.put_env(:explorer, SigProviderInterface, original_sig_provider_config) end)
+
+      cached_transaction = :transaction |> insert() |> with_block(status: :ok)
+      transaction = :transaction |> insert() |> with_block(status: :ok)
+
+      # the database doesn't know the event, so it is sent to Sig-provider
+      insert(:log,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        transaction: transaction,
+        transaction_index: transaction.index,
+        first_topic: TestHelper.topic("0x0000000000000000000000000000000000000000000000000000000000005d19"),
+        address: insert(:address)
+      )
+
+      summary = summary(%{})
+
+      Bypass.expect_once(bypass, "POST", "/cache/batch", fn conn ->
+        Conn.resp(conn, 200, Jason.encode!([summary, @cache_miss]))
+      end)
+
+      # a request to the summary batch endpoint would fail the test
+      log =
+        capture_log(fn ->
+          assert TransactionInterpretation.interpret_batch([cached_transaction, transaction]) ==
+                   %{cached_transaction.hash => summary, transaction.hash => :timeout}
+        end)
+
+      assert log =~ "[error]"
+      assert log =~ "Request bodies of 1 transactions and 0 user operations"
+    end
+
+    test "marks the transactions when the service doesn't respond in time" do
+      # the service accepts the connections and never answers
+      {:ok, service_socket} = :gen_tcp.listen(0, [:binary, active: false])
+      {:ok, service_port} = :inet.port(service_socket)
+
+      Application.put_env(
+        :block_scout_web,
+        TransactionInterpretation,
+        Keyword.merge(Application.get_env(:block_scout_web, TransactionInterpretation),
+          service_url: "http://localhost:#{service_port}",
+          batch_post_timeout: 100
+        )
+      )
+
+      transaction = :transaction |> insert() |> with_block(status: :ok)
+
+      # the cache read times out too, after 2 s
+      log =
+        capture_log(fn ->
+          assert TransactionInterpretation.interpret_batch([transaction]) == %{transaction.hash => :timeout}
+        end)
+
+      assert log =~ "[warning]"
+      assert log =~ "/cache/batch{:error, :timeout}"
+      assert log =~ "[error]"
+      assert log =~ "/transactions/summary/batch{:error, :timeout}"
     end
 
     test "sends no transactions when all their summaries are cached", %{bypass: bypass} do

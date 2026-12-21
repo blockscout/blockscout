@@ -260,11 +260,10 @@ defmodule BlockScoutWeb.API.V2.AddressView do
        when type in [:transaction, :safe_transaction] do
     token_transfers = Map.get(nested_token_transfers, transaction["hash"], [])
 
-    %{
-      "type" => to_string(type),
-      "transaction" => Map.merge(transaction, token_transfers_preview(token_transfers)),
-      "summary" => Map.get(summaries, transaction["hash"])
-    }
+    Map.merge(
+      %{"type" => to_string(type), "transaction" => Map.merge(transaction, token_transfers_preview(token_transfers))},
+      prepare_activity_summary(summaries, transaction["hash"])
+    )
   end
 
   defp prepare_activity_item(
@@ -278,11 +277,8 @@ defmodule BlockScoutWeb.API.V2.AddressView do
     |> Map.get(user_operation.transaction_hash, [])
     |> Enum.filter(&(&1["log_index"] in log_indexes))
     |> token_transfers_preview()
-    |> Map.merge(%{
-      "type" => "user_operation",
-      "user_operation" => prepared_user_operation,
-      "summary" => Map.get(summaries, user_operation.hash)
-    })
+    |> Map.merge(%{"type" => "user_operation", "user_operation" => prepared_user_operation})
+    |> Map.merge(prepare_activity_summary(summaries, user_operation.hash))
   end
 
   defp prepare_activity_item({:coin_transfer, transaction}, _summaries, _nested_token_transfers) do
@@ -298,6 +294,15 @@ defmodule BlockScoutWeb.API.V2.AddressView do
       "type" => "internal_transaction",
       "internal_transaction" => InternalTransactionView.prepare_internal_transaction(internal_transaction)
     }
+  end
+
+  # The summary is `:timeout` when it couldn't be prepared or interpreted in
+  # time, see `TransactionInterpretation.interpret_batch/1`.
+  defp prepare_activity_summary(summaries, hash) do
+    case Map.get(summaries, hash) do
+      :timeout -> %{"summary" => nil, "summary_timed_out" => true}
+      summary -> %{"summary" => summary, "summary_timed_out" => false}
+    end
   end
 
   defp token_transfers_preview(token_transfers) do

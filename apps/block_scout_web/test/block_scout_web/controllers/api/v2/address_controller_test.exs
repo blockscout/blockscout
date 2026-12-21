@@ -36,6 +36,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
   import Ecto.Query, only: [from: 2]
   import Explorer.Chain, only: [hash_to_lower_case_string: 1]
+  import ExUnit.CaptureLog, only: [capture_log: 1]
   import Mox
 
   @first_topic_hex_string_1 "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65"
@@ -2989,7 +2990,12 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                  "type" => "internal_transaction",
                  "internal_transaction" => %{"transaction_hash" => ^transfers_transaction_hash}
                },
-               %{"type" => "transaction", "transaction" => %{"hash" => ^sent_transaction_hash}, "summary" => ^summary}
+               %{
+                 "type" => "transaction",
+                 "transaction" => %{"hash" => ^sent_transaction_hash},
+                 "summary" => ^summary,
+                 "summary_timed_out" => false
+               }
              ] = items
     end
 
@@ -3316,6 +3322,68 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
         assert %{"items" => [%{"type" => "transaction", "summary" => nil}], "next_page_params" => nil} =
                  json_response(request, 200)
       end
+    end
+
+    test "returns null summary marked as timed out when its request is not prepared in time", %{
+      conn: conn,
+      original_config: original_config
+    } do
+      bypass = Bypass.open()
+      original_sig_provider_config = Application.get_env(:explorer, Explorer.SmartContract.SigProviderInterface)
+
+      Application.put_env(
+        :block_scout_web,
+        BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        Keyword.merge(original_config,
+          enabled: true,
+          service_url: "http://localhost:#{bypass.port}",
+          batch_bodies_timeout: 500
+        )
+      )
+
+      # Sig-provider accepts the connection and never answers
+      {:ok, sig_provider_socket} = :gen_tcp.listen(0, [:binary, active: false])
+      {:ok, sig_provider_port} = :inet.port(sig_provider_socket)
+
+      Application.put_env(:explorer, Explorer.SmartContract.SigProviderInterface,
+        enabled: true,
+        service_url: "http://localhost:#{sig_provider_port}"
+      )
+
+      on_exit(fn ->
+        Application.put_env(:explorer, Explorer.SmartContract.SigProviderInterface, original_sig_provider_config)
+      end)
+
+      address = insert(:address)
+
+      transaction =
+        :transaction
+        |> insert(from_address: address)
+        |> with_block(status: :ok)
+
+      # the database doesn't know the event, so it is sent to Sig-provider
+      insert(:log,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        transaction: transaction,
+        transaction_index: transaction.index,
+        first_topic: TestHelper.topic("0x0000000000000000000000000000000000000000000000000000000000005d19"),
+        address: insert(:address)
+      )
+
+      expect_summary_cache_misses(bypass)
+
+      log =
+        capture_log(fn ->
+          request = get(conn, "/api/v2/addresses/#{address.hash}/activity")
+
+          assert %{
+                   "items" => [%{"type" => "transaction", "summary" => nil, "summary_timed_out" => true}],
+                   "next_page_params" => nil
+                 } = json_response(request, 200)
+        end)
+
+      assert log =~ "[error]"
     end
 
     test "requests the summaries without the ENS names of the feed", %{

@@ -47,6 +47,10 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   # Reading the cache is cheap, so it gets less time: without the cached
   # summaries, the transactions are interpreted instead.
   @batch_cache_timeout :timer.seconds(2)
+  # Building the request bodies of a batch took up to 8 s on heavy pages of
+  # eth mainnet (thousands of logs, tens of unknown method ids looked up in
+  # Sig-provider one after another), and has no limit of its own.
+  @batch_bodies_timeout :timer.seconds(15)
   @request_error_msg "Error while sending request to Transaction Interpretation Service"
   @lock_timeout_error_msg "Transaction data is temporarily unavailable"
   @api_true api?: true
@@ -120,14 +124,19 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   The summaries cached by the service are read with one request to its batch
   cache endpoint first; only the other transactions are sent for
   interpretation. If the cache request fails or times out, all the transactions
-  are sent; if the interpretation request fails or times out, only the cached
-  summaries are returned. The request bodies are the same as
+  are sent; if the interpretation request fails, only the cached summaries are
+  returned. The request bodies are the same as
   `get_request_body/1` builds, except that their internal transactions have no
   zero-value calls, and as `get_user_op_request_body/1` builds for user
   operations, but the data for them is fetched for all the transactions and for
   all the user operations at once.
+
+  If the request bodies are not built within 15 seconds, nothing is sent for
+  interpretation. Then, or if the interpretation request times out, the cached
+  summaries are returned, and the other transactions and user operations are
+  mapped to `:timeout`.
   """
-  @spec interpret_batch([Transaction.t() | UserOperation.t()]) :: %{Hash.Full.t() => map()}
+  @spec interpret_batch([Transaction.t() | UserOperation.t()]) :: %{Hash.Full.t() => map() | :timeout}
   def interpret_batch(transactions) do
     with true <- enabled?(),
          [_ | _] = transactions <- Enum.filter(transactions, &success_transaction_or_user_op?/1) do
@@ -135,45 +144,58 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
       # a failed cache read only costs the interpretation of all the transactions
       cached_results =
-        batch_successful_results(cache_batch_url(), transactions, hashes, @batch_cache_timeout, :warning)
+        case batch_successful_results(cache_batch_url(), transactions, hashes, @batch_cache_timeout, :warning) do
+          {:ok, results} -> results
+          {:error, :timeout} -> %{}
+        end
 
       {user_operations, transactions} =
         transactions
         |> Enum.reject(&Map.has_key?(cached_results, &1.hash))
         |> Enum.split_with(&match?(%UserOperation{}, &1))
 
-      {requested_transactions, bodies} =
-        Enum.unzip(batch_request_bodies(transactions) ++ batch_user_operation_request_bodies(user_operations))
+      post_timeout = batch_timeout(:batch_post_timeout, @batch_post_timeout)
 
-      {transaction_hashes, results} =
-        interpret_batch_url()
-        |> batch_successful_results(requested_transactions, bodies, @batch_post_timeout, :error)
-        |> Map.merge(cached_results)
-        |> Enum.unzip()
+      {interpreted_results, timed_out} =
+        with {:ok, {requested_transactions, bodies}} <- batch_request_bodies_in_time(transactions, user_operations),
+             {:ok, results} <-
+               batch_successful_results(interpret_batch_url(), requested_transactions, bodies, post_timeout, :error) do
+          {results, []}
+        else
+          {:error, :timeout} -> {%{}, transactions ++ user_operations}
+        end
+
+      {transaction_hashes, results} = interpreted_results |> Map.merge(cached_results) |> Enum.unzip()
 
       transaction_hashes
       |> Enum.zip(preload_results_template_variables(results))
       |> Map.new()
+      |> Map.merge(Map.new(timed_out, &{&1.hash, :timeout}))
     else
       _ -> %{}
     end
   end
 
   # Sends `items`, one per transaction, to a batch endpoint of the service, which
-  # responds with a result per item. Returns a map from transaction hash to its
-  # result for the successful results. Failures are logged with `log_level`.
-  defp batch_successful_results(_url, [], _items, _timeout, _log_level), do: %{}
+  # responds with a result per item. Returns `{:ok, results}` with a map from
+  # transaction hash to its result for the successful results, or
+  # `{:error, :timeout}` when the service doesn't respond in time. Failures are
+  # logged with `log_level`.
+  defp batch_successful_results(_url, [], _items, _timeout, _log_level), do: {:ok, %{}}
 
   defp batch_successful_results(url, transactions, items, timeout, log_level) do
     with {:ok, results} when is_list(results) <- http_post_batch_request(url, items, timeout, log_level),
          {:same_length, true} <- {:same_length, length(results) == length(transactions)} do
-      transactions
-      |> Enum.zip(results)
-      |> Enum.flat_map(fn
-        {transaction, %{"success" => true} = result} -> [{transaction.hash, result}]
-        _ -> []
-      end)
-      |> Map.new()
+      successful_results =
+        transactions
+        |> Enum.zip(results)
+        |> Enum.flat_map(fn
+          {transaction, %{"success" => true} = result} -> [{transaction.hash, result}]
+          _ -> []
+        end)
+        |> Map.new()
+
+      {:ok, successful_results}
     else
       {:same_length, false} ->
         Logger.log(
@@ -181,10 +203,13 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
           "Transaction Interpretation Service batch response length doesn't match the request length: #{url}"
         )
 
-        %{}
+        {:ok, %{}}
+
+      {:error, :timeout} ->
+        {:error, :timeout}
 
       _ ->
-        %{}
+        {:ok, %{}}
     end
   end
 
@@ -279,6 +304,9 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
   def enabled?, do: check_enabled(:block_scout_web, __MODULE__) == :ok
 
+  # The time limits of the batch summaries can be changed in the config of the module.
+  defp batch_timeout(key, default), do: Application.get_env(:block_scout_web, __MODULE__)[key] || default
+
   defp interpret_url do
     base_url(:block_scout_web, __MODULE__) <> "/transactions/summary"
   end
@@ -303,6 +331,35 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
     with {:ok, logs} <- fetch_logs(transaction) do
       [body] = build_request_bodies([{transaction, token_transfers, internal_transactions, logs}])
       {:ok, body}
+    end
+  end
+
+  # Returns `{:ok, {requested_items, bodies}}` with the request bodies of the
+  # transactions and the user operations, or `{:error, :timeout}` when they are
+  # not built in time. The bodies are not sent half-built: the service caches
+  # the summaries made from them. A query running when the time is out is not
+  # cancelled in the database.
+  defp batch_request_bodies_in_time(transactions, user_operations) do
+    timeout = batch_timeout(:batch_bodies_timeout, @batch_bodies_timeout)
+
+    task =
+      Task.async(fn ->
+        Enum.unzip(batch_request_bodies(transactions) ++ batch_user_operation_request_bodies(user_operations))
+      end)
+
+    case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, requested_items_and_bodies} ->
+        {:ok, requested_items_and_bodies}
+
+      nil ->
+        Logger.error(fn ->
+          [
+            "Request bodies of #{length(transactions)} transactions and #{length(user_operations)} user operations ",
+            "for Transaction Interpretation Service were not built in #{timeout} ms, their summaries are skipped"
+          ]
+        end)
+
+        {:error, :timeout}
     end
   end
 

@@ -9,6 +9,13 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.ActivityItem do
   alias BlockScoutWeb.Schemas.API.V2.Proxy.AccountAbstraction.UserOperationInList
   alias OpenApiSpex.Schema
 
+  @summary_timed_out %Schema{
+    type: :boolean,
+    nullable: false,
+    description:
+      "True when `summary` is null because preparing the data for the transaction interpreter or the interpretation took too long for this response."
+  }
+
   OpenApiSpex.schema(%{
     title: "AddressActivityItem",
     description: "Item of the address activity feed. Structure varies by `type`.",
@@ -25,10 +32,11 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.ActivityItem do
             allOf: [Transaction.Summary],
             nullable: true,
             description:
-              "Human-readable summary of the transaction from the transaction interpreter, in the same format as `/api/v2/transactions/{transaction_hash_param}/summary` returns. Null when the transaction is not successful, or the interpreter is disabled or failed."
-          }
+              "Human-readable summary of the transaction from the transaction interpreter, in the same format as `/api/v2/transactions/{transaction_hash_param}/summary` returns. Null when the transaction is not successful, or the interpreter is disabled or failed, or when `summary_timed_out` is true."
+          },
+          summary_timed_out: @summary_timed_out
         },
-        required: [:type, :transaction, :summary],
+        required: [:type, :transaction, :summary, :summary_timed_out],
         additionalProperties: false
       },
       %Schema{
@@ -42,10 +50,11 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.ActivityItem do
             allOf: [Transaction.Summary],
             nullable: true,
             description:
-              "Human-readable summary of the transaction from the transaction interpreter, in the same format as `/api/v2/transactions/{transaction_hash_param}/summary` returns. Null when the interpreter is disabled or failed."
-          }
+              "Human-readable summary of the transaction from the transaction interpreter, in the same format as `/api/v2/transactions/{transaction_hash_param}/summary` returns. Null when the interpreter is disabled or failed, or when `summary_timed_out` is true."
+          },
+          summary_timed_out: @summary_timed_out
         },
-        required: [:type, :transaction, :summary],
+        required: [:type, :transaction, :summary, :summary_timed_out],
         additionalProperties: false
       },
       %Schema{
@@ -61,10 +70,11 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.ActivityItem do
             allOf: [Transaction.Summary],
             nullable: true,
             description:
-              "Human-readable summary of the user operation from the transaction interpreter, in the same format as `/api/v2/proxy/account-abstraction/operations/{operation_hash_param}/summary` returns. Null when the user operation failed, or the interpreter is disabled or failed."
-          }
+              "Human-readable summary of the user operation from the transaction interpreter, in the same format as `/api/v2/proxy/account-abstraction/operations/{operation_hash_param}/summary` returns. Null when the user operation failed, or the interpreter is disabled or failed, or when `summary_timed_out` is true."
+          },
+          summary_timed_out: @summary_timed_out
         },
-        required: [:type, :user_operation, :token_transfers, :token_transfers_overflow, :summary],
+        required: [:type, :user_operation, :token_transfers, :token_transfers_overflow, :summary, :summary_timed_out],
         additionalProperties: false
       },
       %Schema{
