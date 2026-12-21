@@ -284,6 +284,8 @@ defmodule Explorer.EthRPCTest do
       assert [rendered_log] = receipt["logs"]
       assert to_string(rendered_log["address"]) == @log_address_hash_string
       assert rendered_log["data"] == log.compressed_data
+      assert rendered_log["blockHash"] == transaction.block_hash
+      assert rendered_log["transactionHash"] == transaction.hash
 
       assert Enum.map(rendered_log["topics"], &to_string/1) == [
                @first_topic_hex_string,

@@ -84,7 +84,7 @@ defmodule Explorer.Utility.VersionUpgrade do
       ]
     },
     %{
-      since: "13.0.0",
+      since: "12.3.0",
       min_from: "12.0.0",
       required_completed_migrations: [
         FillLogsOptimizedFields.migration_name(),

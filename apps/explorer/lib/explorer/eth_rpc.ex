@@ -1188,11 +1188,11 @@ defmodule Explorer.EthRPC do
     logs =
       transaction
       |> Log.fetch_logs_by_transaction(api?: true)
-      |> Log.preload_block()
-      |> Log.preload_transaction()
-      |> Log.preload_address()
+      |> Log.preload_block(Repo.replica())
+      |> Log.preload_transaction([], Repo.replica())
+      |> Log.preload_address([api?: true], Repo.replica())
       |> Log.prepare_data()
-      |> Log.prepare_first_topic()
+      |> Log.prepare_first_topic(api?: true)
 
     props =
       %{
