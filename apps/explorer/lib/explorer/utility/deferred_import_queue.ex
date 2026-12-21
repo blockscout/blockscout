@@ -20,7 +20,8 @@ defmodule Explorer.Utility.DeferredImportQueue do
     imported at this height. The rows are added in the transaction of the logs
     import, so the derivation is retried until it succeeds.
 
-  `kind` is stored as a string, so a new kind needs no migration.
+  `kind` is stored as the Postgres enum `deferred_import_queue_kind`, so a new
+  kind needs a migration adding its value to the type.
   """
 
   use Explorer.Schema

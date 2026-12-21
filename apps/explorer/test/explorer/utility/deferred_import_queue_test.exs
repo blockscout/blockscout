@@ -44,8 +44,7 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
 
     test "the rows of other kinds are not visible for :logs" do
       DeferredImportQueue.enqueue(Repo, :logs, [10], timestamps(DateTime.utc_now()))
-      insert_raw_row(10, "other")
-      insert_raw_row(20, "other")
+      DeferredImportQueue.enqueue(Repo, :zilliqa_zrc2_tokens, [10, 20], timestamps(DateTime.utc_now()))
 
       insert(:block, number: 10, consensus: true)
       insert(:block, number: 20, consensus: true)
@@ -59,8 +58,16 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
 
       assert DeferredImportQueue.stats(:logs) == {0, nil}
 
-      assert %Postgrex.Result{rows: [[10, "other"], [20, "other"]]} =
+      assert %Postgrex.Result{rows: [[10, "zilliqa_zrc2_tokens"], [20, "zilliqa_zrc2_tokens"]]} =
                Repo.query!("SELECT block_number, kind FROM deferred_import_queue ORDER BY block_number")
+    end
+
+    test "only the known kinds can be stored" do
+      assert_raise Postgrex.Error, ~r/invalid input value for enum deferred_import_queue_kind/, fn ->
+        Repo.query!(
+          "INSERT INTO deferred_import_queue (block_number, kind, inserted_at, updated_at) VALUES (10, 'other', now(), now())"
+        )
+      end
     end
   end
 
@@ -141,11 +148,4 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
   end
 
   defp timestamps(datetime), do: %{inserted_at: datetime, updated_at: datetime}
-
-  defp insert_raw_row(block_number, kind) do
-    Repo.query!(
-      "INSERT INTO deferred_import_queue (block_number, kind, inserted_at, updated_at) VALUES ($1, $2, now(), now())",
-      [block_number, kind]
-    )
-  end
 end

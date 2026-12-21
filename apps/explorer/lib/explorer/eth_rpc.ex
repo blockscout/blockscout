@@ -4,6 +4,7 @@ defmodule Explorer.EthRPC do
   Ethereum JSON RPC methods logic implementation.
   """
 
+  import Ecto.Query, only: [from: 2]
   import EthereumJSONRPC, only: [quantity_to_integer: 1]
   import Explorer.EthRpcHelper
 
@@ -1198,6 +1199,8 @@ defmodule Explorer.EthRPC do
     end
   end
 
+  defp render_transaction_receipt(%Transaction{block_hash: nil}), do: {:ok, nil}
+
   # The `logs` and `logsBloom` of the receipt are built from the logs of the
   # transaction, so they would be incomplete while the logs of its block are
   # deferred.
@@ -1240,11 +1243,21 @@ defmodule Explorer.EthRPC do
     end
   end
 
-  # A pending transaction has no block, so it has no deferred logs.
-  defp check_transaction_logs_processed(%Transaction{block_number: nil}), do: :ok
-
   defp check_transaction_logs_processed(%Transaction{block_number: block_number}),
     do: check_logs_processed(block_number, block_number)
+
+  # Only the logs of the current block of the transaction are taken: the logs of
+  # a block that lost consensus are not deleted while the `logs` table is locked
+  # (see `Explorer.Utility.DeferredImportQueue`), and the association joins them
+  # by the transaction hash.
+  defp transaction_logs(%Transaction{block_number: block_number} = transaction) do
+    %Transaction{logs: logs} =
+      Chain.select_repo(api?: true).preload(transaction,
+        logs: from(log in Log, where: log.block_number == ^block_number)
+      )
+
+    logs
+  end
 
   defp maybe_add_eip_1559_fields(props, %Transaction{
          max_fee_per_gas: max_fee_per_gas,

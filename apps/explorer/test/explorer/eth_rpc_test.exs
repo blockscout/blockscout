@@ -358,6 +358,29 @@ defmodule Explorer.EthRPCTest do
       assert {:ok, %{"logs" => []}} = EthRPC.eth_get_transaction_receipt(to_string(non_consensus_transaction.hash))
       assert {:ok, %{"logs" => [_log]}} = EthRPC.eth_get_transaction_receipt(to_string(transaction.hash))
     end
+
+    test "renders only the logs of the current block of the transaction" do
+      # a block that lost consensus while the `logs` table was locked keeps its logs
+      old_block = insert(:block, consensus: false)
+
+      # the transaction is included again in another block
+      transaction = :transaction |> insert() |> with_block(index: 0)
+      insert(:log, transaction: transaction, block: transaction.block, block_number: transaction.block_number, index: 1)
+      insert(:log, transaction: transaction, block: old_block, block_number: old_block.number, index: 0)
+
+      assert {:ok, %{"logs" => [%{"logIndex" => "0x1"}]}} =
+               EthRPC.eth_get_transaction_receipt(to_string(transaction.hash))
+    end
+
+    test "returns no receipt for a transaction without a block" do
+      old_block = insert(:block, consensus: false)
+
+      # the transaction is dropped from its block, which keeps its logs
+      transaction = insert(:transaction)
+      insert(:log, transaction: transaction, block: old_block, block_number: old_block.number, transaction_index: 0)
+
+      assert {:ok, nil} = EthRPC.eth_get_transaction_receipt(to_string(transaction.hash))
+    end
   end
 
   defp set_extended_proxy_methods_enabled(value) do

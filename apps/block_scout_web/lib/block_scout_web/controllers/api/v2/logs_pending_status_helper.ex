@@ -24,7 +24,9 @@ defmodule BlockScoutWeb.API.V2.LogsPendingStatusHelper do
 
   @doc """
   Checks whether the logs of the block of a transaction are not yet processed.
-  A pending transaction (without a block) has no deferred logs.
+  A transaction without a block (pending, or dropped from its block by a reorg)
+  has no logs, see `Explorer.Chain.transaction_to_logs/2`, so it has no deferred
+  logs either.
   """
   @spec transaction_logs_pending?(non_neg_integer() | nil) :: boolean()
   def transaction_logs_pending?(nil), do: false

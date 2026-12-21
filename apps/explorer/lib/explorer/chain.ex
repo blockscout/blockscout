@@ -1992,6 +1992,13 @@ defmodule Explorer.Chain do
   @doc """
   Finds all `t:Explorer.Chain.Log.t/0`s for `t:Explorer.Chain.Transaction.t/0`.
 
+  Only the logs of the current block of the transaction are returned, so a
+  transaction without a block (pending, or dropped from its block by a reorg)
+  has no logs. The logs of a block that lost consensus are not deleted while the
+  `logs` table is locked (see `Explorer.Utility.DeferredImportQueue`), and the
+  logs not processed by the optimized fields migration are joined by the
+  transaction hash, which would attach them to the transaction.
+
   ## Options
 
     * `:necessity_by_association` - use to load `t:association/0` as `:required` or `:optional`.  If an association is
@@ -2008,7 +2015,7 @@ defmodule Explorer.Chain do
     transaction_preloads = Keyword.get(options, :transaction_preloads, [])
 
     Log.join_transaction_query()
-    |> where([_, transaction], transaction.hash == ^transaction_hash)
+    |> where([log, transaction], transaction.hash == ^transaction_hash and log.block_number == transaction.block_number)
     |> page_transaction_logs(paging_options)
     |> limit(^paging_options.page_size)
     |> order_by([log], asc: log.index)
