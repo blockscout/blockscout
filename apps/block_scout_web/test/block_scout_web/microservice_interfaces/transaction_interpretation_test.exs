@@ -158,6 +158,36 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
       assert [%{"label" => _}] = verified_contract_call_body["data"]["from"]["public_tags"]
     end
 
+    test "takes the same number of queries whatever the number of the called methods and contracts", %{
+      bypass: bypass
+    } do
+      expect_cache_misses(bypass)
+      Bypass.expect(bypass, "POST", "/transactions/summary/batch", &Conn.resp(&1, 500, ""))
+
+      [one_count, many_count] =
+        for count <- [1, 5] do
+          transactions =
+            1..count
+            |> Enum.flat_map(fn index ->
+              verified_contract = Repo.get!(Address, insert(:smart_contract).address_hash)
+
+              [
+                :transaction |> insert(to_address: verified_contract, input: @set_input) |> with_block(status: :ok),
+                :transaction
+                |> insert(to_address: insert(:contract_address), input: unknown_method_input(index))
+                |> with_block(status: :ok)
+              ]
+            end)
+            |> Enum.map(&Repo.get!(Transaction, &1.hash))
+            |> Repo.preload(to_address: proxy_implementations_association())
+
+          count_queries(fn -> TransactionInterpretation.interpret_batch(transactions) end)
+        end
+
+      assert one_count > 0
+      assert many_count == one_count
+    end
+
     test "skips the zero-value calls, which the single transaction summary keeps", %{bypass: bypass} do
       transaction = :transaction |> insert() |> with_block(status: :ok)
 
@@ -443,21 +473,20 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
     end
 
     test "take the same number of queries whatever their number", %{bypass: bypass} do
-      insert(:contract_method)
       expect_cache_misses(bypass)
       Bypass.expect(bypass, "POST", "/transactions/summary/batch", &Conn.resp(&1, 500, ""))
 
       [one_count, many_count] =
         for count <- [1, 5] do
           user_operations =
-            for _ <- 1..count do
+            for index <- 1..count do
               bundle = :transaction |> insert() |> with_block(status: :ok)
               insert_logs_and_token_transfers(bundle, 0..1)
               target = insert(:contract_address)
 
               user_operation =
                 insert_user_operation(bundle,
-                  call_data: execute_call_data(target.hash, @set_input),
+                  call_data: execute_call_data(target.hash, unknown_method_input(index)),
                   user_logs_count: 2
                 )
 
@@ -507,6 +536,10 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
       )
     end
   end
+
+  # a call of a method without a known ABI, a different one for each index
+  defp unknown_method_input(index),
+    do: "0x" <> String.pad_leading(Integer.to_string(index, 16), 8, "0") <> String.duplicate("0", 64)
 
   # the call data of `execute(address,uint256,bytes)`
   defp execute_call_data(target_hash, "0x" <> call_data) do

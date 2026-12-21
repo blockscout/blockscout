@@ -20,8 +20,8 @@ defmodule Explorer.Chain.UserOperation do
 
   # The methods of the accounts that make a call, the same ones `user-ops-indexer`
   # decodes: `EXECUTE_SELECTORS` in `user-ops-indexer-logic/src/indexer/common.rs`
-  # of `blockscout-rs`. The first parameters of all of them are the target, the
-  # value and the call data of the call.
+  # of `blockscout-rs`, as of its commit `87d8762064`. The first parameters of all
+  # of them are the target, the value and the call data of the call.
   @execute_method_ids for signature <- [
                             "execute(address,uint256,bytes,uint8)",
                             "execute(address,uint256,bytes)",
@@ -106,6 +106,9 @@ defmodule Explorer.Chain.UserOperation do
 
   @doc """
   Converts `t:Explorer.Chain.UserOperation.t/0` `hash` to the `t:Explorer.Chain.UserOperation.t/0` with that `hash`.
+
+  Only `hash`, `block_number` and `block_hash` are loaded: the search needs no
+  more, and they are in the table of any `user-ops-indexer` version.
   """
   @spec hash_to_user_operation(Hash.Full.t(), [api?]) ::
           {:ok, __MODULE__.t()} | {:error, :not_found}
@@ -113,6 +116,7 @@ defmodule Explorer.Chain.UserOperation do
       when is_list(options) do
     __MODULE__
     |> where(hash: ^hash)
+    |> select([operation], struct(operation, [:hash, :block_number, :block_hash]))
     |> Chain.select_repo(options).one()
     |> case do
       nil ->

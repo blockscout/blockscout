@@ -1,6 +1,9 @@
 defmodule Explorer.Chain.Address.ActivityTest do
   use Explorer.DataCase
 
+  use Utils.CompileTimeEnvHelper,
+    chain_identity: [:explorer, :chain_identity]
+
   import ExUnit.CaptureLog
   import Explorer.Chain.UserOperationHelper
 
@@ -97,6 +100,43 @@ defmodule Explorer.Chain.Address.ActivityTest do
                 {:internal_transaction, %InternalTransaction{transaction_hash: ^transaction_hash, index: 2}},
                 {:transaction, %Transaction{hash: ^failed_sent_transaction_hash}}
               ], nil} = Activity.address_to_activity(address.hash)
+    end
+
+    test "skips delegate calls, which only copy the value of the parent call" do
+      safe = insert(:address)
+      other_address = insert(:address)
+
+      # a Safe proxy runs the code of its singleton with a delegate call
+      top_up = insert_transaction(2, from_address: other_address, to_address: safe, value: 5)
+
+      insert_internal_transaction(top_up, 1,
+        from_address: safe,
+        to_address: insert(:address),
+        value: 5,
+        call_type: :delegatecall
+      )
+
+      transaction = insert_transaction(1, from_address: other_address, to_address: insert(:address), value: 0)
+
+      insert_internal_transaction(transaction, 1,
+        from_address: other_address,
+        to_address: safe,
+        call_type: nil,
+        call_type_enum: :delegatecall
+      )
+
+      # has no call type
+      insert(:internal_transaction_selfdestruct,
+        transaction: transaction,
+        index: 2,
+        block_number: transaction.block_number,
+        transaction_index: transaction.index,
+        from_address: other_address,
+        to_address: safe,
+        value: 1
+      )
+
+      assert [{:coin_transfer, 2}, {:internal_transaction, 1}] == types_and_blocks(safe.hash, safe_account?: true)
     end
 
     test "returns a transfer to self once" do
@@ -230,6 +270,55 @@ defmodule Explorer.Chain.Address.ActivityTest do
                Enum.map(items, fn {:token_transfer, token_transfer} ->
                  {token_transfer.block_number, token_transfer.index_in_batch}
                end)
+    end
+
+    # the primary key of the token transfers of Celo has no transaction hash
+    if @chain_identity != {:optimism, :celo} do
+      test "pages through ERC-1155 batches of the same log index in different transactions of a block" do
+        address = insert(:address)
+        other_address = insert(:address)
+        block = insert(:block, number: 1)
+
+        for index <- 0..1 do
+          :transaction
+          |> insert(from_address: other_address, to_address: insert(:address), value: 0)
+          |> with_block(block, index: index, status: :ok)
+          |> insert_batch_token_transfer(0, to_address: address, token_ids: [1, 2, 3], amounts: [10, 20, 30])
+        end
+
+        for page_size <- 1..4 do
+          assert [{1, 0}, {1, 1}, {1, 2}, {0, 0}, {0, 1}, {0, 2}] ==
+                   address.hash
+                   |> fetch_all_pages(page_size, nil)
+                   |> Enum.map(fn {:token_transfer, token_transfer} ->
+                     {token_transfer.transaction.index, token_transfer.index_in_batch}
+                   end),
+                 "page size #{page_size}"
+        end
+      end
+    end
+
+    if @chain_identity == {:optimism, :celo} do
+      test "skips the epoch transfers, which have no transaction, scanning them within the scan limit" do
+        address = insert(:address)
+        transaction = insert_transaction(1, from_address: insert(:address), to_address: insert(:address), value: 0)
+        insert_token_transfer(transaction, 0, to_address: address)
+
+        epoch_block = insert(:block, number: 2)
+
+        insert(:token_transfer,
+          transaction: nil,
+          transaction_hash: nil,
+          block: epoch_block,
+          block_number: epoch_block.number,
+          log_index: 0,
+          to_address: address
+        )
+
+        put_scan_limit(1)
+
+        assert [{:token_transfer, %TokenTransfer{block_number: 1}}] = fetch_all_pages(address.hash, 1, nil)
+      end
     end
 
     test "hides the transfers of scam tokens, scanning them within the scan limit" do
@@ -400,7 +489,7 @@ defmodule Explorer.Chain.Address.ActivityTest do
                end)
     end
 
-    test "returns one token transfer more than shown, counting an ERC-1155 batch as one per token" do
+    test "returns one token transfer more than shown, counting an ERC-1155 batch as one per token in the batch order" do
       address = insert(:address)
       transaction = insert_transaction(1, from_address: address, to_address: insert(:address))
 
@@ -410,9 +499,10 @@ defmodule Explorer.Chain.Address.ActivityTest do
         amounts: Enum.to_list(1..20)
       )
 
-      nested_token_transfers = Activity.nested_token_transfers(address.hash, [transaction: transaction], [])
-
-      assert Enum.count(nested_token_transfers) == Chain.get_token_transfers_per_transaction_preview_count() + 1
+      assert Enum.to_list(0..Chain.get_token_transfers_per_transaction_preview_count()) ==
+               address.hash
+               |> Activity.nested_token_transfers([transaction: transaction], [])
+               |> Enum.map(fn {:token_transfer, token_transfer} -> token_transfer.index_in_batch end)
     end
   end
 
@@ -509,9 +599,23 @@ defmodule Explorer.Chain.Address.ActivityTest do
       insert_user_operation(insert_transaction(1, value: 0), sender_address: account)
       slow_down_user_operations()
 
-      log = capture_log(fn -> assert {[], false} = Activity.user_operations(account.hash, []) end)
+      log = capture_log(fn -> assert {:ok, [], false} = Activity.user_operations(account.hash, []) end)
 
       assert log =~ "aborted after running longer than 2000 ms"
+    end
+
+    # waits for the default statement timeout of the user operations query
+    test "fail the page when the ones of the paging key's block can't be read in time" do
+      account = insert(:address)
+      insert_user_operation(insert_transaction(1, value: 0), sender_address: account)
+      slow_down_user_operations()
+
+      # the previous page may have shown some of them with their token transfers
+      paging_options = %PagingOptions{page_size: 10, key: paging_key(%{block_number: 1, transaction_index: 0})}
+
+      capture_log(fn ->
+        assert {:error, :statement_timeout} = Activity.user_operations(account.hash, paging_options: paging_options)
+      end)
     end
 
     test "cover no token transfers when the feed is asked to do without them" do
@@ -710,7 +814,9 @@ defmodule Explorer.Chain.Address.ActivityTest do
           index: index,
           block_number: transaction.block_number,
           transaction_index: transaction.index,
-          value: 1
+          value: 1,
+          # the factory makes a delegate call
+          call_type: :call
         ],
         attrs
       )

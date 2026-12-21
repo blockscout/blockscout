@@ -11,7 +11,9 @@ defmodule Explorer.Chain.Address.Activity do
       address (`:coin_transfer`);
     * token transfers from or to the address (`:token_transfer`);
     * successful internal transactions of successful transactions with a
-      positive native coin value from or to the address (`:internal_transaction`).
+      positive native coin value from or to the address (`:internal_transaction`),
+      except delegate calls: they move no coins, the tracers only copy the value
+      of the parent call into them.
 
   Failed sent transactions and user operations are returned, as the address has
   signed them, and they cost a fee. Failed calls of `execTransaction` are not:
@@ -53,6 +55,11 @@ defmodule Explorer.Chain.Address.Activity do
   the query knows nothing about the rows past it. The next round continues from
   there, and when `@scan_rounds` rounds run out before the page is full, the
   feed returns the paging params to continue from.
+
+  The token transfer queries order the rows by `(block_number, log_index)`,
+  assuming that the log index runs through the whole block. On a chain where it
+  restarts in each transaction, the scan limit may cut the page in the wrong
+  place.
   """
 
   import Ecto.Query
@@ -116,21 +123,27 @@ defmodule Explorer.Chain.Address.Activity do
   `user_operations: []` option of `address_to_activity/2`: this page returns their
   token transfers separately, and a following page would drop the rest of them.
 
+  The user operations of the paging key's block are the exception: the previous
+  page may have shown some of them with their token transfers, and this page
+  would return the rest of their token transfers again. Returns
+  `{:error, :statement_timeout}` when they can't be read in time.
+
   Returns no user operations when the microservice is disabled.
   """
-  @spec user_operations(Hash.Address.t(), [Chain.paging_options() | Chain.api?()]) :: {[UserOperation.t()], boolean()}
+  @spec user_operations(Hash.Address.t(), [Chain.paging_options() | Chain.api?()]) ::
+          {:ok, [UserOperation.t()], boolean()} | {:error, :statement_timeout}
   def user_operations(address_hash, options) do
     if UserOperation.enabled?(),
       do: read_user_operations(address_hash, paging_options(options), Keyword.take(options, [:api?])),
-      else: {[], true}
+      else: {:ok, [], true}
   end
 
   # One read is enough for all the rounds: a round needs no more items than the
   # user operations left.
   defp read_user_operations(address_hash, %PagingOptions{key: nil, page_size: page_size}, options) do
     case UserOperation.sender_to_user_operations(address_hash, [limit: page_size] ++ options) do
-      {:ok, user_operations} -> {user_operations, true}
-      {:error, :statement_timeout} -> {[], false}
+      {:ok, user_operations} -> {:ok, user_operations, true}
+      {:error, :statement_timeout} -> {:ok, [], false}
     end
   end
 
@@ -144,13 +157,11 @@ defmodule Explorer.Chain.Address.Activity do
     older_blocks_options = [before_block_number: block_number, limit: page_size] ++ options
 
     with {:ok, user_operations} <-
-           UserOperation.sender_to_user_operations(address_hash, [block_number: block_number] ++ options),
-         {:older_blocks, _, {:ok, older_user_operations}} <-
-           {:older_blocks, user_operations, UserOperation.sender_to_user_operations(address_hash, older_blocks_options)} do
-      {user_operations ++ older_user_operations, true}
-    else
-      {:older_blocks, user_operations, {:error, :statement_timeout}} -> {user_operations, false}
-      {:error, :statement_timeout} -> {[], false}
+           UserOperation.sender_to_user_operations(address_hash, [block_number: block_number] ++ options) do
+      case UserOperation.sender_to_user_operations(address_hash, older_blocks_options) do
+        {:ok, older_user_operations} -> {:ok, user_operations ++ older_user_operations, true}
+        {:error, :statement_timeout} -> {:ok, user_operations, false}
+      end
     end
   end
 
@@ -167,7 +178,8 @@ defmodule Explorer.Chain.Address.Activity do
 
   Safe transactions are returned only with the `:safe_account?` option, which
   tells that the address is a Safe account. The `:user_operations` option is the
-  result of `user_operations/2`, which is called when the option is absent.
+  user operations returned by `user_operations/2`, which is called when the
+  option is absent, and its error is returned then.
 
   Token transfers come with `:transaction` preloaded. Internal transactions
   come with `:transaction_hash`, `:block` and address hashes resolved, but
@@ -191,12 +203,23 @@ defmodule Explorer.Chain.Address.Activity do
     repo = Chain.select_repo(options)
     statement_timeout = Keyword.get(options, :statement_timeout, @default_statement_timeout)
 
-    options =
-      Keyword.put_new_lazy(options, :user_operations, fn -> address_hash |> user_operations(options) |> elem(0) end)
+    with {:ok, user_operations} <- user_operations_option(address_hash, options) do
+      options = Keyword.put(options, :user_operations, user_operations)
 
-    case StatementTimeout.run(repo, statement_timeout, &fetch_activity(address_hash, options, &1)) do
-      {:ok, {items, continuation}} -> {:ok, items, continuation}
-      {:error, :statement_timeout} = error -> error
+      case StatementTimeout.run(repo, statement_timeout, &fetch_activity(address_hash, options, &1)) do
+        {:ok, {items, continuation}} -> {:ok, items, continuation}
+        {:error, :statement_timeout} = error -> error
+      end
+    end
+  end
+
+  defp user_operations_option(address_hash, options) do
+    case Keyword.fetch(options, :user_operations) do
+      {:ok, user_operations} ->
+        {:ok, user_operations}
+
+      :error ->
+        with {:ok, user_operations, _read?} <- user_operations(address_hash, options), do: {:ok, user_operations}
     end
   end
 
@@ -402,7 +425,7 @@ defmodule Explorer.Chain.Address.Activity do
 
   They go in the order of the items, the ones of an item by `log_index`
   ascending, with `:transaction` set. An ERC-1155 batch transfer is returned as
-  one item per token. At most one token transfer more than
+  one item per token, in the batch order. At most one token transfer more than
   `Chain.get_token_transfers_per_transaction_preview_count/0` is returned per
   item, so that the caller can tell whether there are more of them than it
   shows. The options are the ones of `address_to_activity/2`.
@@ -426,6 +449,8 @@ defmodule Explorer.Chain.Address.Activity do
       |> Map.get(transaction_hash, [])
       |> Enum.filter(&(&1.log_index in log_index_range))
       |> Chain.flat_1155_batch_token_transfers()
+      # the flattening reverses the items of a batch
+      |> Enum.sort_by(&{&1.log_index, &1.index_in_batch})
       |> Enum.take(limit)
     end)
     |> put_transactions(items)
@@ -631,10 +656,14 @@ defmodule Explorer.Chain.Address.Activity do
   # queries would read them once, but PostgreSQL before 17 doesn't know the
   # order of the CTE rows: it would read and sort all of them, joined with the
   # transactions, even when the first rows fill the page.
+  #
+  # The epoch transfers of Celo have no transaction, so they are not on the feed.
+  # They are skipped by the query itself, so that the boundary doesn't fall on one.
   defp token_transfers(address_hash, direction, min_block_number, paging_options, scan_limit, options, repo) do
     query =
       TokenTransfer.only_consensus_transfers_query()
       |> TokenTransfer.filter_by_direction(direction, address_hash)
+      |> where([token_transfer], not is_nil(token_transfer.transaction_hash))
       |> where_min_block_number(min_block_number)
       |> order_by([token_transfer], desc: token_transfer.block_number, desc: token_transfer.log_index)
 
@@ -732,12 +761,19 @@ defmodule Explorer.Chain.Address.Activity do
 
   defp drop_returned_batch_items(
          token_transfer_items,
-         %PagingOptions{key: %{block_number: block_number, log_index: log_index, index_in_batch: index_in_batch}}
+         %PagingOptions{
+           key: %{
+             block_number: block_number,
+             transaction_index: transaction_index,
+             log_index: log_index,
+             index_in_batch: index_in_batch
+           }
+         }
        )
        when not is_nil(log_index) and not is_nil(index_in_batch) do
     Enum.reject(token_transfer_items, fn {:token_transfer, token_transfer} ->
-      token_transfer.block_number == block_number and token_transfer.log_index == log_index and
-        token_transfer.index_in_batch <= index_in_batch
+      token_transfer.block_number == block_number and token_transfer.transaction.index == transaction_index and
+        token_transfer.log_index == log_index and token_transfer.index_in_batch <= index_in_batch
     end)
   end
 
@@ -764,6 +800,14 @@ defmodule Explorer.Chain.Address.Activity do
       |> subquery()
       |> InternalTransaction.where_nonpending_operation()
       |> where([internal_transaction], internal_transaction.value > ^0 and is_nil(internal_transaction.error_id))
+      # the call types are `NULL` for the creations, and `NOT` would keep the condition `NULL`
+      |> where(
+        [internal_transaction],
+        not coalesce(
+          internal_transaction.call_type == ^:delegatecall or internal_transaction.call_type_enum == ^:delegatecall,
+          false
+        )
+      )
       |> InternalTransaction.join_transaction_query()
       # a failed transaction reverts its internal transactions, even the ones without an error
       |> where(

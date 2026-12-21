@@ -849,7 +849,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
       |> fetch_scam_token_toggle(conn)
 
     with {:activity_available, true} <- {:activity_available, Activity.available?(address, @api_true)},
-         {user_operations, user_operations_read?} = read_user_operations(address, params, options),
+         {:ok, user_operations, user_operations_read?} <- read_user_operations(address, params, options),
          options = Keyword.put(options, :user_operations, user_operations),
          {:ok, results_plus_one, continuation} <- Activity.address_to_activity(address.hash, options) do
       other_params =
@@ -886,7 +886,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   end
 
   # a previous page was returned without user operations, see `Activity.user_operations/2`
-  defp read_user_operations(_address, %{user_operations: false}, _options), do: {[], false}
+  defp read_user_operations(_address, %{user_operations: false}, _options), do: {:ok, [], false}
   defp read_user_operations(address, _params, options), do: Activity.user_operations(address.hash, options)
 
   defp activity_paging_options(%{block_number: block_number, transaction_index: transaction_index} = params) do

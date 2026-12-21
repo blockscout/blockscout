@@ -2942,7 +2942,8 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
         transaction_index: transfers_transaction.index,
         from_address: other_address,
         to_address: address,
-        value: 1
+        value: 1,
+        call_type: :call
       )
 
       coin_transfer =

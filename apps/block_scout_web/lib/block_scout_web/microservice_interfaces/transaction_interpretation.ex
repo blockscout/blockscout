@@ -17,18 +17,16 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
   alias Explorer.Chain.{
     Address,
-    ContractMethod,
     Data,
     Hash,
     InternalTransaction,
     MethodIdentifier,
-    SmartContract,
     Token,
     Transaction,
     UserOperation
   }
 
-  alias Explorer.Chain.SmartContract.Proxy
+  alias Explorer.Chain.Cache.ContractMethods, as: ContractMethodsCache
   alias Explorer.Chain.Token.UIMultiplierChange
   alias Explorer.Helper, as: ExplorerHelper
   alias Explorer.Repo.LockTimeout
@@ -455,7 +453,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   # contracts once for all the transactions.
   defp decode_inputs(transactions) do
     methods_map = unverified_contracts_methods(transactions)
-    smart_contract_full_abi_map = smart_contracts_full_abis(transactions)
+    smart_contract_full_abi_map = Transaction.combine_smart_contract_full_abi_map(transactions, @api_true)
 
     Enum.map(
       transactions,
@@ -469,29 +467,24 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
     )
   end
 
-  # The candidates for the methods called with the given inputs by the method id.
+  # The candidates for the methods called with the given inputs by the method id,
+  # an empty list for a method id without them.
   defp contract_methods(inputs) do
-    inputs
-    |> Enum.flat_map(fn
-      %Data{bytes: <<method_id::binary-size(4), _::binary>>} ->
-        {:ok, method_id} = MethodIdentifier.cast(method_id)
-        [method_id]
+    method_ids =
+      inputs
+      |> Enum.flat_map(fn
+        %Data{bytes: <<method_id::binary-size(4), _::binary>>} ->
+          {:ok, method_id} = MethodIdentifier.cast(method_id)
+          [method_id]
 
-      _ ->
-        []
-    end)
-    |> Enum.uniq()
-    |> Map.new(&{&1, &1 |> ContractMethod.find_contract_method_query(1) |> Chain.select_repo(@api_true).all()})
-  end
+        _ ->
+          []
+      end)
+      |> Enum.uniq()
 
-  defp smart_contracts_full_abis(transactions) do
-    transactions
-    |> Enum.flat_map(fn
-      %Transaction{to_address: %Address{smart_contract: %SmartContract{} = smart_contract}} -> [smart_contract]
-      _ -> []
-    end)
-    |> Enum.uniq_by(& &1.address_hash)
-    |> Map.new(&{&1.address_hash, Proxy.combine_proxy_implementation_abi(&1, @api_true)})
+    method_ids
+    |> ContractMethodsCache.find_contract_methods(@api_true)
+    |> Enum.into(Map.new(method_ids, &{&1, []}), &{&1.identifier, [&1]})
   end
 
   # Preloads the metadata of all the entries with one request.

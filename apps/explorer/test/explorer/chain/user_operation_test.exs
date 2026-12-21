@@ -14,6 +14,14 @@ defmodule Explorer.Chain.UserOperationTest do
 
       assert {:ok, %UserOperation{hash: ^operation_hash}} = UserOperation.hash_to_user_operation(operation_hash)
     end
+
+    test "finds the operation in the table of an old version of `user-ops-indexer`" do
+      %UserOperation{hash: operation_hash} = insert_user_operation(insert_bundle(1), [])
+      # added in February 2024
+      Repo.query!("ALTER TABLE user_operations DROP COLUMN entry_point_version")
+
+      assert {:ok, %UserOperation{hash: ^operation_hash}} = UserOperation.hash_to_user_operation(operation_hash)
+    end
   end
 
   describe "execute_call/1" do
