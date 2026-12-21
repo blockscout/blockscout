@@ -162,13 +162,18 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionControllerTest do
         |> insert()
         |> with_block()
 
+      # the user operation has the logs 0..99 of the transaction, and its
+      # request body has the token transfers of the first 50 of them
       logs =
-        insert_list(51, :token_transfer_log,
-          transaction: transaction,
-          transaction_index: transaction.index,
-          block: transaction.block,
-          block_number: transaction.block_number
-        )
+        for index <- 0..50 do
+          insert(:token_transfer_log,
+            transaction: transaction,
+            transaction_index: transaction.index,
+            block: transaction.block,
+            block_number: transaction.block_number,
+            index: index
+          )
+        end
 
       for log <- logs do
         insert(:token_transfer_with_predefined_params,

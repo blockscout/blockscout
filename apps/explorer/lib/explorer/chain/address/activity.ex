@@ -784,7 +784,7 @@ defmodule Explorer.Chain.Address.Activity do
     # partial indexes on the address fields
     query =
       InternalTransaction
-      |> InternalTransaction.where_address_fields_match(address_hash, direction, options)
+      |> InternalTransaction.where_address_fields_match(address_hash, direction, Keyword.take(options, [:api?]))
       |> InternalTransaction.where_is_different_from_parent_transaction()
       |> where_min_block_number(min_block_number)
       |> page_internal_transactions(paging_options)

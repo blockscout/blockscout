@@ -2165,6 +2165,7 @@ defmodule Explorer.Chain do
   @spec transactions_to_token_transfers([Hash.Full.t()], [
           necessity_by_association_option
           | api?()
+          | show_scam_tokens?()
           | {:address_hash, Hash.Address.t()}
           | {:limit, pos_integer()}
           | {:log_index_ranges, [Range.t()]}

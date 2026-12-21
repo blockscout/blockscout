@@ -439,7 +439,7 @@ defmodule Explorer.Chain.Log do
   The decoded results are then processed and mapped to their corresponding logs and transaction hashes.
 
   The events are sent in requests of at most #{@sig_provider_batch_size} events each,
-  one after another; a failed request leaves only its own events undecoded.
+  one after another; a failed request leaves only its own events not decoded.
 
   ## Parameters
 

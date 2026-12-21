@@ -409,7 +409,7 @@ defmodule Explorer.Chain.LogTest do
     end
 
     @tag :capture_log
-    test "leaves only the events of a failed request undecoded" do
+    test "leaves only the events of a failed request not decoded" do
       expect(Explorer.Mock.TeslaAdapter, :call, 2, fn %{body: body}, _opts ->
         case Jason.decode!(body) do
           %{"requests" => [_]} ->
