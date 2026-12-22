@@ -341,6 +341,41 @@ defmodule Explorer.Chain.Address.ActivityTest do
       end
     end
 
+    test "pages through the token transfers of a block, whose log indexes go against the transactions" do
+      address = insert(:address)
+
+      for block_number <- 1..2 do
+        block = insert(:block, number: block_number)
+
+        for index <- 0..3 do
+          transaction =
+            :transaction
+            |> insert(from_address: insert(:address), to_address: insert(:address), value: 0)
+            |> with_block(block, index: index, status: :ok)
+
+          insert_token_transfer(transaction, -20_000 * (index + 1), to_address: address)
+          if index in 1..2, do: insert_token_transfer(transaction, index, to_address: address)
+        end
+      end
+
+      block_transfers = [{3, -80_000}, {2, 2}, {2, -60_000}, {1, 1}, {1, -40_000}, {0, -20_000}]
+
+      expected =
+        for block_number <- 2..1//-1, {index, log_index} <- block_transfers, do: {block_number, index, log_index}
+
+      for scan_limit <- [1, 2, 3, 1000], page_size <- 1..4 do
+        put_scan_limit(scan_limit)
+
+        assert expected ==
+                 address.hash
+                 |> fetch_all_pages(page_size, nil)
+                 |> Enum.map(fn {:token_transfer, token_transfer} ->
+                   {token_transfer.block_number, token_transfer.transaction.index, token_transfer.log_index}
+                 end),
+               "scan limit #{scan_limit}, page size #{page_size}"
+      end
+    end
+
     test "hides the transfers of scam tokens, scanning them within the scan limit" do
       initial_hide_scam_addresses = Application.get_env(:block_scout_web, :hide_scam_addresses)
       Application.put_env(:block_scout_web, :hide_scam_addresses, true)

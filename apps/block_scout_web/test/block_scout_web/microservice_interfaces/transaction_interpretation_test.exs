@@ -324,6 +324,19 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
       assert %{"type" => "address", "value" => %{"public_tags" => [%{label: "template"}]}} = address_variable
     end
 
+    test "keeps a cached summary without the template variables as is", %{bypass: bypass} do
+      transactions = for _ <- 1..2, do: :transaction |> insert() |> with_block(status: :ok)
+      malformed_summary = %{"success" => true, "data" => %{"summaries" => [%{"summary_template" => ""}]}}
+      summary = summary(%{"text" => %{"type" => "string", "value" => "text"}})
+
+      Bypass.expect_once(bypass, "POST", "/cache/batch", fn conn ->
+        Conn.resp(conn, 200, Jason.encode!([malformed_summary, summary]))
+      end)
+
+      assert TransactionInterpretation.interpret_batch(transactions) ==
+               transactions |> Enum.map(& &1.hash) |> Enum.zip([malformed_summary, summary]) |> Map.new()
+    end
+
     test "returns the cached summaries and marks the others when their request bodies are not built in time", %{
       bypass: bypass
     } do

@@ -3,7 +3,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.General do
   @moduledoc """
   This module defines the schema for general types used in the API.
   """
-  use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
+  use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type], chain_identity: [:explorer, :chain_identity]
 
   alias BlockScoutWeb.Schemas.API.V2.Celo.ElectionReward.Type, as: CeloElectionRewardType
 
@@ -61,6 +61,13 @@ defmodule BlockScoutWeb.Schemas.API.V2.General do
 
     _ ->
       @allowed_transaction_types @base_transaction_types
+  end
+
+  # the token transfers made of native coin transfers of Celo have negative log indexes
+  if @chain_identity == {:optimism, :celo} do
+    @log_index_paging_param_schema %Schema{type: :integer}
+  else
+    @log_index_paging_param_schema %Schema{type: :integer, minimum: 0}
   end
 
   @doc """
@@ -1100,7 +1107,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.General do
     "log_index" => %Parameter{
       name: :log_index,
       in: :query,
-      schema: %Schema{type: :integer, minimum: 0},
+      schema: @log_index_paging_param_schema,
       required: false,
       description: "Log index for paging"
     },

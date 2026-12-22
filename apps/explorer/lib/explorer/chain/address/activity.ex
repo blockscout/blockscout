@@ -57,10 +57,12 @@ defmodule Explorer.Chain.Address.Activity do
   there, and when `@scan_rounds` rounds run out before the page is full, the
   feed returns the paging params to continue from.
 
-  The token transfer queries order the rows by `(block_number, log_index)`,
-  assuming that the log index runs through the whole block. On a chain where it
-  restarts in each transaction, the scan limit may cut the page in the wrong
-  place.
+  The token transfer queries scan whole blocks, even past the scan limit, and
+  order the rows by the transaction index before the log index. The log index
+  alone doesn't tell the order of the transactions on every chain: it may restart
+  in each transaction, and on Celo the token transfers made of native coin
+  transfers have negative log indexes, which decrease from one transaction to
+  the next.
   """
 
   import Ecto.Query
@@ -96,7 +98,8 @@ defmodule Explorer.Chain.Address.Activity do
           required(:transaction_index) => non_neg_integer(),
           optional(:bundle_index) => non_neg_integer(),
           optional(:user_operation_index) => non_neg_integer(),
-          optional(:log_index) => non_neg_integer(),
+          # negative for the native coin transfers of Celo
+          optional(:log_index) => integer(),
           optional(:index_in_batch) => non_neg_integer(),
           optional(:index) => non_neg_integer()
         }
@@ -686,7 +689,6 @@ defmodule Explorer.Chain.Address.Activity do
       |> TokenTransfer.filter_by_direction(direction, address_hash)
       |> where([token_transfer], not is_nil(token_transfer.transaction_hash))
       |> where_min_block_number(min_block_number)
-      |> order_by([token_transfer], desc: token_transfer.block_number, desc: token_transfer.log_index)
 
     older_blocks_query = where_older_than_paging_key_block(query, paging_options)
 
@@ -696,10 +698,10 @@ defmodule Explorer.Chain.Address.Activity do
 
     older_blocks_token_transfers =
       older_blocks_query
-      |> limit(^scan_limit)
+      |> limit_scanned_token_transfers(scan_limit)
       |> subquery()
       |> filter_token_transfers(address_hash, options)
-      |> order_by([token_transfer], desc: token_transfer.block_number, desc: token_transfer.log_index)
+      |> order_token_transfers()
       |> limit(^rows_limit)
       |> repo.all()
 
@@ -732,6 +734,7 @@ defmodule Explorer.Chain.Address.Activity do
     |> where([token_transfer], token_transfer.block_number == ^block_number)
     |> filter_token_transfers(address_hash, options)
     |> page_token_transfers(paging_options)
+    |> order_token_transfers()
     |> limit(^rows_limit)
     |> repo.all()
   end
@@ -742,6 +745,23 @@ defmodule Explorer.Chain.Address.Activity do
     do: where(query, [token_transfer], token_transfer.block_number < ^block_number)
 
   defp where_older_than_paging_key_block(query, _paging_options), do: query
+
+  # The token transfers of the last scanned block are scanned to the end: which of
+  # them are the newest is known only after the join with the transactions.
+  defp limit_scanned_token_transfers(query, scan_limit) do
+    query
+    |> order_by([token_transfer], desc: token_transfer.block_number)
+    |> limit(^scan_limit)
+    |> with_ties(true)
+  end
+
+  defp order_token_transfers(query) do
+    order_by(query, [token_transfer, transaction: transaction],
+      desc: token_transfer.block_number,
+      desc: transaction.index,
+      desc: token_transfer.log_index
+    )
+  end
 
   # The first binding is the token transfer, of the table or of a subquery.
   defp filter_token_transfers(query, address_hash, options) do
@@ -758,12 +778,14 @@ defmodule Explorer.Chain.Address.Activity do
     |> preload([transaction: transaction], transaction: transaction)
   end
 
-  # Returns the oldest item of the `scan_limit`-th token transfer of the ordered
-  # query, or `nil` if the query has fewer rows. An ERC-1155 batch is scanned
-  # whole, so the boundary is its last item.
+  # Returns the oldest item of the `scan_limit`-th token transfer of the query, or
+  # `nil` if the query has fewer rows. An ERC-1155 batch is scanned whole, so the
+  # boundary is its last item. Any token transfer of the last scanned block will do,
+  # as the block is scanned whole.
   defp token_transfers_scan_boundary(query, scan_limit, repo) do
     boundary =
       query
+      |> order_by([token_transfer], desc: token_transfer.block_number, desc: token_transfer.log_index)
       |> offset(^(scan_limit - 1))
       |> limit(1)
       |> repo.one()

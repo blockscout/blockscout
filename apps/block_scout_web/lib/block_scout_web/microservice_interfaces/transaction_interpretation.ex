@@ -763,13 +763,17 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
          address_tags
        ) do
     summaries_updated =
-      Enum.map(summaries, fn %{"summary_template_variables" => summary_template_variables} = summary ->
-        summary_template_variables_preloaded =
-          Map.new(summary_template_variables, fn {key, value} ->
-            {key, preload_template_variable(value, tokens, addresses, address_tags)}
-          end)
+      Enum.map(summaries, fn
+        %{"summary_template_variables" => summary_template_variables} = summary ->
+          summary_template_variables_preloaded =
+            Map.new(summary_template_variables, fn {key, value} ->
+              {key, preload_template_variable(value, tokens, addresses, address_tags)}
+            end)
 
-        Map.put(summary, "summary_template_variables", summary_template_variables_preloaded)
+          Map.put(summary, "summary_template_variables", summary_template_variables_preloaded)
+
+        summary ->
+          summary
       end)
 
     %{"success" => true, "data" => Map.put(data, "summaries", summaries_updated)}

@@ -3183,6 +3183,37 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       assert %{"items" => [_], "next_page_params" => %{"block_number" => _}} = json_response(request, 200)
     end
 
+    if @chain_identity == {:optimism, :celo} do
+      test "can paginate native coin transfers, which have negative log indexes", %{conn: conn} do
+        address = insert(:address)
+        block = insert(:block)
+
+        for index <- 0..1 do
+          transaction = :transaction |> insert(value: 0) |> with_block(block, index: index, status: :ok)
+
+          insert(:token_transfer,
+            transaction: transaction,
+            block: block,
+            block_number: block.number,
+            log_index: -20_000 * (index + 1),
+            to_address: address
+          )
+        end
+
+        request = get(conn, "/api/v2/addresses/#{address.hash}/activity", %{"items_count" => "1"})
+
+        assert %{
+                 "items" => [%{"token_transfer" => %{"log_index" => -40_000}}],
+                 "next_page_params" => %{"log_index" => -40_000} = next_page_params
+               } = json_response(request, 200)
+
+        request_2nd_page = get(conn, "/api/v2/addresses/#{address.hash}/activity", next_page_params)
+
+        assert %{"items" => [%{"token_transfer" => %{"log_index" => -20_000}}], "next_page_params" => nil} =
+                 json_response(request_2nd_page, 200)
+      end
+    end
+
     test "can paginate user operations", %{conn: conn} do
       UserOperationHelper.setup_user_operations(%{})
 
