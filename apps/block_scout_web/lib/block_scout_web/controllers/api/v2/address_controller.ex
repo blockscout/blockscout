@@ -752,6 +752,9 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   defp paginate_internal_transactions({:incomplete, internal_transactions, next_block_number}, params, _paging_options),
     do: {internal_transactions, internal_transactions_next_page_params_from_block(params, next_block_number)}
 
+  # the batch endpoint of Transaction Interpretation Service accepts up to 50 items
+  @activity_max_items_count 50
+
   @activity_paging_params [
     :block_number,
     :transaction_index,
@@ -765,7 +768,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   operation :activity,
     summary: "List activity of a specific address",
     description:
-      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, user operations (ERC-4337) sent by the address with their summaries, native coin transfers received by the address, successful calls of `execTransaction` to the address with their summaries if it is a Safe account, token transfers, and native coin transfers via internal transactions. Token transfers from or to the address in a transaction sent by it, in a Safe transaction or made by its user operation are not listed separately, but inside the item. Internal transactions of a transaction sent by the address are not listed. Available only for EOAs, including the ones with an EIP-7702 delegation, Safe accounts and ERC-4337 accounts, the smart contracts that have sent user operations. User operations of an account with tens of thousands of them may be omitted, with their token transfers listed separately. A request scans a limited number of the address's transactions, internal transactions, and token transfers, so a page may have fewer items than the page size, even none, while `next_page_params` points to the rest of the feed.",
+      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, user operations (ERC-4337) sent by the address with their summaries, native coin transfers received by the address, successful calls of `execTransaction` to the address with their summaries if it is a Safe account, token transfers, and native coin transfers via internal transactions. Token transfers from or to the address in a transaction sent by it, in a Safe transaction or made by its user operation are not listed separately, but inside the item. Internal transactions of a transaction sent by the address are not listed. Available only for EOAs, including the ones with an EIP-7702 delegation, Safe accounts and ERC-4337 accounts, the smart contracts that have sent user operations. A request scans a limited number of the address's transactions, internal transactions, and token transfers, so a page may have fewer items than the page size, even none, while `next_page_params` points to the rest of the feed.",
     parameters:
       base_params() ++
         [address_hash_param()] ++
@@ -774,7 +777,6 @@ defmodule BlockScoutWeb.API.V2.AddressController do
           "transaction_index",
           "bundle_index",
           "user_operation_index",
-          "user_operations",
           "log_index",
           "index_in_batch",
           "index"
@@ -841,21 +843,20 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   end
 
   defp render_activity(conn, address, params) do
-    paging_options = activity_paging_options(params)
-
     options =
-      [paging_options: paging_options, safe_account?: MasterCopy.safe_proxy?(address)]
+      [paging_options: activity_paging_options(params), safe_account?: MasterCopy.safe_proxy?(address)]
       |> Keyword.merge(@api_true)
       |> fetch_scam_token_toggle(conn)
+      |> maybe_override_page_size(Map.replace_lazy(params, :items_count, &min(&1, @activity_max_items_count)))
 
-    with {:activity_available, true} <- {:activity_available, Activity.available?(address, @api_true)},
-         {:ok, user_operations, user_operations_read?} <- read_user_operations(address, params, options),
+    paging_options = Keyword.fetch!(options, :paging_options)
+
+    with {:ok, activity_available?} <- Activity.available?(address, @api_true),
+         {:activity_available, true} <- {:activity_available, activity_available?},
+         {:ok, user_operations} <- Activity.user_operations(address.hash, options),
          options = Keyword.put(options, :user_operations, user_operations),
          {:ok, results_plus_one, continuation} <- Activity.address_to_activity(address.hash, options) do
-      other_params =
-        params
-        |> Map.drop(@activity_paging_params)
-        |> then(&if user_operations_read?, do: &1, else: Map.put(&1, :user_operations, false))
+      other_params = Map.drop(params, @activity_paging_params)
 
       {items, next_page_params} =
         paginate_list(results_plus_one, other_params, paging_options, paging_function: &Activity.paging_params/1)
@@ -884,10 +885,6 @@ defmodule BlockScoutWeb.API.V2.AddressController do
       })
     end
   end
-
-  # a previous page was returned without user operations, see `Activity.user_operations/2`
-  defp read_user_operations(_address, %{user_operations: false}, _options), do: {:ok, [], false}
-  defp read_user_operations(address, _params, options), do: Activity.user_operations(address.hash, options)
 
   defp activity_paging_options(%{block_number: block_number, transaction_index: transaction_index} = params) do
     %PagingOptions{

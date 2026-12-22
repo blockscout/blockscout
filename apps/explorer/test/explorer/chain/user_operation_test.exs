@@ -118,12 +118,22 @@ defmodule Explorer.Chain.UserOperationTest do
       sender = insert(:address)
       insert_user_operation(insert_bundle(1), sender_address: sender)
 
-      assert UserOperation.sender?(sender.hash)
-      refute UserOperation.sender?(insert(:address).hash)
+      assert {:ok, true} == UserOperation.sender?(sender.hash)
+      assert {:ok, false} == UserOperation.sender?(insert(:address).hash)
 
       put_account_abstraction_config(enabled: false)
 
-      refute UserOperation.sender?(sender.hash)
+      assert {:ok, false} == UserOperation.sender?(sender.hash)
+    end
+  end
+
+  describe "sender?/2 timeout" do
+    test "returns an error when the query takes longer than the statement timeout" do
+      sender = insert(:address)
+      insert_user_operation(insert_bundle(1), sender_address: sender)
+      slow_down_user_operations()
+
+      assert {:error, :statement_timeout} = UserOperation.sender?(sender.hash, statement_timeout: 10)
     end
   end
 

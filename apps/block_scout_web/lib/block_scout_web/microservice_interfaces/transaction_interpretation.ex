@@ -217,7 +217,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
     headers = [{"Content-Type", "application/json"}]
 
     case HttpClient.post(url, Utils.JSON.encode!(items), headers, recv_timeout: timeout) do
-      {:ok, %{body: body, status_code: 200}} ->
+      {:ok, %{body: body, status_code: 200}} when is_binary(body) ->
         Utils.JSON.decode(body)
 
       error ->
@@ -290,7 +290,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   end
 
   defp try_get_cached_value(hash) do
-    with {:ok, %{body: body, status_code: 200}} <- HttpClient.get(cache_url(hash)),
+    with {:ok, %{body: body, status_code: 200}} when is_binary(body) <- HttpClient.get(cache_url(hash)),
          {:ok, json} <- body |> Utils.JSON.decode() do
       {:ok, json} |> preload_template_variables()
     else

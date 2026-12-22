@@ -159,6 +159,15 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
       assert [%{"label" => _}] = verified_contract_call_body["data"]["from"]["public_tags"]
     end
 
+    test "doesn't fail on an empty response of the cache", %{bypass: bypass} do
+      transaction = :transaction |> insert() |> with_block(status: :ok)
+
+      Bypass.expect(bypass, "POST", "/cache/batch", &Conn.resp(&1, 200, ""))
+      Bypass.expect(bypass, "POST", "/transactions/summary/batch", &Conn.resp(&1, 500, ""))
+
+      assert TransactionInterpretation.interpret_batch([transaction]) == %{}
+    end
+
     test "takes the same number of queries whatever the number of the called methods and contracts", %{
       bypass: bypass
     } do

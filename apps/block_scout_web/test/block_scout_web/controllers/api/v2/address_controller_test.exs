@@ -3169,33 +3169,18 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                json_response(request, 200)
     end
 
-    test "returns the pages after a page without user operations without them too", %{conn: conn} do
-      UserOperationHelper.setup_user_operations(%{})
-
+    test "returns as many items as items_count asks for", %{conn: conn} do
       address = insert(:address)
-      bundle = :transaction |> insert() |> with_block(status: :ok)
-      UserOperationHelper.insert_user_operation(bundle, sender_address: address, user_logs_count: 60)
 
-      for log_index <- 0..59 do
-        insert(:token_transfer,
-          transaction: bundle,
-          block: bundle.block,
-          block_number: bundle.block_number,
-          log_index: log_index,
-          from_address: address
-        )
+      for block_number <- 1..3 do
+        :transaction
+        |> insert(from_address: address)
+        |> with_block(insert(:block, number: block_number), status: :ok)
       end
 
-      request = get(conn, "/api/v2/addresses/#{address.hash}/activity", %{"user_operations" => "false"})
+      request = get(conn, "/api/v2/addresses/#{address.hash}/activity", %{"items_count" => "1"})
 
-      assert %{"items" => items, "next_page_params" => next_page_params} = json_response(request, 200)
-      assert Enum.map(items, & &1["token_transfer"]["log_index"]) == Enum.to_list(59..10//-1)
-      assert %{"user_operations" => false, "log_index" => 10} = next_page_params
-
-      request_2nd_page = get(conn, "/api/v2/addresses/#{address.hash}/activity", next_page_params)
-
-      assert %{"items" => items, "next_page_params" => nil} = json_response(request_2nd_page, 200)
-      assert Enum.map(items, & &1["token_transfer"]["log_index"]) == Enum.to_list(9..0//-1)
+      assert %{"items" => [_], "next_page_params" => %{"block_number" => _}} = json_response(request, 200)
     end
 
     test "can paginate user operations", %{conn: conn} do

@@ -1224,14 +1224,6 @@ defmodule BlockScoutWeb.Schemas.API.V2.General do
       required: false,
       description: "Index of the user operations bundle in the transaction for paging"
     },
-    "user_operations" => %Parameter{
-      name: :user_operations,
-      in: :query,
-      schema: %Schema{type: :boolean},
-      required: false,
-      description:
-        "False when a previous page was returned without user operations, as they couldn't be read in time. The next pages are returned without them too"
-    },
     "user_operation_index" => %Parameter{
       name: :user_operation_index,
       in: :query,

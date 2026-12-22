@@ -139,6 +139,26 @@ defmodule Explorer.Chain.Address.ActivityTest do
       assert [{:coin_transfer, 2}, {:internal_transaction, 1}] == types_and_blocks(safe.hash, safe_account?: true)
     end
 
+    test "skips call codes, which move no coins to the callee" do
+      address = insert(:address)
+      transaction = insert_transaction(1, from_address: insert(:address), to_address: insert(:address), value: 0)
+
+      insert_internal_transaction(transaction, 1,
+        from_address: insert(:address),
+        to_address: address,
+        call_type: :callcode
+      )
+
+      insert_internal_transaction(transaction, 2,
+        from_address: insert(:address),
+        to_address: address,
+        call_type: nil,
+        call_type_enum: :callcode
+      )
+
+      assert [] == types_and_blocks(address.hash, [])
+    end
+
     test "returns a transfer to self once" do
       address = insert(:address)
       transaction = insert_transaction(1, from_address: insert(:address), to_address: insert(:address), value: 0)
@@ -543,6 +563,21 @@ defmodule Explorer.Chain.Address.ActivityTest do
              ] = Activity.nested_token_transfers(account.hash, items, [])
     end
 
+    test "and their Safe transaction return a nested token transfer once" do
+      safe = insert(:address)
+      transaction = insert_exec_transaction(1, safe, from_address: insert(:address))
+      user_operation_attrs = [sender_address: safe, user_logs_start_index: 0, user_logs_count: 2]
+      user_operation = insert_user_operation(transaction, user_operation_attrs)
+      for log_index <- 0..2, do: insert_token_transfer(transaction, log_index, to_address: safe)
+
+      items = [safe_transaction: transaction, user_operation: user_operation]
+
+      assert [0, 1, 2] ==
+               safe.hash
+               |> Activity.nested_token_transfers(items, [])
+               |> Enum.map(fn {:token_transfer, token_transfer} -> token_transfer.log_index end)
+    end
+
     test "without logs cover no token transfers" do
       account = insert(:address)
       bundle = insert_transaction(1, to_address: insert(:address), value: 0)
@@ -594,14 +629,23 @@ defmodule Explorer.Chain.Address.ActivityTest do
     end
 
     # waits for the default statement timeout of the user operations query
-    test "don't fail the feed when they can't be read in time" do
+    test "fail the feed when they can't be read in time" do
       account = insert(:address)
       insert_user_operation(insert_transaction(1, value: 0), sender_address: account)
       slow_down_user_operations()
 
-      log = capture_log(fn -> assert {:ok, [], false} = Activity.user_operations(account.hash, []) end)
+      log = capture_log(fn -> assert {:error, :statement_timeout} = Activity.user_operations(account.hash, []) end)
 
       assert log =~ "aborted after running longer than 2000 ms"
+    end
+
+    # waits for the default statement timeout of the user operations query
+    test "fail the feed when it reads them and they can't be read in time" do
+      account = insert(:address)
+      insert_user_operation(insert_transaction(1, value: 0), sender_address: account)
+      slow_down_user_operations()
+
+      capture_log(fn -> assert {:error, :statement_timeout} = Activity.address_to_activity(account.hash) end)
     end
 
     # waits for the default statement timeout of the user operations query
@@ -687,12 +731,12 @@ defmodule Explorer.Chain.Address.ActivityTest do
       account = insert(:contract_address)
       insert_user_operation(insert_transaction(1, []), sender_address: account)
 
-      assert Activity.available?(account)
-      refute Activity.available?(insert(:contract_address))
+      assert {:ok, true} == Activity.available?(account)
+      assert {:ok, false} == Activity.available?(insert(:contract_address))
 
       put_account_abstraction_config(enabled: false)
 
-      refute Activity.available?(account)
+      assert {:ok, false} == Activity.available?(account)
     end
   end
 

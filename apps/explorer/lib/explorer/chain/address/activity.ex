@@ -12,8 +12,8 @@ defmodule Explorer.Chain.Address.Activity do
     * token transfers from or to the address (`:token_transfer`);
     * successful internal transactions of successful transactions with a
       positive native coin value from or to the address (`:internal_transaction`),
-      except delegate calls: they move no coins, the tracers only copy the value
-      of the parent call into them.
+      except delegate calls and call codes: they move no coins, the tracers only
+      copy the value of the parent call into them.
 
   Failed sent transactions and user operations are returned, as the address has
   signed them, and they cost a fee. Failed calls of `execTransaction` are not:
@@ -34,8 +34,9 @@ defmodule Explorer.Chain.Address.Activity do
   transactions there are returned separately: a bundle has user operations of
   other accounts too. A user operation in a bundle sent by the address itself is
   not returned, as the transaction covers it. The user operations are read before
-  the other items with a timeout of their own: if it is hit, the feed is returned
-  without them, with their token transfers returned separately.
+  the other items with a timeout of their own: if it is hit, the feed is not
+  returned, as a feed without some user operations would show their token
+  transfers outside of them.
 
   Items are ordered by `(block_number, transaction_index)` descending. Within one
   transaction, the transaction itself goes first, then its user operations by
@@ -78,8 +79,8 @@ defmodule Explorer.Chain.Address.Activity do
   # the selector of `execTransaction`, the same in all the supported versions of Safe
   @safe_exec_transaction_method_id <<0x6A761202::32>>
 
-  # the range of the log indexes of a whole transaction
-  @all_log_indexes 0..2_147_483_647
+  # the calls that execute the code of the callee in the context of the caller: they move no coins
+  @no_transfer_call_types [:delegatecall, :callcode]
 
   @type item_type ::
           :transaction | :user_operation | :safe_transaction | :coin_transfer | :token_transfer | :internal_transaction
@@ -106,46 +107,43 @@ defmodule Explorer.Chain.Address.Activity do
   the smart contracts that have sent user operations (ERC-4337). Popular smart
   contracts get a lot of transactions and internal transactions without a native
   coin value, and the feed queries would scan all of them.
+
+  Returns `{:error, :statement_timeout}` when the check of the user operations
+  sender hits the timeout.
   """
-  @spec available?(Address.t(), [Chain.api?()]) :: boolean()
+  @spec available?(Address.t(), [Chain.api?()]) :: {:ok, boolean()} | {:error, :statement_timeout}
   def available?(address, options \\ []) do
-    not Address.smart_contract?(address) or Address.eoa_with_code?(address) or MasterCopy.safe_proxy?(address) or
-      UserOperation.sender?(address.hash, options)
+    if not Address.smart_contract?(address) or Address.eoa_with_code?(address) or MasterCopy.safe_proxy?(address),
+      do: {:ok, true},
+      else: UserOperation.sender?(address.hash, options)
   end
 
   @doc """
   Reads the user operations `address_to_activity/2` needs for the page, with the
-  same `options`, and tells whether all of them were read. They are not when the
-  query hits its timeout, which happens for the senders with tens of thousands of
-  user operations.
+  same `options`: the newest ones, or, with a paging key, all of its block and
+  `page_size` of the older blocks. The user operations of the paging key's block
+  are read whole, as the previous page may have shown some of them with their
+  token transfers, and this page would return the rest of their token transfers
+  again.
 
-  The following pages must do without user operations then, with the
-  `user_operations: []` option of `address_to_activity/2`: this page returns their
-  token transfers separately, and a following page would drop the rest of them.
-
-  The user operations of the paging key's block are the exception: the previous
-  page may have shown some of them with their token transfers, and this page
-  would return the rest of their token transfers again. Returns
-  `{:error, :statement_timeout}` when they can't be read in time.
+  Returns `{:error, :statement_timeout}` when the query hits its timeout, which
+  happens for the senders with tens of thousands of user operations: a feed
+  without some of them would show their token transfers outside of them.
 
   Returns no user operations when the microservice is disabled.
   """
   @spec user_operations(Hash.Address.t(), [Chain.paging_options() | Chain.api?()]) ::
-          {:ok, [UserOperation.t()], boolean()} | {:error, :statement_timeout}
+          {:ok, [UserOperation.t()]} | {:error, :statement_timeout}
   def user_operations(address_hash, options) do
     if UserOperation.enabled?(),
       do: read_user_operations(address_hash, paging_options(options), Keyword.take(options, [:api?])),
-      else: {:ok, [], true}
+      else: {:ok, []}
   end
 
   # One read is enough for all the rounds: a round needs no more items than the
   # user operations left.
-  defp read_user_operations(address_hash, %PagingOptions{key: nil, page_size: page_size}, options) do
-    case UserOperation.sender_to_user_operations(address_hash, [limit: page_size] ++ options) do
-      {:ok, user_operations} -> {:ok, user_operations, true}
-      {:error, :statement_timeout} -> {:ok, [], false}
-    end
-  end
+  defp read_user_operations(address_hash, %PagingOptions{key: nil, page_size: page_size}, options),
+    do: UserOperation.sender_to_user_operations(address_hash, [limit: page_size] ++ options)
 
   # All the user operations of the paging key's block are read, as the previous page
   # may have ended on one of them, and its token transfers are still to be dropped.
@@ -154,14 +152,14 @@ defmodule Explorer.Chain.Address.Activity do
          %PagingOptions{key: %{block_number: block_number}, page_size: page_size},
          options
        ) do
-    older_blocks_options = [before_block_number: block_number, limit: page_size] ++ options
-
     with {:ok, user_operations} <-
-           UserOperation.sender_to_user_operations(address_hash, [block_number: block_number] ++ options) do
-      case UserOperation.sender_to_user_operations(address_hash, older_blocks_options) do
-        {:ok, older_user_operations} -> {:ok, user_operations ++ older_user_operations, true}
-        {:error, :statement_timeout} -> {:ok, user_operations, false}
-      end
+           UserOperation.sender_to_user_operations(address_hash, [block_number: block_number] ++ options),
+         {:ok, older_user_operations} <-
+           UserOperation.sender_to_user_operations(
+             address_hash,
+             [before_block_number: block_number, limit: page_size] ++ options
+           ) do
+      {:ok, user_operations ++ older_user_operations}
     end
   end
 
@@ -219,7 +217,7 @@ defmodule Explorer.Chain.Address.Activity do
         {:ok, user_operations}
 
       :error ->
-        with {:ok, user_operations, _read?} <- user_operations(address_hash, options), do: {:ok, user_operations}
+        user_operations(address_hash, options)
     end
   end
 
@@ -434,29 +432,61 @@ defmodule Explorer.Chain.Address.Activity do
           [{:token_transfer, TokenTransfer.t()}]
   def nested_token_transfers(address_hash, items, options) do
     limit = Chain.get_token_transfers_per_transaction_preview_count() + 1
-    {transaction_hashes, log_index_ranges} = items |> Enum.flat_map(&nested_logs/1) |> Enum.unzip()
+    options = [address_hash: address_hash, limit: limit] ++ options
 
-    token_transfers =
+    transaction_hashes =
+      for {type, transaction} <- items, type in [:transaction, :safe_transaction], do: transaction.hash
+
+    user_operations = for {:user_operation, user_operation} <- items, do: user_operation
+
+    # a bundle has user operations of other accounts: only the logs of the user operation are its own
+    bundle_token_transfers =
       Chain.transactions_to_token_transfers(
-        transaction_hashes,
-        [address_hash: address_hash, limit: limit, log_index_ranges: log_index_ranges] ++ options
+        Enum.map(user_operations, & &1.transaction_hash),
+        [log_index_ranges: Enum.map(user_operations, &UserOperation.log_indexes/1)] ++ options
       )
 
-    transaction_hashes
-    |> Enum.zip(log_index_ranges)
-    |> Enum.flat_map(fn {transaction_hash, log_index_range} ->
-      token_transfers
-      |> Map.get(transaction_hash, [])
-      |> Enum.filter(&(&1.log_index in log_index_range))
-      |> Chain.flat_1155_batch_token_transfers()
-      # the flattening reverses the items of a batch
-      |> Enum.sort_by(&{&1.log_index, &1.index_in_batch})
-      |> Enum.take(limit)
-    end)
+    transaction_token_transfers = Chain.transactions_to_token_transfers(transaction_hashes, options)
+
+    items
+    |> Enum.flat_map(&item_token_transfers(&1, transaction_token_transfers, bundle_token_transfers, limit))
+    # a token transfer inside several items, e.g. a Safe transaction and its user
+    # operation, is returned once: the view finds the ones of an item by the hash
+    # and the log index
+    |> Enum.uniq_by(&{&1.transaction_hash, &1.log_index, &1.index_in_batch})
     |> put_transactions(items)
     # the bundle transactions of the user operations are not among the items
     |> Chain.select_repo(options).preload(:transaction)
     |> Enum.map(&{:token_transfer, &1})
+  end
+
+  defp item_token_transfers({type, transaction}, transaction_token_transfers, _bundle_token_transfers, limit)
+       when type in [:transaction, :safe_transaction] do
+    transaction_token_transfers |> Map.get(transaction.hash, []) |> flat_batches(limit)
+  end
+
+  defp item_token_transfers(
+         {:user_operation, user_operation},
+         _transaction_token_transfers,
+         bundle_token_transfers,
+         limit
+       ) do
+    log_indexes = UserOperation.log_indexes(user_operation)
+
+    bundle_token_transfers
+    |> Map.get(user_operation.transaction_hash, [])
+    |> Enum.filter(&(&1.log_index in log_indexes))
+    |> flat_batches(limit)
+  end
+
+  defp item_token_transfers(_item, _transaction_token_transfers, _bundle_token_transfers, _limit), do: []
+
+  defp flat_batches(token_transfers, limit) do
+    token_transfers
+    |> Chain.flat_1155_batch_token_transfers()
+    # the flattening reverses the items of a batch
+    |> Enum.sort_by(&{&1.log_index, &1.index_in_batch})
+    |> Enum.take(limit)
   end
 
   defp put_transactions(token_transfers, items) do
@@ -469,15 +499,6 @@ defmodule Explorer.Chain.Address.Activity do
       end
     end)
   end
-
-  # The transaction and the log indexes of the token transfers shown inside the item.
-  defp nested_logs({type, transaction}) when type in [:transaction, :safe_transaction],
-    do: [{transaction.hash, @all_log_indexes}]
-
-  defp nested_logs({:user_operation, user_operation}),
-    do: [{user_operation.transaction_hash, UserOperation.log_indexes(user_operation)}]
-
-  defp nested_logs(_item), do: []
 
   @doc """
   Replaces the entities of the items of the given types with the result of a
@@ -804,7 +825,8 @@ defmodule Explorer.Chain.Address.Activity do
       |> where(
         [internal_transaction],
         not coalesce(
-          internal_transaction.call_type == ^:delegatecall or internal_transaction.call_type_enum == ^:delegatecall,
+          internal_transaction.call_type in ^@no_transfer_call_types or
+            internal_transaction.call_type_enum in ^@no_transfer_call_types,
           false
         )
       )
