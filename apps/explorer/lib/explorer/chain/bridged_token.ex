@@ -41,6 +41,11 @@ defmodule Explorer.Chain.BridgedToken do
   # keccak 256 from token1()
   @token1_signature "0xd21220a7"
 
+  # tokens whose bridge returned an undecodable `destinationChainId()` inside a
+  # successful RPC envelope; kept in memory (not in the DB) so they are not
+  # re-probed on every cycle but become eligible again after a restart
+  @undecodable_destination_chain_ids_key {__MODULE__, :undecodable_destination_chain_ids}
+
   @derive {JSON.Encoder,
            except: [
              :__meta__,
@@ -211,7 +216,9 @@ defmodule Explorer.Chain.BridgedToken do
   Fetches bridged tokens metadata from OmniBridge.
   """
   def fetch_omni_bridged_tokens_metadata(token_addresses) do
-    Enum.each(token_addresses, fn token_address_hash ->
+    token_addresses
+    |> Enum.reject(&undecodable_destination_chain_id?/1)
+    |> Enum.each(fn token_address_hash ->
       created_from_internal_transaction_success_query =
         Address.creation_internal_transaction_query(token_address_hash)
 
@@ -381,9 +388,12 @@ defmodule Explorer.Chain.BridgedToken do
         # a successful RPC envelope. Do not mark the token as not bridged: the
         # bad result may be transient (e.g. a flaky proxy), and `bridged: false`
         # would be permanent — the periodic worker only re-selects tokens with
-        # a null status. Leave the token unprocessed; it is retried next cycle.
+        # a null status. Instead, remember the token in memory so it is not
+        # re-probed on every cycle; a restart clears the memory and re-probes.
+        remember_undecodable_destination_chain_id(token_address_hash)
+
         Logger.warning(fn ->
-          "could not decode destinationChainId() for token #{to_string(token_address_hash)}, skipping it"
+          "could not decode destinationChainId() for token #{to_string(token_address_hash)}, skipping it until restart"
         end)
 
         :ok
@@ -486,6 +496,18 @@ defmodule Explorer.Chain.BridgedToken do
   end
 
   def decode_contract_integer_response(_resp), do: nil
+
+  defp undecodable_destination_chain_id?(token_address_hash) do
+    token_address_hash in :persistent_term.get(@undecodable_destination_chain_ids_key, MapSet.new())
+  end
+
+  defp remember_undecodable_destination_chain_id(token_address_hash) do
+    skipped = :persistent_term.get(@undecodable_destination_chain_ids_key, MapSet.new())
+
+    unless token_address_hash in skipped do
+      :persistent_term.put(@undecodable_destination_chain_ids_key, MapSet.put(skipped, token_address_hash))
+    end
+  end
 
   defp set_token_bridged_status(token_address_hash, status) do
     case Repo.get(Token, token_address_hash) do
