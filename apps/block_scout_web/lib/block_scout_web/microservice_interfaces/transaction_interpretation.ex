@@ -127,9 +127,10 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
   Returns a map from the hash of a transaction or a user operation to the
   interpretation in the same format as `interpret/1` returns it. The ones that
-  are not successful, whose data can't be read, or that the service failed to
-  interpret are absent from the map. Returns an empty map when the service is
-  disabled.
+  are not successful, whose data can't be read, that a reorg has moved to another
+  block since they were read, or that the service failed to interpret are absent
+  from the map, as well as OP Stack post-exec transactions, see `interpret/1`.
+  Returns an empty map when the service is disabled.
 
   The summaries cached by the service are read with one request to its batch
   cache endpoint first; only the other transactions are sent for
@@ -149,7 +150,8 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   @spec interpret_batch([Transaction.t() | UserOperation.t()]) :: %{Hash.Full.t() => map() | :timeout}
   def interpret_batch(transactions) do
     with true <- enabled?(),
-         [_ | _] = transactions <- Enum.filter(transactions, &success_transaction_or_user_op?/1) do
+         [_ | _] = transactions <-
+           Enum.filter(transactions, &(success_transaction_or_user_op?(&1) and not post_exec_transaction?(&1))) do
       hashes = Enum.map(transactions, &to_string(&1.hash))
 
       # a failed cache read only costs the interpretation of all the transactions
@@ -354,7 +356,9 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
     task =
       Task.async(fn ->
-        Enum.unzip(batch_request_bodies(transactions) ++ batch_user_operation_request_bodies(user_operations))
+        (batch_request_bodies(transactions) ++ batch_user_operation_request_bodies(user_operations))
+        |> reject_reorged()
+        |> Enum.unzip()
       end)
 
     case Task.yield(task, timeout) || Task.shutdown(task, :brutal_kill) do
@@ -372,6 +376,30 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
         {:error, :timeout}
     end
   end
+
+  # Drops the transactions and the user operations that a reorg has moved to
+  # another block since they were read: their bodies may mix the data of both
+  # blocks, and the service would cache the summaries made from them. It goes after
+  # the bodies are built, so that a reorg in the meantime is noticed too. The hash
+  # of the block is enough: the indexes of its transactions and logs never change.
+  defp reject_reorged([]), do: []
+
+  defp reject_reorged(items_and_bodies) do
+    transaction_hashes = items_and_bodies |> Enum.map(fn {item, _body} -> transaction_hash(item) end) |> Enum.uniq()
+
+    query =
+      from(transaction in Transaction,
+        where: transaction.hash in ^transaction_hashes and transaction.block_consensus == true,
+        select: {transaction.hash, transaction.block_hash}
+      )
+
+    block_hashes = query |> Chain.select_repo(@api_true).all() |> Map.new()
+
+    Enum.filter(items_and_bodies, fn {item, _body} -> block_hashes[transaction_hash(item)] == item.block_hash end)
+  end
+
+  defp transaction_hash(%Transaction{hash: hash}), do: hash
+  defp transaction_hash(%UserOperation{transaction_hash: hash}), do: hash
 
   # Same as `prepare_request_body/1` for each of the transactions, with their
   # token transfers, internal transactions and logs fetched for all of them at
@@ -755,8 +783,8 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   defp preload_results_template_variables(results) do
     variables =
       for %{"success" => true, "data" => %{"summaries" => summaries}} <- results,
-          %{"summary_template_variables" => summary_template_variables} <- summaries,
-          {_name, variable} <- summary_template_variables,
+          summary <- summaries,
+          {_name, variable} <- summary_template_variables(summary),
           do: variable
 
     tokens = variables |> template_variables_hashes(:token) |> tokens_by_hashes()
@@ -773,23 +801,22 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
          address_tags
        ) do
     summaries_updated =
-      Enum.map(summaries, fn
-        %{"summary_template_variables" => summary_template_variables} = summary ->
-          summary_template_variables_preloaded =
-            Map.new(summary_template_variables, fn {key, value} ->
-              {key, preload_template_variable(value, tokens, addresses, address_tags)}
-            end)
+      Enum.map(summaries, fn summary ->
+        summary_template_variables_preloaded =
+          Map.new(summary_template_variables(summary), fn {key, value} ->
+            {key, preload_template_variable(value, tokens, addresses, address_tags)}
+          end)
 
-          Map.put(summary, "summary_template_variables", summary_template_variables_preloaded)
-
-        summary ->
-          summary
+        Map.put(summary, "summary_template_variables", summary_template_variables_preloaded)
       end)
 
     %{"success" => true, "data" => Map.put(data, "summaries", summaries_updated)}
   end
 
   defp preload_result_template_variables(result, _tokens, _addresses, _address_tags), do: result
+
+  # The service may return a summary without the variables or with `null` instead of them.
+  defp summary_template_variables(summary), do: summary["summary_template_variables"] || %{}
 
   defp preload_template_variable(variable, tokens, addresses, address_tags) do
     case template_variable_hash(variable) do

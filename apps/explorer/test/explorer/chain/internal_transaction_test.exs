@@ -148,6 +148,25 @@ defmodule Explorer.Chain.InternalTransactionTest do
       assert internal_transactions[transaction.hash] == single_transaction_internal_transactions(transaction, options)
     end
 
+    test "returns the internal transactions of each transaction when a reorg has moved the transactions" do
+      block = insert(:block)
+      transactions = for _ <- 1..2, do: :transaction |> insert() |> with_block(block)
+
+      for transaction <- with_reorg(transactions) do
+        insert(:internal_transaction,
+          transaction: transaction,
+          index: transaction.index,
+          block_number: transaction.block_number,
+          transaction_index: transaction.index
+        )
+      end
+
+      internal_transactions = InternalTransaction.transactions_to_internal_transactions(transactions, [])
+
+      assert Enum.map(transactions, &{&1.hash, [&1.index + 1]}) ==
+               Enum.map(transactions, &{&1.hash, Enum.map(internal_transactions[&1.hash] || [], fn it -> it.index end)})
+    end
+
     test "returns an empty map without transactions" do
       assert InternalTransaction.transactions_to_internal_transactions([], []) == %{}
     end

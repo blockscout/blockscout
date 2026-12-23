@@ -324,17 +324,47 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
       assert %{"type" => "address", "value" => %{"public_tags" => [%{label: "template"}]}} = address_variable
     end
 
-    test "keeps a cached summary without the template variables as is", %{bypass: bypass} do
-      transactions = for _ <- 1..2, do: :transaction |> insert() |> with_block(status: :ok)
-      malformed_summary = %{"success" => true, "data" => %{"summaries" => [%{"summary_template" => ""}]}}
+    test "returns a cached summary without the template variables with empty ones", %{bypass: bypass} do
+      transactions = for _ <- 1..3, do: :transaction |> insert() |> with_block(status: :ok)
+      summary_without_variables = %{"success" => true, "data" => %{"summaries" => [%{"summary_template" => ""}]}}
       summary = summary(%{"text" => %{"type" => "string", "value" => "text"}})
 
       Bypass.expect_once(bypass, "POST", "/cache/batch", fn conn ->
-        Conn.resp(conn, 200, Jason.encode!([malformed_summary, summary]))
+        Conn.resp(conn, 200, Jason.encode!([summary_without_variables, summary(nil), summary]))
       end)
 
       assert TransactionInterpretation.interpret_batch(transactions) ==
-               transactions |> Enum.map(& &1.hash) |> Enum.zip([malformed_summary, summary]) |> Map.new()
+               transactions |> Enum.map(& &1.hash) |> Enum.zip([summary(%{}), summary(%{}), summary]) |> Map.new()
+    end
+
+    test "doesn't send OP Stack post-exec transactions" do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      Application.put_env(:explorer, :chain_type, :optimism)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      # no expectations are set, so any request, including the one to the cache, would fail the test
+      transaction = :transaction |> insert(type: 0x7D, to_address: nil) |> with_block(status: :ok)
+
+      assert TransactionInterpretation.interpret_batch([transaction]) == %{}
+    end
+
+    test "doesn't send the transactions that a reorg has moved since they were read", %{bypass: bypass} do
+      block = insert(:block)
+      moved_transactions = for _ <- 1..2, do: :transaction |> insert() |> with_block(block, status: :ok)
+      transaction = :transaction |> insert() |> with_block(status: :ok)
+      with_reorg(moved_transactions)
+
+      transaction_hash_string = to_string(transaction.hash)
+      expect_cache_misses(bypass)
+
+      Bypass.expect_once(bypass, "POST", "/transactions/summary/batch", fn conn ->
+        {:ok, body, conn} = Conn.read_body(conn)
+        assert [%{"data" => %{"hash" => ^transaction_hash_string}}] = Jason.decode!(body)
+        Conn.resp(conn, 200, Jason.encode!([summary(%{})]))
+      end)
+
+      assert TransactionInterpretation.interpret_batch(moved_transactions ++ [transaction]) ==
+               %{transaction.hash => summary(%{})}
     end
 
     test "returns the cached summaries and marks the others when their request bodies are not built in time", %{
@@ -601,6 +631,17 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
 
       assert one_count > 0
       assert many_count == one_count
+    end
+
+    test "are not sent when a reorg has moved their bundle since they were read", %{bypass: bypass} do
+      bundle = :transaction |> insert() |> with_block(status: :ok)
+      user_operation = insert_user_operation(bundle, [])
+      with_reorg([bundle])
+
+      # a request to the summary batch endpoint would fail the test
+      expect_cache_misses(bypass)
+
+      assert TransactionInterpretation.interpret_batch([user_operation]) == %{}
     end
 
     test "have no summaries when the logs can't be read", %{bypass: bypass} do

@@ -694,7 +694,7 @@ defmodule Explorer.Chain.InternalTransaction do
 
   def transactions_to_internal_transactions(transactions, options) when is_list(options) do
     include_zero_value? = Keyword.get(options, :include_zero_value, true)
-    blocks = Map.new(transactions, &{&1.block_number, &1.block})
+    transactions_by_hash = Map.new(transactions, &{&1.hash, &1})
 
     transaction_internal_transactions_query =
       __MODULE__
@@ -705,14 +705,18 @@ defmodule Explorer.Chain.InternalTransaction do
       |> include_zero_value(include_zero_value?)
       |> limit(^@default_paging_options.page_size)
       |> order_by([internal_transaction], asc: internal_transaction.index)
+      |> select_merge([transaction: transaction], %{transaction_hash: transaction.hash})
 
     transactions
     |> Enum.map(& &1.hash)
     |> Chain.transaction_hashes_lateral_query(transaction_internal_transactions_query)
     |> Chain.select_repo(options).all()
-    |> Enum.map(&%{&1 | block: blocks[&1.block_number]})
+    # not by the block number and the index: a reorg may have moved the transactions since they were read
+    |> Enum.map(fn internal_transaction ->
+      transaction = transactions_by_hash[internal_transaction.transaction_hash]
+      %{internal_transaction | transaction: transaction, block: transaction.block}
+    end)
     |> preload_error(options)
-    |> preload_transaction(nil, transactions)
     |> preload_addresses(options)
     |> Enum.group_by(& &1.transaction_hash)
     |> Map.new(fn {transaction_hash, internal_transactions} ->

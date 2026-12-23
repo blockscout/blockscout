@@ -787,6 +787,22 @@ defmodule Explorer.Factory do
     |> Repo.preload(:block)
   end
 
+  @doc """
+  Moves the transactions of one block to a new block with the same number and
+  shifts their indexes by one, as a reorg may do.
+  """
+  def with_reorg([%Transaction{block_hash: block_hash, block_number: block_number} | _] = transactions) do
+    Block |> Repo.get!(block_hash) |> Ecto.Changeset.change(consensus: false) |> Repo.update!()
+    block = insert(:block, number: block_number)
+
+    Enum.map(transactions, fn transaction ->
+      transaction
+      |> Transaction.changeset(%{block_hash: block.hash, index: Kernel.+(transaction.index, 1)})
+      |> Repo.update!()
+      |> Repo.preload(:block, force: true)
+    end)
+  end
+
   def with_contract_creation(%Transaction{} = transaction, %Address{hash: contract_address_hash}) do
     transaction
     |> Transaction.changeset(%{

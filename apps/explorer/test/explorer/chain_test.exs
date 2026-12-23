@@ -1850,6 +1850,25 @@ defmodule Explorer.ChainTest do
       assert Enum.to_list(0..49) ++ [65, 66] == Enum.map(logs[transaction.hash], & &1.index)
     end
 
+    test "returns the logs of each transaction when a reorg has moved the transactions" do
+      block = insert(:block)
+      transactions = for _ <- 1..2, do: :transaction |> insert() |> with_block(block)
+
+      for transaction <- with_reorg(transactions) do
+        insert(:log,
+          transaction: transaction,
+          index: transaction.index,
+          block: transaction.block,
+          block_number: transaction.block_number
+        )
+      end
+
+      logs = Chain.transactions_to_logs(transactions, [])
+
+      assert Enum.map(transactions, &{&1.hash, [&1.index + 1]}) ==
+               Enum.map(transactions, &{&1.hash, Enum.map(logs[&1.hash] || [], fn log -> log.index end)})
+    end
+
     test "returns an empty map without transactions" do
       assert Chain.transactions_to_logs([], []) == %{}
     end

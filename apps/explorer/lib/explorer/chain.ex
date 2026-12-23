@@ -16,6 +16,7 @@ defmodule Explorer.Chain do
       preload: 2,
       preload: 3,
       select: 3,
+      select_merge: 3,
       subquery: 1,
       where: 2,
       where: 3
@@ -2048,8 +2049,10 @@ defmodule Explorer.Chain do
       |> where([transaction: transaction], transaction.hash == parent_as(:transaction_hashes).hash)
       |> limit(^@default_page_size)
       |> order_by([log], asc: log.index)
+      |> select_merge([transaction: transaction], %{transaction_hash: transaction.hash})
 
     transaction_hashes = Enum.map(transactions, & &1.hash)
+    transactions_by_hash = Map.new(transactions, &{&1.hash, &1})
 
     logs_query =
       case options[:log_index_ranges] do
@@ -2059,9 +2062,11 @@ defmodule Explorer.Chain do
 
     logs_query
     |> select_repo(options).all()
-    |> Log.preload_block(select_repo(options), Enum.map(transactions, & &1.block))
-    # also restores `transaction_hash` of the logs stored without it
-    |> Log.preload_transaction([], select_repo(options), transactions)
+    # not by the block number and the index: a reorg may have moved the transactions since they were read
+    |> Enum.map(fn log ->
+      transaction = transactions_by_hash[log.transaction_hash]
+      %{log | transaction: transaction, block: transaction.block, block_hash: transaction.block_hash}
+    end)
     |> Log.preload_address(options, select_repo(options))
     |> Log.prepare_data()
     |> Log.prepare_first_topic(options)
