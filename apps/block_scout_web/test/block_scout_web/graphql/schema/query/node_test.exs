@@ -207,4 +207,59 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.NodeTest do
       assert error["message"] == "Token transfer not found."
     end
   end
+
+  describe "node field for logs" do
+    @log_query "query ($id: ID!) { node(id: $id) { ... on Log { id index transaction_hash } } }"
+
+    test "with the 'id' returned by a connection", %{conn: conn} do
+      transaction = :transaction |> insert() |> with_block()
+      log = insert(:log, transaction: transaction, block: transaction.block, block_number: transaction.block_number)
+
+      query = "query ($hash: FullHash!) { transaction(hash: $hash) { logs(first: 1) { edges { node { id } } } } }"
+
+      response =
+        conn
+        |> get("/api/v1/graphql", query: query, variables: %{"hash" => to_string(transaction.hash)})
+        |> json_response(200)
+
+      assert %{"data" => %{"transaction" => %{"logs" => %{"edges" => [%{"node" => %{"id" => id}}]}}}} = response
+
+      conn = get(conn, "/api/v1/graphql", query: @log_query, variables: %{"id" => id})
+
+      assert json_response(conn, 200)["data"]["node"] == %{
+               "id" => id,
+               "index" => log.index,
+               "transaction_hash" => to_string(transaction.hash)
+             }
+    end
+
+    for {name, id} <- [
+          {"malformed JSON", "{"},
+          {"JSON which is not an object", "1"},
+          {"a missing field", ~s({"block_number": 1, "index": 0})},
+          {"a field of a wrong type", ~s({"block_number": "1", "index": 0, "transaction_hash": null})},
+          {"a too large number", ~s({"block_number": 2147483648, "index": 0, "transaction_hash": null})},
+          {"an invalid transaction hash", ~s({"block_number": 1, "index": 0, "transaction_hash": "0x1"})},
+          {"a transaction hash which is not a string", ~s({"block_number": 1, "index": 0, "transaction_hash": 1})}
+        ] do
+      test "returns an error for an 'id' with #{name}", %{conn: conn} do
+        conn =
+          get(conn, "/api/v1/graphql",
+            query: @log_query,
+            variables: %{"id" => Base.encode64("Log:" <> unquote(id))}
+          )
+
+        assert %{"errors" => [%{"message" => "Invalid log ID."}]} = json_response(conn, 200)
+      end
+    end
+
+    test "with 'id' for a non-existent log", %{conn: conn} do
+      id =
+        Base.encode64("Log:" <> Utils.JSON.encode!(%{block_number: 1, index: 0, transaction_hash: nil}))
+
+      conn = get(conn, "/api/v1/graphql", query: @log_query, variables: %{"id" => id})
+
+      assert %{"errors" => [%{"message" => "Log not found."}]} = json_response(conn, 200)
+    end
+  end
 end

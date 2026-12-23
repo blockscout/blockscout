@@ -7,7 +7,7 @@ defmodule BlockScoutWeb.TransactionStateControllerTest do
   import BlockScoutWeb.Routers.WebRouter.Helpers, only: [transaction_state_path: 3]
   import BlockScoutWeb.WeiHelper, only: [format_wei_value: 2]
   import EthereumJSONRPC, only: [integer_to_quantity: 1]
-  alias Explorer.Chain.Wei
+  alias Explorer.Chain.{InternalTransaction, Wei}
   alias Indexer.Fetcher.CoinBalance.Catchup, as: CoinBalanceCatchup
   alias Explorer.Chain.Cache.Counters.AverageBlockTime
 
@@ -258,6 +258,44 @@ defmodule BlockScoutWeb.TransactionStateControllerTest do
       full_text = Enum.join(items)
       assert(String.contains?(full_text, format_wei_value(%Wei{value: Decimal.new(123)}, :ether)))
       assert(length(items) == 3)
+    end
+
+    # `EthereumJSONRPC.RSK` and `EthereumJSONRPC.Filecoin` variants trace blocks with `trace_block`
+    if Application.compile_env(:explorer, :chain_type) not in [:rsk, :filecoin] do
+      test "returns an error when the node fails to trace the block with the internal transactions storage disabled",
+           %{conn: conn} do
+        initial_config = Application.get_env(:explorer, InternalTransaction)
+        initial_geth_config = Application.get_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth)
+
+        Application.put_env(
+          :explorer,
+          InternalTransaction,
+          Keyword.merge(initial_config || [], storage_disabled?: true)
+        )
+
+        Application.put_env(
+          :ethereum_jsonrpc,
+          EthereumJSONRPC.Geth,
+          Keyword.merge(initial_geth_config || [], tracer: "call_tracer", block_traceable?: true)
+        )
+
+        on_exit(fn ->
+          Application.put_env(:explorer, InternalTransaction, initial_config)
+          Application.put_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth, initial_geth_config)
+        end)
+
+        transaction = :transaction |> insert() |> with_block(status: :ok)
+
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "debug_traceBlockByNumber"}], _ ->
+          {:ok, [%{id: id, error: %{code: -32_000, message: "tracing failed"}}]}
+        end)
+
+        conn = get(conn, transaction_state_path(conn, :index, transaction), %{type: "JSON"})
+
+        assert json_response(conn, 500) == %{
+                 "error" => "Failed to fetch internal transactions of block #{transaction.block_number} from the node"
+               }
+      end
     end
   end
 end

@@ -6,7 +6,7 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.InternalTransaction do
 
   alias Absinthe.Relay.Connection
   alias BlockScoutWeb.Chain
-  alias Explorer.Chain.{InternalTransaction, Transaction}
+  alias Explorer.Chain.{Address, InternalTransaction, Transaction}
   alias Explorer.{GraphQL, PagingOptions}
   alias Indexer.Fetcher.OnDemand.InternalTransaction, as: InternalTransactionOnDemand
 
@@ -38,6 +38,26 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.InternalTransaction do
     |> Chain.transaction_to_internal_transactions(options(args))
     |> Connection.from_list(args, options(args))
   end
+
+  def get_by(%Address{hash: address_hash}, args, _) do
+    connection_args = Map.take(args, [:after, :before, :first, :last])
+
+    # One more internal transaction shows whether there is a next page
+    with {:ok, offset, limit} <- Connection.offset_and_limit_for_query(connection_args, count_options(args)),
+         {:ok, internal_transactions} <- GraphQL.address_to_internal_transactions(address_hash, limit + 1, offset) do
+      internal_transactions
+      |> Enum.take(limit)
+      |> Connection.from_slice(
+        offset,
+        has_previous_page: offset > 0,
+        has_next_page: length(internal_transactions) > limit
+      )
+    end
+  end
+
+  defp count_options(%{before: _}), do: []
+  defp count_options(%{count: count}), do: [count: count]
+  defp count_options(_), do: []
 
   defp options(%{before: _}), do: []
 
