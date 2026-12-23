@@ -69,6 +69,33 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.TransactionTest do
              }
     end
 
+    test "returns no nonce and signature for an OP Stack post-exec transaction", %{conn: conn} do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      Application.put_env(:explorer, :chain_type, :optimism)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      graphql_config = Application.get_env(:block_scout_web, Api.GraphQL)
+      Application.put_env(:block_scout_web, Api.GraphQL, Keyword.put(graphql_config, :rate_limit_disabled?, true))
+      on_exit(fn -> Application.put_env(:block_scout_web, Api.GraphQL, graphql_config) end)
+
+      post_exec = insert(:transaction, type: 0x7D, nonce: 0, r: 0, s: 0, v: 0)
+      regular = insert(:transaction, type: 2, nonce: 0, r: 0, s: 0, v: 0)
+
+      query = "query ($hash: FullHash!) { transaction(hash: $hash) { nonce r s v } }"
+
+      request = get(conn, "/api/v1/graphql", query: query, variables: %{"hash" => to_string(post_exec.hash)})
+
+      assert json_response(request, 200) == %{
+               "data" => %{"transaction" => %{"nonce" => nil, "r" => nil, "s" => nil, "v" => nil}}
+             }
+
+      request = get(conn, "/api/v1/graphql", query: query, variables: %{"hash" => to_string(regular.hash)})
+
+      assert json_response(request, 200) == %{
+               "data" => %{"transaction" => %{"nonce" => "0", "r" => "0", "s" => "0", "v" => "0"}}
+             }
+    end
+
     test "errors for non-existent transaction hash", %{conn: conn} do
       transaction = build(:transaction)
 
