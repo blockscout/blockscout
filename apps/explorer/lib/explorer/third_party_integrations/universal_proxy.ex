@@ -9,6 +9,7 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy do
   @recv_timeout 60_000
 
   @type api_request_params :: %{
+          optional(:invalid_param) => String.t(),
           url: String.t() | nil,
           body: String.t(),
           headers: [{String.t(), String.t()}],
@@ -33,6 +34,9 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy do
   @allowed_protocols [:http, :https, :ws, :wss]
   @reserved_param_types ~w(address chain_id chain_id_dependent)
   @unexpected_error "Unexpected error when calling proxied endpoint"
+  @address_regex ~r/\A0x[0-9a-fA-F]{40}\z/
+  @chain_id_regex ~r/\A[0-9]{1,78}\z/
+  @control_characters_regex ~r/[\x00-\x1f\x7f]/
 
   @cache_name :universal_proxy_config
 
@@ -65,6 +69,8 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy do
       - `decoded_body`: The JSON-decoded response body.
       - `status`: The HTTP status code of the response.
     - On failure due to invalid configuration: A tuple `{"Invalid config: <error_message>", 422}`.
+    - On a malformed request parameter: A tuple `{"Invalid value of '<param>' parameter", 422}`.
+      No request is sent to the third-party service in this case.
     - On unexpected errors: A tuple `{"Unexpected error when calling proxied endpoint", 500}`.
 
   ## Errors
@@ -86,6 +92,10 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy do
     proxy_params
     |> parse_proxy_params()
     |> api_request_inner()
+  end
+
+  defp api_request_inner(%{invalid_param: param}) do
+    {"Invalid value of '#{param}' parameter", 422}
   end
 
   defp api_request_inner(%{
@@ -295,13 +305,35 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy do
           end
 
         %{"location" => _location, "type" => param_type} ->
-          parse_param_location(map, param, proxy_params[param_type])
+          parse_request_param(map, param, param_type, proxy_params[param_type])
 
         _ ->
           map
       end
     end)
   end
+
+  @spec parse_request_param(api_request_params(), endpoint_param(), String.t(), term()) :: api_request_params()
+  defp parse_request_param(api_request_map, param, param_type, value) do
+    if valid_request_param?(param_type, value) do
+      parse_param_location(api_request_map, param, value)
+    else
+      Map.put(api_request_map, :invalid_param, param_type)
+    end
+  end
+
+  # Checks a value taken from the incoming request before it is put into the
+  # proxied request. A missing value is accepted here since such a param is
+  # skipped later.
+  @spec valid_request_param?(String.t(), term()) :: boolean()
+  defp valid_request_param?(_param_type, nil), do: true
+  defp valid_request_param?("address", value) when is_binary(value), do: Regex.match?(@address_regex, value)
+  defp valid_request_param?("chain_id", value) when is_binary(value), do: Regex.match?(@chain_id_regex, value)
+
+  defp valid_request_param?(_param_type, value) when is_binary(value),
+    do: String.valid?(value) and not Regex.match?(@control_characters_regex, value)
+
+  defp valid_request_param?(_param_type, _value), do: false
 
   @spec parse_param_location(api_request_params(), endpoint_param(), String.t()) :: api_request_params()
   defp parse_param_location(
@@ -313,20 +345,19 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy do
     case location do
       "path" ->
         if value do
-          Map.put(api_request_map, :url, String.replace(url, ":#{param_name(params)}", value))
+          # the value must stay within a single path segment
+          encoded_value = URI.encode(value, &URI.char_unreserved?/1)
+          Map.put(api_request_map, :url, String.replace(url, ":#{param_name(params)}", encoded_value))
         else
           api_request_map
         end
 
       "query" ->
-        query_param_name = param_name(params)
-
         updated_uri =
           url
           |> URI.parse()
-          |> URI.append_query("#{query_param_name}=#{value}")
+          |> URI.append_query(URI.encode_query([{param_name(params), value}]))
           |> URI.to_string()
-          |> URI.encode()
 
         Map.put(api_request_map, :url, updated_uri)
 
