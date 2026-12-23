@@ -419,7 +419,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
       assert log =~ "Request bodies of 1 transactions and 0 user operations"
     end
 
-    test "marks the transactions when the service doesn't respond in time" do
+    test "marks only the sent transactions when the service doesn't respond in time" do
       # the service accepts the connections and never answers
       {:ok, service_socket} = :gen_tcp.listen(0, [:binary, active: false])
       {:ok, service_port} = :inet.port(service_socket)
@@ -434,11 +434,15 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
       )
 
       transaction = :transaction |> insert() |> with_block(status: :ok)
+      # is not sent, since a reorg has moved it since it was read
+      moved_transaction = :transaction |> insert() |> with_block(status: :ok)
+      with_reorg([moved_transaction])
 
       # the cache read times out too, after 2 s
       log =
         capture_log(fn ->
-          assert TransactionInterpretation.interpret_batch([transaction]) == %{transaction.hash => :timeout}
+          assert TransactionInterpretation.interpret_batch([moved_transaction, transaction]) ==
+                   %{transaction.hash => :timeout}
         end)
 
       assert log =~ "[warning]"

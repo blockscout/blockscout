@@ -143,9 +143,9 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   all the user operations at once.
 
   If the request bodies are not built within 15 seconds, nothing is sent for
-  interpretation. Then, or if the interpretation request times out, the cached
-  summaries are returned, and the other transactions and user operations are
-  mapped to `:timeout`.
+  interpretation, and all the transactions and user operations without a cached
+  summary are mapped to `:timeout`. If the interpretation request times out, only
+  the ones sent with it are. The cached summaries are returned in both cases.
   """
   @spec interpret_batch([Transaction.t() | UserOperation.t()]) :: %{Hash.Full.t() => map() | :timeout}
   def interpret_batch(transactions) do
@@ -166,14 +166,9 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
         |> Enum.reject(&Map.has_key?(cached_results, &1.hash))
         |> Enum.split_with(&match?(%UserOperation{}, &1))
 
-      post_timeout = batch_timeout(:batch_post_timeout, @batch_post_timeout)
-
       {interpreted_results, timed_out} =
-        with {:ok, {requested_transactions, bodies}} <- batch_request_bodies_in_time(transactions, user_operations),
-             {:ok, results} <-
-               batch_successful_results(interpret_batch_url(), requested_transactions, bodies, post_timeout, :error) do
-          {results, []}
-        else
+        case batch_request_bodies_in_time(transactions, user_operations) do
+          {:ok, {requested_transactions, bodies}} -> interpret_request_bodies(requested_transactions, bodies)
           {:error, :timeout} -> {%{}, transactions ++ user_operations}
         end
 
@@ -185,6 +180,16 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
       |> Map.merge(Map.new(timed_out, &{&1.hash, :timeout}))
     else
       _ -> %{}
+    end
+  end
+
+  # Returns the results and the transactions the service didn't respond for in time.
+  defp interpret_request_bodies(transactions, bodies) do
+    post_timeout = batch_timeout(:batch_post_timeout, @batch_post_timeout)
+
+    case batch_successful_results(interpret_batch_url(), transactions, bodies, post_timeout, :error) do
+      {:ok, results} -> {results, []}
+      {:error, :timeout} -> {%{}, transactions}
     end
   end
 
