@@ -3904,6 +3904,26 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       Bypass.down(bypass)
     end
 
+    test "returns no summaries for an OP Stack post-exec transaction without requesting the interpreter", %{conn: conn} do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      Application.put_env(:explorer, :chain_type, :optimism)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      # no expectations are set, so any request, including the one to the cache, would fail the test
+      bypass = Bypass.open()
+
+      Application.put_env(:block_scout_web, BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        enabled: true,
+        service_url: "http://localhost:#{bypass.port}"
+      )
+
+      transaction = :transaction |> insert(type: 0x7D, to_address: nil) |> with_block(status: :ok)
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/summary")
+
+      assert json_response(request, 200) == %{"success" => true, "data" => %{"summaries" => []}}
+    end
+
     test "returns an error when the interpreter response can't be decoded", %{conn: conn} do
       bypass = Bypass.open()
 
