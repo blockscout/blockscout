@@ -668,32 +668,36 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
   end
 
   describe "/blocks/{block_hash_or_number}/transactions" do
-    test "type=contract_creation excludes OP Stack post-exec transactions", %{conn: conn} do
-      initial_chain_type = Application.get_env(:explorer, :chain_type)
-      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+    # The response is validated against a schema built at compile time, so the chain type can
+    # only be switched at runtime between those that share the same transaction schema shape.
+    if @chain_type in [:default, :optimism] do
+      test "type=contract_creation excludes OP Stack post-exec transactions", %{conn: conn} do
+        initial_chain_type = Application.get_env(:explorer, :chain_type)
+        on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
 
-      block = insert(:block)
+        block = insert(:block)
 
-      [post_exec, creation, untyped_creation] =
-        for type <- [0x7D, 2, nil] do
-          :transaction |> insert(type: type, to_address: nil, to_address_hash: nil) |> with_block(block)
+        [post_exec, creation, untyped_creation] =
+          for type <- [0x7D, 2, nil] do
+            :transaction |> insert(type: type, to_address: nil, to_address_hash: nil) |> with_block(block)
+          end
+
+        hashes = fn ->
+          conn
+          |> get("/api/v2/blocks/#{block.number}/transactions", %{"type" => "contract_creation"})
+          |> json_response(200)
+          |> Map.fetch!("items")
+          |> MapSet.new(& &1["hash"])
         end
 
-      hashes = fn ->
-        conn
-        |> get("/api/v2/blocks/#{block.number}/transactions", %{"type" => "contract_creation"})
-        |> json_response(200)
-        |> Map.fetch!("items")
-        |> MapSet.new(& &1["hash"])
+        creations = MapSet.new([creation, untyped_creation], &to_string(&1.hash))
+
+        Application.put_env(:explorer, :chain_type, :optimism)
+        assert hashes.() == creations
+
+        Application.put_env(:explorer, :chain_type, :default)
+        assert hashes.() == MapSet.put(creations, to_string(post_exec.hash))
       end
-
-      creations = MapSet.new([creation, untyped_creation], &to_string(&1.hash))
-
-      Application.put_env(:explorer, :chain_type, :optimism)
-      assert hashes.() == creations
-
-      Application.put_env(:explorer, :chain_type, :default)
-      assert hashes.() == MapSet.put(creations, to_string(post_exec.hash))
     end
 
     test "return 422 on invalid parameter", %{conn: conn} do
