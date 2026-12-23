@@ -20,6 +20,17 @@ defmodule BlockScoutWeb.API.RPC.RPCView do
     }
   end
 
+  # The internal transactions are traced on the node, and the request stopped before `next_block`. Unlike the pending
+  # status, the same request gives the same result: the next one has to go on from `next_block`.
+  def render("incomplete_internal_transactions.json", %{data: data, message: message, next_block: next_block}) do
+    %{
+      "status" => "3",
+      "message" => message,
+      "result" => data,
+      "next_block" => to_string(next_block)
+    }
+  end
+
   def render("error.json", %{error: message} = assigns) do
     %{
       "status" => "0",

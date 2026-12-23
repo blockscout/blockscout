@@ -25,6 +25,7 @@ defmodule Explorer.Factory do
 
   alias Explorer.Admin.Administrator
   alias Explorer.Chain.Beacon.{Blob, BlobTransaction, Deposit}
+  alias Explorer.Chain.Blackfort.Validator, as: ValidatorBlackfort
   alias Explorer.Chain.Block.{EmissionReward, Range, Reward}
   alias Explorer.Chain.Arbitrum.BatchBlock, as: ArbitrumBatchBlock
   alias Explorer.Chain.Arbitrum.BatchTransaction, as: ArbitrumBatchTransaction
@@ -1792,6 +1793,21 @@ defmodule Explorer.Factory do
       address_hash: address.hash,
       state: Enum.random(0..2),
       blocks_validated: Enum.random(0..100)
+    }
+  end
+
+  def validator_blackfort_factory do
+    address = insert(:address)
+
+    %ValidatorBlackfort{
+      address_hash: address.hash,
+      name: sequence("validator_blackfort_name", &"Validator #{&1}"),
+      commission: Enum.random(0..10_000),
+      self_bonded_amount: Decimal.new(Enum.random(0..1_000_000)),
+      delegated_amount: Decimal.new(Enum.random(0..1_000_000)),
+      slashing_status_is_slashed: false,
+      slashing_status_by_block: nil,
+      slashing_status_multiplier: nil
     }
   end
 

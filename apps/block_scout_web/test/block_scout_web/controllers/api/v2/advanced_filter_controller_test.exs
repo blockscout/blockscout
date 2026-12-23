@@ -532,6 +532,40 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterControllerTest do
       )
     end
 
+    test "does not treat OP Stack post-exec transactions as contract creations", %{conn: conn} do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      [post_exec, creation, untyped_creation] =
+        for type <- [0x7D, 2, nil] do
+          :transaction |> insert(type: type, value: 0, to_address: nil, to_address_hash: nil) |> with_block()
+        end
+
+      items = fn params ->
+        conn
+        |> get("/api/v2/advanced-filters", params)
+        |> json_response(200)
+        |> Map.fetch!("items")
+        |> Map.new(&{&1["hash"], &1["type"]})
+      end
+
+      [post_exec_hash, creation_hash, untyped_creation_hash] =
+        Enum.map([post_exec, creation, untyped_creation], &to_string(&1.hash))
+
+      creations = %{creation_hash => "contract_creation", untyped_creation_hash => "contract_creation"}
+
+      Application.put_env(:explorer, :chain_type, :optimism)
+
+      assert items.(%{"transaction_types" => "contract_creation"}) == creations
+      assert items.(%{"transaction_types" => "contract_creation,coin_transfer"}) == creations
+      assert items.(%{}) == Map.put(creations, post_exec_hash, "coin_transfer")
+
+      Application.put_env(:explorer, :chain_type, :default)
+
+      assert items.(%{"transaction_types" => "contract_creation"}) ==
+               Map.put(creations, post_exec_hash, "contract_creation")
+    end
+
     test "filter by methods", %{conn: conn} do
       EthereumJSONRPC.Mox
       |> TestHelper.mock_generic_proxy_requests()

@@ -271,6 +271,41 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
       assert %{value: ^prev_value, block_number: ^prev_block_number} = Repo.one(Address.CoinBalance)
     end
 
+    test "derive_address_fetched_coin_balances skips newer unfetched coin balances",
+         %{consensus_block: %{number: block_number} = block, options: options} do
+      %{hash: address_hash} = address = insert(:address, fetched_coin_balance_block_number: block_number)
+      %{hash: address_1_hash} = address_1 = insert(:address, fetched_coin_balance_block_number: block_number)
+
+      insert(:address_coin_balance, address: address, block_number: block_number)
+      insert(:address_coin_balance, address: address, block_number: block_number - 1, value: nil)
+      %{value: prev_value} = insert(:address_coin_balance, address: address, block_number: block_number - 2)
+      insert(:address_coin_balance, address: address, block_number: block_number - 3)
+
+      insert(:address_coin_balance, address: address_1, block_number: block_number)
+      %{value: prev_value_1} = insert(:address_coin_balance, address: address_1, block_number: block_number - 1)
+
+      insert(:block, number: block_number, consensus: true)
+
+      prev_block_number = block_number - 2
+      prev_block_number_1 = block_number - 1
+
+      assert {:ok, %{derive_address_fetched_coin_balances: derived}} =
+               run_block_consensus_change(block, true, options)
+
+      assert [
+               %{
+                 hash: ^address_hash,
+                 fetched_coin_balance: ^prev_value,
+                 fetched_coin_balance_block_number: ^prev_block_number
+               },
+               %{
+                 hash: ^address_1_hash,
+                 fetched_coin_balance: ^prev_value_1,
+                 fetched_coin_balance_block_number: ^prev_block_number_1
+               }
+             ] = Enum.sort_by(derived, &(&1.hash == address_1_hash))
+    end
+
     test "derive_address_fetched_coin_balances only updates addresses if its fetched_coin_balance_block_number lost consensus",
          %{consensus_block: %{number: block_number} = block, options: options} do
       %{hash: address_hash} = address = insert(:address, fetched_coin_balance_block_number: block_number)
