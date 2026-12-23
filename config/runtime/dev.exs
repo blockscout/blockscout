@@ -128,7 +128,6 @@ for repo <- [
       Explorer.Repo.Scroll,
       Explorer.Repo.Shibarium,
       Explorer.Repo.Stability,
-      Explorer.Repo.Zilliqa,
       Explorer.Repo.ZkSync,
       # Feature dependent repos
       Explorer.Repo.BridgedTokens,

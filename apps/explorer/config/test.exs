@@ -84,7 +84,6 @@ for repo <- [
       Explorer.Repo.ShrunkInternalTransactions,
       Explorer.Repo.Stability,
       Explorer.Repo.Suave,
-      Explorer.Repo.Zilliqa,
       Explorer.Repo.ZkSync
     ] do
   config :explorer, repo,

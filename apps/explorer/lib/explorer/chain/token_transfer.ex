@@ -929,36 +929,6 @@ defmodule Explorer.Chain.TokenTransfer do
   end
 
   # TODO: remove this clause along with token transfer denormalization
-  defp do_token_transfer_amount_for_api(%Token{type: "ZRC-2"}, nil, nil, nil, _token_ids) do
-    {:ok, nil}
-  end
-
-  defp do_token_transfer_amount_for_api(_token, "ZRC-2", nil, nil, _token_ids) do
-    {:ok, nil}
-  end
-
-  # TODO: remove this clause along with token transfer denormalization
-  defp do_token_transfer_amount_for_api(
-         %Token{type: "ZRC-2", decimals: decimals},
-         nil,
-         amount,
-         _amounts,
-         _token_ids
-       ) do
-    {:ok, amount, decimals}
-  end
-
-  defp do_token_transfer_amount_for_api(
-         %Token{decimals: decimals},
-         "ZRC-2",
-         amount,
-         _amounts,
-         _token_ids
-       ) do
-    {:ok, amount, decimals}
-  end
-
-  # TODO: remove this clause along with token transfer denormalization
   defp do_token_transfer_amount_for_api(%Token{type: "ERC-721"}, nil, _amount, _amounts, _token_ids) do
     {:ok, :erc721_instance}
   end

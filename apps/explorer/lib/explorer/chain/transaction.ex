@@ -171,18 +171,6 @@ defmodule Explorer.Chain.Transaction.Schema do
                             2
                           )
 
-                        :zilliqa ->
-                          alias Explorer.Chain.Zilliqa.Zrc2.TokenTransfer, as: Zrc2TokenTransfer
-
-                          quote do
-                            [
-                              has_many(:zilliqa_zrc2_token_transfers, Zrc2TokenTransfer,
-                                foreign_key: :transaction_hash,
-                                references: :hash
-                              )
-                            ]
-                          end
-
                         _ ->
                           []
                       end)
@@ -348,8 +336,6 @@ defmodule Explorer.Chain.Transaction do
   alias Explorer.Chain.Cache.Transactions
 
   alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
-
-  alias Explorer.Chain.Zilliqa.Helper, as: ZilliqaHelper
 
   alias Explorer.SmartContract.SigProviderInterface
 
@@ -2567,7 +2553,6 @@ defmodule Explorer.Chain.Transaction do
   def filter_non_traceable_transactions(transactions) do
     case Application.get_env(:explorer, :chain_type) do
       :zetachain -> Enum.reject(transactions, &(Map.get(&1, :type) == @zetachain_non_traceable_type))
-      :zilliqa -> Enum.reject(transactions, &ZilliqaHelper.scilla_transaction?(Map.get(&1, :type)))
       _ -> transactions
     end
   end

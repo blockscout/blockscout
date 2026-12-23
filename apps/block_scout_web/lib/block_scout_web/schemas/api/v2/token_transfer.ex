@@ -118,7 +118,7 @@ end
 
 defmodule BlockScoutWeb.Schemas.API.V2.TokenTransfer.Total do
   @moduledoc """
-  `total` shape for fungible-amount token transfers (ERC-20, ERC-8056, ZRC-2, ERC-7984).
+  `total` shape for fungible-amount token transfers (ERC-20, ERC-8056, ERC-7984).
   """
   require OpenApiSpex
 

@@ -300,12 +300,6 @@ defmodule BlockScoutWeb.API.V2.AddressView do
         BlockScoutWeb.API.V2.CeloView.extend_address_json_response(result, address)
       end
 
-    {:zilliqa, nil} ->
-      defp chain_type_fields(result, %{address: address}) do
-        # credo:disable-for-next-line Credo.Check.Design.AliasUsage
-        BlockScoutWeb.API.V2.ZilliqaView.extend_address_json_response(result, address)
-      end
-
     _ ->
       defp chain_type_fields(result, _params) do
         result

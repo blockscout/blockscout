@@ -35,9 +35,6 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
     :filecoin ->
       @chain_type_token_necessity_by_association %{contract_address: :optional}
 
-    :zilliqa ->
-      @chain_type_token_necessity_by_association %{contract_address: :optional}
-
     _ ->
       @chain_type_token_necessity_by_association %{}
   end

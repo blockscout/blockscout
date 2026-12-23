@@ -9,15 +9,6 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.Response.ChainTypeCustomizations 
 
   use Utils.RuntimeEnvHelper, chain_identity: [:explorer, :chain_identity]
 
-  @zilliqa_schema %Schema{
-    type: :object,
-    properties: %{
-      is_scilla_contract: %Schema{type: :boolean, nullable: false}
-    },
-    required: [:is_scilla_contract],
-    additionalProperties: false
-  }
-
   @celo_schema %Schema{
     type: :object,
     properties: %{
@@ -81,13 +72,6 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.Response.ChainTypeCustomizations 
         |> Helper.extend_schema(
           properties: %{creator_filecoin_robust_address: filecoin_robust_address_schema()},
           required: [:creator_filecoin_robust_address]
-        )
-
-      {:zilliqa, nil} ->
-        schema
-        |> Helper.extend_schema(
-          properties: %{zilliqa: @zilliqa_schema},
-          required: [:zilliqa]
         )
 
       {:optimism, :celo} ->

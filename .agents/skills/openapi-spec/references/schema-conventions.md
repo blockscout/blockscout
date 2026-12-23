@@ -111,7 +111,7 @@ Note: the "keep in sync" comment lives in the leaf module. Schemas that referenc
 
 ### Chain-specific schemas
 
-Chain-specific schemas get top-level subdirectories: `optimism/`, `scroll/`, `celo/`, `zilliqa/`, `beacon/`. These map to chain-conditional router scopes.
+Chain-specific schemas get top-level subdirectories: `optimism/`, `scroll/`, `celo/`, `beacon/`. These map to chain-conditional router scopes.
 
 **Every schema under a chain subdir must set `title: "<Chain>.<Name>"` explicitly.** Without it, OpenApiSpex auto-derives the title from the bare module name (`Batch`, `Message`, …) and the all-in-one swagger merge in `.github/workflows/generate-swagger.yml` (first-wins union over `components.schemas`) silently drops same-keyed schemas from other chains. The prefix tracks the directory: `arbitrum/batch.ex` → `"Arbitrum.Batch"`. Chain-agnostic schemas keep their bare title.
 

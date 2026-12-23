@@ -207,53 +207,6 @@ defmodule BlockScoutWeb.Schemas.API.V2.Block.ChainTypeCustomizations do
     additionalProperties: false
   }
 
-  @zilliqa_schema %Schema{
-    type: :object,
-    nullable: false,
-    properties: %{
-      view: %Schema{type: :integer, nullable: true},
-      quorum_certificate: %Schema{
-        type: :object,
-        nullable: false,
-        properties: %{
-          view: %Schema{type: :integer, nullable: false},
-          signature: General.HexData,
-          signers: %Schema{type: :array, items: %Schema{type: :integer, nullable: false}, nullable: false}
-        },
-        required: [:view, :signature, :signers],
-        additionalProperties: false
-      },
-      aggregate_quorum_certificate: %Schema{
-        type: :object,
-        nullable: false,
-        properties: %{
-          view: %Schema{type: :integer, nullable: false},
-          signature: General.HexData,
-          signers: %Schema{type: :array, items: %Schema{type: :integer, nullable: false}, nullable: false},
-          nested_quorum_certificates: %Schema{
-            type: :array,
-            items: %Schema{
-              type: :object,
-              properties: %{
-                view: %Schema{type: :integer, nullable: false},
-                signature: General.HexData,
-                proposed_by_validator_index: %Schema{type: :integer, nullable: false},
-                signers: %Schema{type: :array, items: %Schema{type: :integer, nullable: false}, nullable: false}
-              },
-              required: [:view, :signature, :proposed_by_validator_index, :signers],
-              additionalProperties: false
-            },
-            nullable: false
-          }
-        },
-        required: [:view, :signature, :signers, :nested_quorum_certificates],
-        additionalProperties: false
-      }
-    },
-    required: [:view],
-    additionalProperties: false
-  }
-
   @doc """
    Applies chain-specific field customizations to the given schema based on the configured chain type.
 
@@ -305,9 +258,6 @@ defmodule BlockScoutWeb.Schemas.API.V2.Block.ChainTypeCustomizations do
           },
           required: [:blob_transactions_count, :blob_gas_used, :excess_blob_gas, :beacon_deposits_count]
         )
-
-      :zilliqa ->
-        schema |> Helper.extend_schema(properties: %{zilliqa: @zilliqa_schema})
 
       _ ->
         schema

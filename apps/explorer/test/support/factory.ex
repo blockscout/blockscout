@@ -73,8 +73,6 @@ defmodule Explorer.Factory do
 
   alias Explorer.Chain.Optimism.OutputRoot
   alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
-  alias Explorer.Chain.Zilliqa.Hash.BLSPublicKey
-  alias Explorer.Chain.Zilliqa.Staker, as: ZilliqaStaker
 
   alias Explorer.Chain.Optimism.Deposit, as: OptimismDeposit
 
@@ -194,17 +192,10 @@ defmodule Explorer.Factory do
       }
     }
 
-    notification_settings_extended =
-      if chain_type() == :zilliqa do
-        Map.put(notification_settings, "ZRC-2", %{"incoming" => random_bool(), "outcoming" => random_bool()})
-      else
-        notification_settings
-      end
-
     %{
       "address_hash" => to_string(build(:address).hash),
       "name" => sequence("test"),
-      "notification_settings" => notification_settings_extended,
+      "notification_settings" => notification_settings,
       "notification_methods" => %{
         "email" => random_bool()
       }
@@ -214,7 +205,7 @@ defmodule Explorer.Factory do
   def watchlist_address_db_factory(%{wl_id: id}) do
     hash = insert(:address).hash
 
-    watchlist_address = %WatchlistAddress{
+    %WatchlistAddress{
       name: sequence("test"),
       watchlist_id: id,
       address_hash: hash,
@@ -231,17 +222,6 @@ defmodule Explorer.Factory do
       watch_erc_404_output: random_bool(),
       notify_email: random_bool()
     }
-
-    watchlist_address_extended =
-      if chain_type() == :zilliqa do
-        watchlist_address
-        |> Map.put(:watch_zrc_2_input, random_bool())
-        |> Map.put(:watch_zrc_2_output, random_bool())
-      else
-        watchlist_address
-      end
-
-    watchlist_address_extended
   end
 
   def custom_abi_factory do
@@ -1865,34 +1845,6 @@ defmodule Explorer.Factory do
       slashing_status_by_block: nil,
       slashing_status_multiplier: nil
     }
-  end
-
-  def zilliqa_staker_factory do
-    control_address = insert(:address)
-    reward_address = insert(:address)
-    signing_address = insert(:address)
-
-    block = insert(:block)
-
-    %ZilliqaStaker{
-      bls_public_key: zilliqa_bls_public_key(),
-      index: sequence(:zilliqa_staker_index, & &1),
-      control_address_hash: control_address.hash,
-      reward_address_hash: reward_address.hash,
-      signing_address_hash: signing_address.hash,
-      added_at_block_number: block.number,
-      stake_updated_at_block_number: block.number,
-      balance: Decimal.new(1_000_000)
-    }
-  end
-
-  def zilliqa_bls_public_key do
-    {:ok, bls_public_key} =
-      :zilliqa_bls_public_key
-      |> sequence(& &1)
-      |> BLSPublicKey.cast()
-
-    to_string(bls_public_key)
   end
 
   def withdrawal_log_factory(params) do

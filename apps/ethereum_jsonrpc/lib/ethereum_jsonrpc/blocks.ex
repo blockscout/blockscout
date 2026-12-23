@@ -19,35 +19,7 @@ defmodule EthereumJSONRPC.Blocks do
     errors: []
   ]
 
-  case @chain_type do
-    :zilliqa ->
-      @chain_type_fields quote(
-                           do: [
-                             zilliqa_quorum_certificates_params: [
-                               EthereumJSONRPC.Zilliqa.QuorumCertificate.params()
-                             ],
-                             zilliqa_aggregate_quorum_certificates_params: [
-                               EthereumJSONRPC.Zilliqa.AggregateQuorumCertificate.params()
-                             ],
-                             zilliqa_nested_quorum_certificates_params: [
-                               EthereumJSONRPC.Zilliqa.NestedQuorumCertificates.params()
-                             ]
-                           ]
-                         )
-
-      @chain_type_struct_fields [
-        zilliqa_quorum_certificates_params: [],
-        zilliqa_aggregate_quorum_certificates_params: [],
-        zilliqa_nested_quorum_certificates_params: []
-      ]
-
-    _ ->
-      @chain_type_struct_fields []
-      @chain_type_fields quote(do: [])
-  end
-
   @type t :: %__MODULE__{
-          unquote_splicing(@chain_type_fields),
           blocks_params: [map()],
           block_second_degree_relations_params: [map()],
           transactions_params: [map()],
@@ -55,7 +27,7 @@ defmodule EthereumJSONRPC.Blocks do
           errors: [Transport.error()]
         }
 
-  defstruct @default_struct_fields ++ @chain_type_struct_fields
+  defstruct @default_struct_fields
 
   @doc """
     Generates a list of JSON-RPC requests for fetching block data.
@@ -133,21 +105,6 @@ defmodule EthereumJSONRPC.Blocks do
       transactions_params: transactions_params,
       withdrawals_params: withdrawals_params
     }
-    |> extend_with_chain_type_fields(elixir_blocks)
-  end
-
-  @spec extend_with_chain_type_fields(t(), elixir()) :: t()
-  case @chain_type do
-    :zilliqa ->
-      defp extend_with_chain_type_fields(%__MODULE__{} = blocks, elixir_blocks) do
-        # credo:disable-for-next-line Credo.Check.Design.AliasUsage
-        EthereumJSONRPC.Zilliqa.Helper.extend_blocks_struct(blocks, elixir_blocks)
-      end
-
-    _ ->
-      defp extend_with_chain_type_fields(%__MODULE__{} = blocks, _elixir_blocks) do
-        blocks
-      end
   end
 
   @doc """
@@ -219,9 +176,6 @@ defmodule EthereumJSONRPC.Blocks do
               send_root: nil,\
               send_count: nil,\
               l1_block_number: nil,\
-      """
-    :zilliqa -> """
-                zilliqa_view: nil,\
       """
     _ -> ""
   end}

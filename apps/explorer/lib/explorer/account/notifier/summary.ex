@@ -107,7 +107,7 @@ defmodule Explorer.Account.Notifier.Summary do
          %Chain.TokenTransfer{} = transfer
        ) do
     case transfer.token.type do
-      type when type in ["ERC-20", "ERC-8056", "ZRC-2"] ->
+      type when type in ["ERC-20", "ERC-8056"] ->
         %Summary{
           transaction_hash: transaction.hash,
           method: method(transfer),

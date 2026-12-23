@@ -31,7 +31,6 @@ for repo <- [
       Explorer.Repo.Shibarium,
       Explorer.Repo.Stability,
       Explorer.Repo.Suave,
-      Explorer.Repo.Zilliqa,
       Explorer.Repo.ZkSync
     ] do
   config :explorer, repo, timeout: :timer.seconds(80)

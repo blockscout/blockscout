@@ -5,14 +5,10 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
 
   import Explorer.PagingOptions, only: [default_paging_options: 0]
 
-  alias BlockScoutWeb.API.V2.ApiView
-  alias BlockScoutWeb.Schemas.API.V2.ErrorResponses.{BadRequestResponse, NotFoundResponse}
   alias Explorer.Chain
   alias Explorer.Chain.Blackfort.Validator, as: ValidatorBlackfort
   alias Explorer.Chain.Cache.Counters.{Blackfort, Stability}
   alias Explorer.Chain.Stability.Validator, as: ValidatorStability
-  alias Explorer.Chain.Zilliqa.Hash.BLSPublicKey
-  alias Explorer.Chain.Zilliqa.Staker, as: ValidatorZilliqa
   alias OpenApiSpex.Parameter
 
   import BlockScoutWeb.PagingHelper,
@@ -24,7 +20,6 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
 
   import BlockScoutWeb.Chain,
     only: [
-      maybe_override_page_size: 2,
       paginate_list: 4,
       paging_options: 1
     ]
@@ -256,117 +251,6 @@ defmodule BlockScoutWeb.API.V2.ValidatorController do
       |> Decimal.mult(100)
       |> Decimal.to_float()
       |> Float.floor(2)
-    end
-  end
-
-  operation :zilliqa_validators_list,
-    tags: ["zilliqa"],
-    summary: "Zilliqa validators list.",
-    description: "Retrieves the list of Zilliqa validators.",
-    parameters:
-      base_params() ++
-        define_paging_params(["index"]) ++
-        [
-          sort_param(["index"]),
-          order_param()
-        ],
-    responses: [
-      ok:
-        {"List of validators.", "application/json",
-         paginated_response(
-           items: Schemas.Zilliqa.Staker,
-           next_page_params_example: %{
-             "index" => 55
-           }
-         )},
-      unprocessable_entity: JsonErrorResponse.response()
-    ]
-
-  @doc """
-  Function to handle GET requests to `/api/v2/validators/zilliqa` endpoint.
-  """
-  @spec zilliqa_validators_list(Plug.Conn.t(), map()) :: Plug.Conn.t()
-  def zilliqa_validators_list(conn, params) do
-    paging_options =
-      case Map.fetch(params, :index) do
-        {:ok, index} -> %{default_paging_options() | key: %{index: index}}
-        _ -> default_paging_options()
-      end
-
-    sorting_options =
-      case params do
-        %{sort: "index", order: "asc"} -> [asc_nulls_first: :index]
-        %{sort: "index", order: "desc"} -> [desc_nulls_last: :index]
-        _ -> []
-      end
-
-    options =
-      @api_true
-      |> Keyword.merge(paging_options: paging_options)
-      |> maybe_override_page_size(params)
-      |> Keyword.merge(sorting_options: sorting_options)
-
-    {validators, next_page_params} =
-      options
-      |> ValidatorZilliqa.paginated_active_stakers()
-      |> paginate_list(params, options[:paging_options], paging_function: &ValidatorZilliqa.next_page_params/1)
-
-    conn
-    |> render(:zilliqa_validators, %{
-      validators: validators,
-      next_page_params: next_page_params
-    })
-  end
-
-  operation :zilliqa_validator,
-    tags: ["zilliqa"],
-    summary: "Zilliqa validator by its BLS public key.",
-    description: "Retrieves Zilliqa validator detailed info by the given BLS public key.",
-    parameters: [
-      %OpenApiSpex.Parameter{
-        name: :bls_public_key,
-        in: :path,
-        schema: Schemas.General.HexData,
-        required: true
-      }
-      | base_params()
-    ],
-    responses: [
-      ok: {"Validator detailed info.", "application/json", Schemas.Zilliqa.Staker.Detailed},
-      unprocessable_entity: JsonErrorResponse.response(),
-      bad_request: BadRequestResponse.response(),
-      not_found: NotFoundResponse.response()
-    ]
-
-  @doc """
-  Function to handle GET requests to `/api/v2/validators/zilliqa/:bls_public_key` endpoint.
-  """
-  @spec zilliqa_validator(Plug.Conn.t(), map()) :: Plug.Conn.t() | :error | {:error, :not_found}
-  def zilliqa_validator(conn, %{bls_public_key: bls_public_key_string}) do
-    options =
-      [
-        necessity_by_association: %{
-          [
-            control_address: [:names, :smart_contract, proxy_implementations_association()],
-            reward_address: [:names, :smart_contract, proxy_implementations_association()],
-            signing_address: [:names, :smart_contract, proxy_implementations_association()]
-          ] => :optional
-        }
-      ]
-      |> Keyword.merge(@api_true)
-
-    with {:ok, _bls_public_key} <- BLSPublicKey.cast(bls_public_key_string),
-         {:ok, staker} <- ValidatorZilliqa.bls_public_key_to_staker(bls_public_key_string, options) do
-      render(conn, :zilliqa_validator, %{validator: staker})
-    else
-      :error ->
-        conn
-        |> put_view(ApiView)
-        |> put_status(:bad_request)
-        |> render(:message, %{message: "Invalid bls public key"})
-
-      error ->
-        error
     end
   end
 end

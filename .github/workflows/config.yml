@@ -52,7 +52,6 @@ jobs:
               "scroll",
               "stability",
               "zetachain",
-              "zilliqa",
               "zksync"
             ];
 

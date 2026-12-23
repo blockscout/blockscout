@@ -1,6 +1,6 @@
 # Indexer
 
-The Indexer component of Blockscout is a backend process built in Elixir using supervised `GenServers`. It fetches blockchain data from Ethereum-based networks using an ETL pipeline that supports both real-time and catch-up indexing. The component buffers and batches incoming data to manage concurrency and memory usage. It transforms raw data such as blocks, transactions, receipts, and logs into structured formats, orchestrating both synchronous and asynchronous processing. The Indexer does not write to PostgreSQL directly; instead, it passes prepared data to the Explorer component through `Explorer.Chain.import/1`. Chain-specific fetchers and transformers handle data of networks such as Optimism, Arbitrum, zkSync, Scroll, Shibarium, Celo, Filecoin, Zilliqa, Stability, Blackfort, and Rootstock. Failed requests are retried and the work queues are restored from the database after a restart, so no data is lost.
+The Indexer component of Blockscout is a backend process built in Elixir using supervised `GenServers`. It fetches blockchain data from Ethereum-based networks using an ETL pipeline that supports both real-time and catch-up indexing. The component buffers and batches incoming data to manage concurrency and memory usage. It transforms raw data such as blocks, transactions, receipts, and logs into structured formats, orchestrating both synchronous and asynchronous processing. The Indexer does not write to PostgreSQL directly; instead, it passes prepared data to the Explorer component through `Explorer.Chain.import/1`. Chain-specific fetchers and transformers handle data of networks such as Optimism, Arbitrum, zkSync, Scroll, Shibarium, Celo, Filecoin, Stability, Blackfort, and Rootstock. Failed requests are retried and the work queues are restored from the database after a restart, so no data is lost.
 
 ## Structure
 
@@ -113,7 +113,7 @@ Most of them are based on `Indexer.BufferedTask`, and the basic algorithm goes l
 - `beacon/blob`: blob data for blob transactions, from the beacon node
 - `beacon/deposit`: beacon chain deposits and their statuses
 - `multichain_search_db/*`: export of addresses, blocks, transactions, balances, token info, and counters to the Multichain Search service
-- `filecoin/address_info`, `zilliqa/*`, `stability/validator`, `blackfort/validator`: chain-specific data
+- `filecoin/address_info`, `stability/validator`, `blackfort/validator`: chain-specific data
 
 ### Periodic workers
 

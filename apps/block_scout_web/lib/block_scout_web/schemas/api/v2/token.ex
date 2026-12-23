@@ -18,22 +18,6 @@ defmodule BlockScoutWeb.Schemas.API.V2.Token.ChainTypeCustomizations do
           required: [:filecoin_robust_address]
         )
 
-      :zilliqa ->
-        # Added by `ZilliqaView.extend_token_json_response/2` for ZRC-2 tokens only,
-        # hence optional (not added to `required`).
-        schema
-        |> Helper.extend_schema(
-          properties: %{
-            zilliqa: %Schema{
-              type: :object,
-              nullable: false,
-              properties: %{zrc2_address_hash: General.AddressHashNullable},
-              required: [:zrc2_address_hash],
-              additionalProperties: false
-            }
-          }
-        )
-
       _ ->
         schema
     end
@@ -157,15 +141,9 @@ defmodule BlockScoutWeb.Schemas.API.V2.Token.Type do
 
   @token_types ["ERC-20", "ERC-721", "ERC-1155", "ERC-404", "ERC-7984", "ERC-8056"]
 
-  if @chain_type == :zilliqa do
-    @chain_type_token_types ["ZRC-2"]
-  else
-    @chain_type_token_types []
-  end
-
   OpenApiSpex.schema(%{
     title: "TokenType",
     type: :string,
-    enum: @token_types ++ @chain_type_token_types
+    enum: @token_types
   })
 end
