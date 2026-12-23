@@ -4,7 +4,6 @@ defmodule Explorer.EthRPC do
   Ethereum JSON RPC methods logic implementation.
   """
 
-  import Ecto.Query, only: [from: 2]
   import EthereumJSONRPC, only: [quantity_to_integer: 1]
   import Explorer.EthRpcHelper
 
@@ -1208,14 +1207,14 @@ defmodule Explorer.EthRPC do
     with :ok <- check_transaction_logs_processed(transaction) do
       {:ok, status} = Status.dump(transaction.status)
 
-    logs =
-      transaction
-      |> Log.fetch_logs_by_transaction(api?: true)
-      |> Log.preload_block(Repo.replica())
-      |> Log.preload_transaction([], Repo.replica())
-      |> Log.preload_address([api?: true], Repo.replica())
-      |> Log.prepare_data()
-      |> Log.prepare_first_topic(api?: true)
+      logs =
+        transaction
+        |> Log.fetch_logs_by_transaction(api?: true)
+        |> Log.preload_block(Repo.replica())
+        |> Log.preload_transaction([], Repo.replica())
+        |> Log.preload_address([api?: true], Repo.replica())
+        |> Log.prepare_data()
+        |> Log.prepare_first_topic(api?: true)
 
       props =
         %{
@@ -1245,19 +1244,6 @@ defmodule Explorer.EthRPC do
 
   defp check_transaction_logs_processed(%Transaction{block_number: block_number}),
     do: check_logs_processed(block_number, block_number)
-
-  # Only the logs of the current block of the transaction are taken: the logs of
-  # a block that lost consensus are not deleted while the `logs` table is locked
-  # (see `Explorer.Utility.DeferredImportQueue`), and the association joins them
-  # by the transaction hash.
-  defp transaction_logs(%Transaction{block_number: block_number} = transaction) do
-    %Transaction{logs: logs} =
-      Chain.select_repo(api?: true).preload(transaction,
-        logs: from(log in Log, where: log.block_number == ^block_number)
-      )
-
-    logs
-  end
 
   defp maybe_add_eip_1559_fields(props, %Transaction{
          max_fee_per_gas: max_fee_per_gas,

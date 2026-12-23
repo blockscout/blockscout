@@ -2,6 +2,10 @@
 defmodule BlockScoutWeb.GraphQL.Schema.Query.NodeTest do
   use BlockScoutWeb.ConnCase
 
+  alias Explorer.Chain.Import
+  alias Explorer.Repo
+  alias Explorer.Utility.DeferredImportQueue
+
   describe "node field" do
     test "with valid argument 'id' for a transaction", %{conn: conn} do
       transaction = insert(:transaction)
@@ -260,6 +264,18 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.NodeTest do
       conn = get(conn, "/api/v1/graphql", query: @log_query, variables: %{"id" => id})
 
       assert %{"errors" => [%{"message" => "Log not found."}]} = json_response(conn, 200)
+    end
+
+    test "with 'id' of a log in a block whose logs are not processed yet", %{conn: conn} do
+      DeferredImportQueue.enqueue(Repo, :logs, [1], Import.timestamps())
+
+      id =
+        Base.encode64("Log:" <> Utils.JSON.encode!(%{block_number: 1, index: 0, transaction_hash: nil}))
+
+      conn = get(conn, "/api/v1/graphql", query: @log_query, variables: %{"id" => id})
+
+      assert %{"errors" => [%{"message" => "Some logs within this block range have not yet been processed"}]} =
+               json_response(conn, 200)
     end
   end
 end

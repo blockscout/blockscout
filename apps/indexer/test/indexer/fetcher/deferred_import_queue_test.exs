@@ -11,6 +11,7 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
   alias Explorer.Utility.DeferredImportQueue, as: Queue
   alias Indexer.Block.Fetcher, as: BlockFetcher
   alias Indexer.Fetcher.DeferredImportQueue
+  alias Indexer.Fetcher.DeferredImportQueue.Logs
 
   @moduletag [capture_log: true, no_geth: true]
 
@@ -22,9 +23,15 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
     Application.put_env(:explorer, WriteLock, Keyword.merge(initial_config, lock_timeout: 100))
     :persistent_term.erase({WriteLock, "logs"})
 
+    # on Celo, the epoch logs of the contracts without addresses are not requested
+    initial_core_contracts = Application.get_env(:explorer, CeloCoreContracts) || []
+    core_contracts = %{"addresses" => %{"GasPriceMinimum" => []}}
+    Application.put_env(:explorer, CeloCoreContracts, Keyword.merge(initial_core_contracts, contracts: core_contracts))
+
     on_exit(fn ->
       Application.put_env(:explorer, WriteLock, initial_config)
       :persistent_term.erase({WriteLock, "logs"})
+      Application.put_env(:explorer, CeloCoreContracts, initial_core_contracts)
     end)
 
     block_fetcher = %BlockFetcher{
@@ -59,11 +66,11 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
 
       assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
 
-      assert [%Log{index: 0, block_hash: block_hash, transaction_hash: transaction_hash}] =
+      transaction_index = transaction.index
+
+      assert [%Log{index: 0, transaction_index: ^transaction_index}] =
                Repo.all(from(log in Log, where: log.block_number == ^block.number))
 
-      assert block_hash == block.hash
-      assert transaction_hash == transaction.hash
       refute Queue.block_numbers_pending?(:logs, [block.number])
 
       assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :done
@@ -410,6 +417,16 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
       assert Repo.aggregate(Queue, :count) == 1
     end
 
+    # The test must not touch the `logs` table before `with_table_locked/2`
+    test "writes nothing when the logs table is locked again after the logs were fetched" do
+      block = insert(:block, consensus: true)
+      prepared = %{hashes_by_number: %{block.number => to_string(block.hash)}, logs: []}
+
+      with_table_locked("logs", fn ->
+        assert Repo.transaction(fn -> Logs.apply(Repo, prepared) end) == {:ok, {:error, :locked}}
+      end)
+    end
+
     test "reports the age of the oldest queued height in seconds", %{block_fetcher: block_fetcher} do
       inserted_at = DateTime.add(DateTime.utc_now(), -100, :second)
 
@@ -471,10 +488,6 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
 
     describe "process_kind/2 on Zilliqa" do
       test "derives the ZRC-2 token transfers from the imported logs", %{block_fetcher: block_fetcher} do
-        # the logs are read by their first topic, which the optimized format keeps
-        # only in `first_topic_id`
-        set_fill_logs_optimized_fields_migration_started()
-
         block = insert(:block, consensus: true)
         transaction = :transaction |> insert() |> with_block(block, index: 0)
         recipient_address_hash = to_string(insert(:address).hash)

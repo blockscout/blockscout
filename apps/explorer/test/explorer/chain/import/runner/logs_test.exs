@@ -33,6 +33,36 @@ defmodule Explorer.Chain.Import.Runner.LogsTest do
       assert Repo.aggregate(Log, :count) == 1
       assert Repo.aggregate(DeferredImportQueue, :count) == 0
     end
+
+    # the opposite order deadlocks with the migrations which lock both tables
+    test "locks the blocks before the logs table" do
+      %{logs: logs, blocks: %{params: [%{number: block_number, hash: block_hash}]}} = import_data(37)
+      insert(:block, number: block_number, hash: block_hash, consensus: true)
+
+      handler_id = {__MODULE__, make_ref()}
+      :telemetry.attach(handler_id, [:explorer, :repo, :query], &__MODULE__.send_lock/4, self())
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      assert {:ok, %{logs: [_]}} = Chain.import(%{logs: logs})
+
+      assert received_locks() == [:blocks, :logs]
+    end
+  end
+
+  def send_lock(_event, _measurements, %{query: query}, test_pid) do
+    cond do
+      query =~ "LOCK TABLE logs" -> send(test_pid, {:lock, :logs})
+      query =~ ~r/FROM "blocks".*FOR SHARE/ -> send(test_pid, {:lock, :blocks})
+      true -> :ok
+    end
+  end
+
+  defp received_locks do
+    receive do
+      {:lock, table} -> [table | received_locks()]
+    after
+      0 -> []
+    end
   end
 
   describe "run/3 while the logs table is locked" do

@@ -13,8 +13,8 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
      (`NOWAIT`), so the node is not requested while the table is still locked;
   3. the step of the kind prepares the data outside of any transaction (e.g.
      requests the node);
-  4. a short transaction takes the table lock (`NOWAIT`), writes the prepared
-     data by the step and removes the processed heights from the queue.
+  4. in a short transaction, the step takes the table lock (`NOWAIT`) and writes
+     the prepared data, and the processed heights are removed from the queue.
 
   So a height stays in the queue until its data is written. The data derived
   from the written data is queued for its own kind within the same transaction
@@ -198,13 +198,13 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   defp write(kind, step, prepared) do
     Repo.transaction(
       fn ->
-        with {:lock, :ok} <- {:lock, WriteLock.acquire(Repo, step.table(), nowait: true)},
-             {:ok, processed} <- step.apply(Repo, prepared) do
-          :ok = Queue.dequeue(Repo, kind, processed)
-          processed
-        else
-          {:lock, :locked} -> Repo.rollback(:locked)
-          {:error, reason} -> Repo.rollback(reason)
+        case step.apply(Repo, prepared) do
+          {:ok, processed} ->
+            :ok = Queue.dequeue(Repo, kind, processed)
+            processed
+
+          {:error, reason} ->
+            Repo.rollback(reason)
         end
       end,
       timeout: @transaction_timeout

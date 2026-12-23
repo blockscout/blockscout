@@ -16,6 +16,7 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
   alias EthereumJSONRPC.Blocks
   alias Explorer.Chain.{Block, Import, Log}
   alias Explorer.Chain.Import.Runner.Logs, as: LogsRunner
+  alias Explorer.Chain.Import.WriteLock
   alias Explorer.Repo
   alias Explorer.Utility.DeferredImportQueue
   alias Indexer.Block.Fetcher, as: BlockFetcher
@@ -69,12 +70,13 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
 
   @doc """
   Replaces the logs of the prepared heights within the current transaction of
-  `repo`, which must already hold the `logs` table lock.
+  `repo`.
 
-  The consensus blocks of the heights are locked with `FOR SHARE` first (the
-  same order as in the block import: blocks, then logs), so that they can't
-  lose consensus until the transaction ends. The heights whose consensus block
-  changed since `prepare/2` are skipped and stay in the queue.
+  The consensus blocks of the heights are locked with `FOR SHARE` first, so that
+  they can't lose consensus until the transaction ends, and the `logs` table
+  after them, the same order as in `Explorer.Chain.Import.Runner.Logs`. The
+  heights whose consensus block changed since `prepare/2` are skipped and stay in
+  the queue.
 
   On Zilliqa, the processed heights are queued for the `:zilliqa_zrc2_tokens`
   kind in the same transaction, so that the ZRC-2 token transfers and adapters
@@ -82,6 +84,7 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
 
   ## Returns
   - `{:ok, block_numbers}` - the processed heights.
+  - `{:error, :locked}` - the `logs` table is locked again.
   - `{:error, reason}` - the logs import failed.
   """
   @spec apply(Ecto.Repo.t(), prepared()) :: {:ok, [non_neg_integer()]} | {:error, term()}
@@ -96,10 +99,18 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
     if kept_hashes_by_number == %{} do
       {:ok, []}
     else
-      with {:ok, block_numbers} <- replace_logs(repo, kept_hashes_by_number, logs) do
+      with :ok <- lock_table(repo),
+           {:ok, block_numbers} <- replace_logs(repo, kept_hashes_by_number, logs) do
         :ok = queue_derived_data(repo, block_numbers)
         {:ok, block_numbers}
       end
+    end
+  end
+
+  defp lock_table(repo) do
+    case WriteLock.acquire(repo, table(), nowait: true) do
+      :ok -> :ok
+      :locked -> {:error, :locked}
     end
   end
 

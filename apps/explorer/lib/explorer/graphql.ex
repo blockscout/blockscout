@@ -27,7 +27,7 @@ defmodule Explorer.GraphQL do
     Transaction
   }
 
-  alias Explorer.Utility.InternalTransactionsAddressPlaceholder
+  alias Explorer.Utility.{DeferredImportQueue, InternalTransactionsAddressPlaceholder}
 
   @api_true [api?: true]
 
@@ -228,6 +228,48 @@ defmodule Explorer.GraphQL do
   end
 
   @doc """
+  Fetches a page of logs emitted by the given address, the latest first.
+
+  An error is returned while some logs are not processed yet (see `Explorer.Utility.DeferredImportQueue`)
+  and may belong to the page or to the rows skipped before it.
+  """
+  @spec address_to_logs(Hash.Address.t(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, [Log.t()]} | {:error, String.t()}
+  def address_to_logs(address_hash, limit, offset) do
+    highest_pending_block_number = DeferredImportQueue.highest_block_number(:logs, nil, @api_true)
+
+    logs =
+      address_hash
+      |> address_to_logs_query(limit, offset)
+      |> Repo.replica().all()
+
+    from_block = if length(logs) == limit, do: List.last(logs).block_number, else: 0
+
+    if highest_pending_block_number && highest_pending_block_number >= from_block do
+      {:error, DeferredImportQueue.pending_message(:logs)}
+    else
+      {:ok, prepare_logs(logs)}
+    end
+  end
+
+  @doc """
+  Returns an error if the logs of the given block are not processed yet, see `Explorer.Utility.DeferredImportQueue`.
+
+  It has to be called before the logs are read: the logs processed in between are then reported as not processed,
+  while the opposite order would miss them silently. A pending transaction has no block and no logs.
+  """
+  @spec check_logs_processed(integer() | nil) :: :ok | {:error, String.t()}
+  def check_logs_processed(nil), do: :ok
+
+  def check_logs_processed(block_number) do
+    if DeferredImportQueue.block_numbers_pending?(:logs, [block_number], @api_true) do
+      {:error, DeferredImportQueue.pending_message(:logs)}
+    else
+      :ok
+    end
+  end
+
+  @doc """
   Returns a query to fetch a page of logs emitted by the given address.
 
   Orders logs by descending block number and index. The result has to be passed to `prepare_logs/1`.
@@ -250,7 +292,8 @@ defmodule Explorer.GraphQL do
   @doc """
   Returns a query to fetch logs of the given transaction.
 
-  Orders logs by ascending index. The result has to be passed to `prepare_logs/1`.
+  Orders logs by ascending index. The result has to be passed to `prepare_logs/1`. The logs may be not processed yet,
+  so `check_logs_processed/1` has to be called before the query is run.
 
   Logs are matched by the position of the consensus transaction (see `Explorer.Chain.Log.join_transaction_query/1`),
   so logs left from a block that lost consensus don't belong to the current inclusion of the transaction.
@@ -278,18 +321,21 @@ defmodule Explorer.GraphQL do
   Returns a log for a given block number, index and transaction hash.
 
   Several logs of a block may share an index on some chains. On Celo, a log may have no transaction.
+  An error is returned while the logs of the block are not processed yet, see `check_logs_processed/1`.
   """
   @spec get_log(%{block_number: integer(), index: integer(), transaction_hash: Hash.Full.t() | nil}) ::
           {:ok, Log.t()} | {:error, String.t()}
   def get_log(%{block_number: block_number, index: index, transaction_hash: transaction_hash}) do
-    Log
-    |> where([log], log.block_number == ^block_number and log.index == ^index)
-    |> Repo.replica().all()
-    |> prepare_logs()
-    |> Enum.find(&(&1.transaction_hash == transaction_hash))
-    |> case do
-      nil -> {:error, "Log not found."}
-      log -> {:ok, log}
+    with :ok <- check_logs_processed(block_number) do
+      Log
+      |> where([log], log.block_number == ^block_number and log.index == ^index)
+      |> Repo.replica().all()
+      |> prepare_logs()
+      |> Enum.find(&(&1.transaction_hash == transaction_hash))
+      |> case do
+        nil -> {:error, "Log not found."}
+        log -> {:ok, log}
+      end
     end
   end
 

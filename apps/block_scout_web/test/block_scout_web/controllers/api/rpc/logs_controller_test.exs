@@ -719,6 +719,43 @@ defmodule BlockScoutWeb.API.RPC.LogsControllerTest do
       assert :ok = ExJsonSchema.Validator.validate(getlogs_schema(), response)
     end
 
+    test "doesn't return the logs stored at the heights with deferred logs", %{conn: conn} do
+      contract_address = insert(:contract_address)
+
+      [log, stale_log] =
+        Enum.map(1..2, fn _ ->
+          transaction = :transaction |> insert(to_address: contract_address) |> with_block()
+
+          insert(:log,
+            address: contract_address,
+            transaction: transaction,
+            block: transaction.block,
+            block_number: transaction.block_number,
+            first_topic: topic(@first_topic_hex_string_1)
+          )
+        end)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [stale_log.block_number], Import.timestamps())
+
+      Enum.each(
+        [%{"address" => to_string(contract_address.hash)}, %{"topic0" => @first_topic_hex_string_1}],
+        fn filter ->
+          params =
+            Map.merge(filter, %{
+              "module" => "logs",
+              "action" => "getLogs",
+              "fromBlock" => "#{log.block_number}",
+              "toBlock" => "#{stale_log.block_number}"
+            })
+
+          assert %{"status" => "2", "result" => [%{"blockNumber" => block_number}]} =
+                   conn |> get("/api", params) |> json_response(200)
+
+          assert EthereumJSONRPC.quantity_to_integer(block_number) == log.block_number
+        end
+      )
+    end
+
     test "marks an empty result as not processed when a height of the range has deferred logs", %{conn: conn} do
       DeferredImportQueue.enqueue(Repo, :logs, [7], Import.timestamps())
 

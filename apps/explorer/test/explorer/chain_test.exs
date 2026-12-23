@@ -15,6 +15,7 @@ defmodule Explorer.ChainTest do
     Block,
     Data,
     Hash,
+    Import,
     InternalTransaction,
     Log,
     Token,
@@ -23,7 +24,7 @@ defmodule Explorer.ChainTest do
     Wei
   }
 
-  alias Explorer.Chain.Cache.{BackgroundMigrations, ChainId, Uncles}
+  alias Explorer.Chain.Cache.{ChainId, Uncles}
 
   alias Explorer.Chain.Cache.Counters.{
     BlocksCount,
@@ -38,7 +39,7 @@ defmodule Explorer.ChainTest do
 
   alias Explorer.TestHelper
 
-  alias Explorer.Utility.{AddressIdToAddressHash, LogFirstTopic}
+  alias Explorer.Utility.{AddressIdToAddressHash, DeferredImportQueue, LogFirstTopic}
 
   @first_topic_hex_string "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
   @second_topic_hex_string "0x000000000000000000000000e8ddc5c7a2d2f0d7a9798459c0104fdf5e987aca"
@@ -1762,6 +1763,15 @@ defmodule Explorer.ChainTest do
       assert [%Log{index: ^index}] = Chain.transaction_to_logs(transaction.hash)
     end
 
+    test "skips logs of a block with not processed logs" do
+      transaction = :transaction |> insert() |> with_block()
+      insert(:log, transaction: transaction, block: transaction.block, block_number: transaction.block_number)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number], Import.timestamps())
+
+      assert [] = Chain.transaction_to_logs(transaction.hash)
+    end
+
     test "with logs can be paginated" do
       transaction =
         :transaction
@@ -1792,44 +1802,6 @@ defmodule Explorer.ChainTest do
                transaction.hash
                |> Chain.transaction_to_logs(paging_options: %PagingOptions{key: {log.index}, page_size: 50})
                |> Enum.map(& &1.index)
-    end
-
-    test "returns only the logs of the current block of the transaction in every logs migration state" do
-      initial_started? = BackgroundMigrations.get_create_logs_first_topic_id_index_finished()
-      initial_finished? = BackgroundMigrations.get_fill_logs_optimized_fields_finished()
-
-      on_exit(fn ->
-        BackgroundMigrations.set_create_logs_first_topic_id_index_finished(initial_started?)
-        BackgroundMigrations.set_fill_logs_optimized_fields_finished(initial_finished?)
-      end)
-
-      # a block that lost consensus while the `logs` table was locked keeps its logs
-      old_block = insert(:block, consensus: false)
-
-      # a transaction included again in another block
-      transaction = :transaction |> insert() |> with_block(index: 0)
-      insert(:log, transaction: transaction, block: transaction.block, block_number: transaction.block_number, index: 1)
-      insert(:log, transaction: transaction, block: old_block, block_number: old_block.number, index: 0)
-
-      # a transaction dropped from its block
-      dropped_transaction = insert(:transaction)
-
-      insert(:log,
-        transaction: dropped_transaction,
-        block: old_block,
-        block_number: old_block.number,
-        transaction_index: 1,
-        index: 2
-      )
-
-      # not started, started, finished
-      Enum.each([{false, false}, {true, false}, {true, true}], fn {started?, finished?} ->
-        BackgroundMigrations.set_create_logs_first_topic_id_index_finished(started?)
-        BackgroundMigrations.set_fill_logs_optimized_fields_finished(finished?)
-
-        assert [%Log{index: 1}] = Chain.transaction_to_logs(transaction.hash)
-        assert [] = Chain.transaction_to_logs(dropped_transaction.hash)
-      end)
     end
   end
 

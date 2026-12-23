@@ -21,12 +21,13 @@ defmodule BlockScoutWeb.API.RPC.LogsController do
 
   # While the logs of some heights within the requested range are deferred
   # (see `Explorer.Utility.DeferredImportQueue`), the response is marked with
-  # status "2", including an empty one. The queue is checked before the logs are
-  # read, see `BlockScoutWeb.API.V2.LogsPendingStatusHelper`.
+  # status "2", including an empty one, and has no logs of these heights. The
+  # queue is checked before the logs are read, see
+  # `BlockScoutWeb.API.V2.LogsPendingStatusHelper`.
   defp render_logs(conn, %{from_block: from_block, to_block: to_block} = validated_params) do
     pending? = LogsPendingStatusHelper.block_range_pending?(from_block, to_block)
 
-    case {list_logs(validated_params), pending?} do
+    case {list_logs(Map.put(validated_params, :exclude_queued_heights?, pending?)), pending?} do
       {{:ok, logs}, false} ->
         render(conn, :getlogs, %{logs: logs})
 

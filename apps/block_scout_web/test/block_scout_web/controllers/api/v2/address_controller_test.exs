@@ -3167,6 +3167,29 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
              }
     end
 
+    test "doesn't return the logs stored at the heights with not processed logs", %{conn: conn} do
+      address = insert(:address)
+
+      [log, stale_log] =
+        Enum.map(1..2, fn _ ->
+          transaction = :transaction |> insert() |> with_block()
+
+          insert(:log,
+            transaction: transaction,
+            block: transaction.block,
+            block_number: transaction.block_number,
+            address: address
+          )
+        end)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [stale_log.block_number], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs")
+
+      assert %{"items" => [%{"block_number" => block_number}], "meta" => %{"status" => 2}} = json_response(request, 200)
+      assert block_number == log.block_number
+    end
+
     test "reports not processed logs below the last page", %{conn: conn} do
       address = insert(:address)
 

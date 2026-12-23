@@ -11,16 +11,11 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.Log do
   def get_by(%Address{hash: address_hash}, args, _) do
     connection_args = Map.take(args, [:after, :before, :first, :last])
 
-    with {:ok, offset, limit} <- Connection.offset_and_limit_for_query(connection_args, options(args)) do
-      # One more log shows whether there is a next page
-      logs =
-        address_hash
-        |> GraphQL.address_to_logs_query(limit + 1, offset)
-        |> Repo.replica().all()
-
+    # One more log shows whether there is a next page
+    with {:ok, offset, limit} <- Connection.offset_and_limit_for_query(connection_args, options(args)),
+         {:ok, logs} <- GraphQL.address_to_logs(address_hash, limit + 1, offset) do
       logs
       |> Enum.take(limit)
-      |> GraphQL.prepare_logs()
       |> Connection.from_slice(offset, has_previous_page: offset > 0, has_next_page: length(logs) > limit)
     end
   end
@@ -28,13 +23,15 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.Log do
   def get_by(%Transaction{} = transaction, args, _) do
     connection_args = Map.take(args, [:after, :before, :first, :last])
 
-    transaction
-    |> GraphQL.transaction_to_logs_query()
-    |> Connection.from_query(
-      fn query -> query |> Repo.replica().all() |> GraphQL.prepare_logs() end,
-      connection_args,
-      options(args)
-    )
+    with :ok <- GraphQL.check_logs_processed(transaction.block_number) do
+      transaction
+      |> GraphQL.transaction_to_logs_query()
+      |> Connection.from_query(
+        fn query -> query |> Repo.replica().all() |> GraphQL.prepare_logs() end,
+        connection_args,
+        options(args)
+      )
+    end
   end
 
   defp options(%{before: _}), do: []

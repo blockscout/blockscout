@@ -86,20 +86,12 @@ defmodule Indexer.Fetcher.Celo.EpochBlockOperations do
     end
   end
 
-  # The epochs whose processing blocks have deferred logs are skipped (see
-  # `logs_pending?/1`), otherwise they would be polled again and again
   @impl BufferedTask
   def init(initial, reducer, _json_rpc_named_arguments) do
     {:ok, final} =
       Epoch.stream_unfetched_epochs(
         initial,
-        fn epoch, acc ->
-          if epoch |> Repo.preload([:start_processing_block, :end_processing_block]) |> logs_pending?() do
-            acc
-          else
-            reducer.(epoch, acc)
-          end
-        end,
+        reducer,
         true
       )
 
@@ -131,7 +123,9 @@ defmodule Indexer.Fetcher.Celo.EpochBlockOperations do
   # The epoch rewards are derived from the logs of the processing blocks, so the
   # epoch is not processed while these logs are deferred (see
   # `Explorer.Utility.DeferredImportQueue`). It stays unfetched and is picked up
-  # again by the poll once the logs are imported.
+  # again by the poll once the logs are imported: the stream of `init/3` skips
+  # such epochs itself. The check covers the epochs buffered by the block import,
+  # and the logs deferred after the epoch had been buffered.
   defp logs_pending?(%Epoch{start_processing_block: %Block{number: start_number}} = epoch) do
     end_number =
       case epoch.end_processing_block do

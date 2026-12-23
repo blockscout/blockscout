@@ -6,6 +6,10 @@ defmodule BlockScoutWeb.API.V2.LogsPendingStatusHelper do
   deferred them while the `logs` table was locked (see
   `Explorer.Utility.DeferredImportQueue`).
 
+  The logs stored at these heights are not returned: they may be left from a
+  block that lost consensus, and are matched to the transactions of the current
+  block by their position.
+
   The queue is read before the logs: the deferred logs imported between the two
   reads are then reported as not yet processed, while the opposite order would
   report a response missing them as complete.
@@ -25,8 +29,7 @@ defmodule BlockScoutWeb.API.V2.LogsPendingStatusHelper do
   @doc """
   Checks whether the logs of the block of a transaction are not yet processed.
   A transaction without a block (pending, or dropped from its block by a reorg)
-  has no logs, see `Explorer.Chain.transaction_to_logs/2`, so it has no deferred
-  logs either.
+  has no logs, so it has no deferred logs either.
   """
   @spec transaction_logs_pending?(non_neg_integer() | nil) :: boolean()
   def transaction_logs_pending?(nil), do: false

@@ -783,7 +783,12 @@ defmodule BlockScoutWeb.API.V2.AddressController do
 
           highest_pending_block_number = LogsPendingStatusHelper.highest_pending_block_number(options[:paging_options])
 
-          results_plus_one = Chain.address_to_logs(address_hash, false, options)
+          results_plus_one =
+            Chain.address_to_logs(
+              address_hash,
+              false,
+              Keyword.put(options, :exclude_queued_heights?, not is_nil(highest_pending_block_number))
+            )
 
           {logs, next_page_params} = paginate_list(results_plus_one, params, options[:paging_options])
 

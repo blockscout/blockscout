@@ -974,6 +974,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         |> insert()
         |> with_block()
 
+      # left from a block that lost consensus at this height
+      insert(:log, transaction: transaction, block: transaction.block, block_number: transaction.block_number)
+
       DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number], Import.timestamps())
 
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/logs")

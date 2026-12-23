@@ -179,10 +179,11 @@ defmodule Indexer.PendingTransactionsSanitizer do
 
   defp delete_pending_transactions([]), do: :ok
 
-  # The deletion cascades to `logs` (`logs.transaction_hash` foreign key), so the
-  # `logs` table lock is probed first: while the table is locked by a
-  # conflicting lock (e.g. `VACUUM FULL`), the transactions are not deleted and
-  # not kept locked, the next run deletes them.
+  # The deletion cascades to `logs` until the `RemoveLogsObsoleteColumns` migration
+  # drops the `logs.transaction_hash` foreign key, so the `logs` table lock is
+  # probed first: while the table is locked by a conflicting lock (e.g.
+  # `VACUUM FULL`), the transactions are not deleted and not kept locked, the next
+  # run deletes them.
   defp delete_pending_transactions(hashes) do
     Repo.transaction(
       fn ->

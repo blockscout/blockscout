@@ -772,7 +772,7 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
 
       pending_status? = LogsPendingStatusHelper.transaction_logs_pending?(transaction.block_number)
 
-      logs_plus_one = Chain.transaction_to_logs(transaction_hash, full_options)
+      logs_plus_one = if pending_status?, do: [], else: Chain.transaction_to_logs(transaction_hash, full_options)
 
       {logs, next_page_params} = paginate_list(logs_plus_one, params, full_options[:paging_options])
 

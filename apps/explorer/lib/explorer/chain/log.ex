@@ -952,9 +952,8 @@ defmodule Explorer.Chain.Log do
   Builds a query which deletes the logs of the blocks with the given numbers.
 
   The logs are locked with `FOR UPDATE` before the deletion in the order the
-  logs import sorts them (see `Explorer.Chain.Import.Runner.Logs`), whatever
-  the primary key is, so that the deletion can't deadlock with the import, see
-  docs: sharelocks.md.
+  logs import sorts them (see `Explorer.Chain.Import.Runner.Logs`), so that the
+  deletion can't deadlock with the import, see docs: sharelocks.md.
   """
   @spec delete_by_block_numbers_query([non_neg_integer()]) :: Ecto.Query.t()
   def delete_by_block_numbers_query(block_numbers) do

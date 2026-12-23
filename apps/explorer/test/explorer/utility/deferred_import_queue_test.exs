@@ -2,6 +2,7 @@
 defmodule Explorer.Utility.DeferredImportQueueTest do
   use Explorer.DataCase
 
+  alias Explorer.Chain.Log
   alias Explorer.Utility.DeferredImportQueue
 
   describe "enqueue/4" do
@@ -99,6 +100,31 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
       DeferredImportQueue.dequeue(Repo, :logs, [11])
 
       assert DeferredImportQueue.batch(:zilliqa_zrc2_tokens, 10) == [11, 10]
+    end
+  end
+
+  describe "exclude_queued_heights/3" do
+    test "excludes the rows at the heights queued for the kind" do
+      Enum.each([10, 11, 12], &insert(:log, block: insert(:block, number: &1), block_number: &1))
+
+      DeferredImportQueue.enqueue(Repo, :logs, [11], timestamps(DateTime.utc_now()))
+      DeferredImportQueue.enqueue(Repo, :zilliqa_zrc2_tokens, [12], timestamps(DateTime.utc_now()))
+
+      block_numbers = fn query -> query |> Repo.all() |> Enum.map(& &1.block_number) |> Enum.sort() end
+
+      assert Log |> DeferredImportQueue.exclude_queued_heights(:logs) |> block_numbers.() == [10, 12]
+    end
+
+    test "returns the query as is when nothing has to be excluded" do
+      assert DeferredImportQueue.exclude_queued_heights(Log, :logs, false) == Log
+      assert DeferredImportQueue.exclude_queued_heights(Log, :logs, nil) == Log
+    end
+
+    test "keeps OFFSET 0 in the filter" do
+      {sql, _params} = Repo.to_sql(:all, DeferredImportQueue.exclude_queued_heights(Log, :logs))
+
+      # Without OFFSET 0 PostgreSQL turns the filter into an anti-join and may underestimate its result
+      assert sql =~ ~r/NOT \(exists\(\(SELECT 1 .* OFFSET 0\)\)\)/
     end
   end
 

@@ -756,7 +756,7 @@ defmodule BlockScoutWeb.API.RPC.TransactionControllerTest do
       assert %{
                "status" => "2",
                "message" => "Some logs within this block range have not yet been processed",
-               "result" => %{"hash" => hash, "logs" => [_]}
+               "result" => %{"hash" => hash, "logs" => []}
              } = response
 
       assert hash == to_string(transaction.hash)

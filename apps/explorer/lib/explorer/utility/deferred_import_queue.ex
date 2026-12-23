@@ -167,6 +167,33 @@ defmodule Explorer.Utility.DeferredImportQueue do
   end
 
   @doc """
+  Excludes the rows at the heights in the queue of `kind` from the query by its
+  `block_number` field: until a height is processed, its rows may be left from a
+  block that lost consensus. Returns the query as is when `exclude?` is falsy.
+
+  `OFFSET 0` keeps PostgreSQL from turning the filter into an anti-join, which it
+  estimates to return no rows when the queue is long, and picks a slow plan.
+  """
+  @spec exclude_queued_heights(Ecto.Queryable.t(), kind(), boolean() | nil) :: Ecto.Queryable.t()
+  def exclude_queued_heights(query, kind, exclude? \\ true) do
+    if exclude? do
+      from(row in query,
+        as: :row,
+        where:
+          not exists(
+            from(queue in __MODULE__,
+              where: queue.block_number == parent_as(:row).block_number and queue.kind == ^kind,
+              offset: 0,
+              select: 1
+            )
+          )
+      )
+    else
+      query
+    end
+  end
+
+  @doc """
   Returns the highest block number of the queue of `kind` which is not greater
   than `max_block_number` (`nil` means no bound), or `nil` when there is none.
 
