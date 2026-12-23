@@ -26,9 +26,6 @@ defmodule Explorer.Chain.Block.Schema do
   alias Explorer.Chain.Block.{Reward, SecondDegreeRelation}
   alias Explorer.Chain.Celo.Epoch, as: CeloEpoch
   alias Explorer.Chain.Optimism.TransactionBatch, as: OptimismTransactionBatch
-  alias Explorer.Chain.Zilliqa.AggregateQuorumCertificate, as: ZilliqaAggregateQuorumCertificate
-  alias Explorer.Chain.Zilliqa.QuorumCertificate, as: ZilliqaQuorumCertificate
-  alias Explorer.Chain.Zilliqa.Zrc2.TokenTransfer, as: Zrc2TokenTransfer
   alias Explorer.Chain.ZkSync.BatchBlock, as: ZkSyncBatchBlock
 
   @chain_type_fields (case @chain_type do
@@ -101,29 +98,6 @@ defmodule Explorer.Chain.Block.Schema do
                               # controller reads it from `Explorer.Chain.Arbitrum.RollupBlockConfirmation`
                               # after the main query.
                               field(:arbitrum_confirmation_transaction, :any, virtual: true)
-                            end,
-                            2
-                          )
-
-                        :zilliqa ->
-                          elem(
-                            quote do
-                              field(:zilliqa_view, :integer)
-
-                              has_one(:zilliqa_quorum_certificate, ZilliqaQuorumCertificate,
-                                foreign_key: :block_hash,
-                                references: :hash
-                              )
-
-                              has_one(:zilliqa_aggregate_quorum_certificate, ZilliqaAggregateQuorumCertificate,
-                                foreign_key: :block_hash,
-                                references: :hash
-                              )
-
-                              has_many(:zilliqa_zrc2_token_transfers, Zrc2TokenTransfer,
-                                foreign_key: :block_hash,
-                                references: :hash
-                              )
                             end,
                             2
                           )
@@ -260,9 +234,6 @@ defmodule Explorer.Chain.Block do
 
                                 :arbitrum ->
                                   ~w(send_count send_root l1_block_number)a
-
-                                :zilliqa ->
-                                  ~w(zilliqa_view)a
 
                                 _ ->
                                   ~w()a

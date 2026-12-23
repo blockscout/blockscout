@@ -53,13 +53,6 @@ defmodule Explorer.Chain.Import.Stage.ChainTypeSpecific do
       Runner.Scroll.BridgeOperations,
       Runner.Scroll.L1FeeParams
     ],
-    zilliqa: [
-      Runner.Zilliqa.AggregateQuorumCertificates,
-      Runner.Zilliqa.NestedQuorumCertificates,
-      Runner.Zilliqa.QuorumCertificates,
-      Runner.Zilliqa.Zrc2.TokenAdapters,
-      Runner.Zilliqa.Zrc2.TokenTransfers
-    ],
     stability: [
       Runner.Stability.Validators
     ]

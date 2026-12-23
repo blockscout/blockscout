@@ -48,7 +48,6 @@ jobs:
               "stability",
               "suave",
               "zetachain",
-              "zilliqa",
               "zksync"
             ];
 

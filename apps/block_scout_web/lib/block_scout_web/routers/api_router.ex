@@ -413,13 +413,6 @@ defmodule BlockScoutWeb.Routers.ApiRouter do
     end
 
     scope "/validators" do
-      if @chain_type == :zilliqa do
-        scope "/zilliqa" do
-          get("/", V2.ValidatorController, :zilliqa_validators_list)
-          get("/:bls_public_key", V2.ValidatorController, :zilliqa_validator)
-        end
-      end
-
       chain_scope :stability do
         scope "/stability" do
           get("/", V2.ValidatorController, :stability_validators_list)

@@ -331,7 +331,7 @@ defmodule Explorer.Chain.Metrics.Queries.IndexerMetrics do
           where:
             (fragment("? != '\\x0000000000000000000000000000000000000000'", token_balance.address_hash) and
                token_balance.token_type == "ERC-721") or
-              token_balance.token_type in ["ERC-20", "ERC-8056", "ZRC-2", "ERC-1155", "ERC-404"],
+              token_balance.token_type in ["ERC-20", "ERC-8056", "ERC-1155", "ERC-404"],
           where: is_nil(token_balance.value_fetched_at) or is_nil(token_balance.value)
         )
 

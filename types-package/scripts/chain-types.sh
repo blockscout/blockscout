@@ -16,6 +16,5 @@ CHAIN_TYPES=(
   stability
   suave
   zetachain
-  zilliqa
   zksync
 )

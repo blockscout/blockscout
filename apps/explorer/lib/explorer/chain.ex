@@ -2819,12 +2819,12 @@ defmodule Explorer.Chain do
 
     ## Returns
     - A token transfer type which can be one of the following cases:
-      :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2 | :token_transfer
+      :erc20 | :erc721 | :erc1155 | :erc404 | :token_transfer
       The `:token_transfer` means the token transfer of unknown type.
     - `nil` if this transaction is not related to any token transfer.
   """
   @spec transaction_token_transfer_type(Transaction.t()) ::
-          :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2 | :token_transfer | nil
+          :erc20 | :erc721 | :erc1155 | :erc404 | :token_transfer | nil
   def transaction_token_transfer_type(
         %Transaction{
           status: :ok,
@@ -2852,9 +2852,9 @@ defmodule Explorer.Chain do
   #
   # ## Returns
   # - A token transfer type which can be one of the following cases:
-  #   :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2
+  #   :erc20 | :erc721 | :erc1155 | :erc404
   # - `nil` if this transaction has unknown transfer type or not related to any token transfer.
-  @spec find_token_transfer_type(Transaction.t()) :: :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2 | nil
+  @spec find_token_transfer_type(Transaction.t()) :: :erc20 | :erc721 | :erc1155 | :erc404 | nil
   defp find_token_transfer_type(transaction) do
     zero_wei = %Wei{value: Decimal.new(0)}
 
@@ -2895,7 +2895,7 @@ defmodule Explorer.Chain do
 
         find_erc1155_token_transfer(transaction.token_transfers, {from_address, to_address})
 
-      # check for ERC-20, ZRC-2 or for old ERC-721, ERC-1155, ERC-404 token versions
+      # check for ERC-20 or for old ERC-721, ERC-1155, ERC-404 token versions
       {unquote(TokenTransfer.transfer_function_signature()) <> params, ^zero_wei} ->
         types = [:address, {:uint, 256}]
 
@@ -2938,9 +2938,9 @@ defmodule Explorer.Chain do
   #
   # ## Returns
   # - A token transfer type which can be one of the following cases:
-  #   :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2
+  #   :erc20 | :erc721 | :erc1155 | :erc404
   # - `nil` if the corresponding transaction has unknown transfer type.
-  @spec find_known_token_transfer(list(), binary(), Decimal.t()) :: :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2 | nil
+  @spec find_known_token_transfer(list(), binary(), Decimal.t()) :: :erc20 | :erc721 | :erc1155 | :erc404 | nil
   defp find_known_token_transfer(token_transfers, address, decimal_value) do
     token_transfer =
       Enum.find(token_transfers, fn token_transfer ->
@@ -2953,7 +2953,6 @@ defmodule Explorer.Chain do
         %Token{type: "ERC-721"} -> :erc721
         %Token{type: "ERC-1155"} -> :erc1155
         %Token{type: "ERC-404"} -> :erc404
-        %Token{type: "ZRC-2"} -> :zrc2
         _ -> nil
       end
     else

@@ -93,5 +93,4 @@ export * as shibarium from "./dist/chains/shibarium.schema";
 export * as stability from "./dist/chains/stability.schema";
 export * as suave from "./dist/chains/suave.schema";
 export * as zetachain from "./dist/chains/zetachain.schema";
-export * as zilliqa from "./dist/chains/zilliqa.schema";
 export * as zksync from "./dist/chains/zksync.schema";

@@ -38,7 +38,6 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
   alias Explorer.Chain.Import.Runner.Address.CurrentTokenBalances
   alias Explorer.Chain.Import.Runner.{Addresses, TokenInstances, Tokens}
   alias Explorer.Chain.InternalTransaction.DeleteQueue, as: InternalTransactionDeleteQueue
-  alias Explorer.Chain.Zilliqa.Zrc2.TokenTransfer, as: Zrc2TokenTransfer
   alias Explorer.Prometheus.Instrumenter
   alias Explorer.Repo, as: ExplorerRepo
   alias Explorer.Utility.{CountersRefetchBlock, MissingBlockRange}
@@ -759,21 +758,6 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
     }
   end
 
-  defp on_conflict_chain_type_extension(:zilliqa) do
-    {
-      [
-        zilliqa_view: dynamic(fragment("EXCLUDED.zilliqa_view"))
-      ],
-      dynamic(
-        [block],
-        fragment(
-          "EXCLUDED.zilliqa_view IS DISTINCT FROM ?",
-          block.zilliqa_view
-        )
-      )
-    }
-  end
-
   defp on_conflict_chain_type_extension(_), do: nil
 
   defp consensus_block_numbers(blocks_changes) when is_list(blocks_changes) do
@@ -924,16 +908,6 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
       repo.update_all(
         from(address in Address, where: address.hash in ^created_contract_address_hashes),
         [set: [contract_code: nil, updated_at: updated_at]],
-        timeout: timeout
-      )
-    end
-
-    if Application.get_env(:explorer, :chain_type) == :zilliqa do
-      repo.delete_all(
-        from(
-          zrc2_token_transfer in Zrc2TokenTransfer,
-          where: zrc2_token_transfer.block_number in ^block_numbers and zrc2_token_transfer.block_hash in ^block_hashes
-        ),
         timeout: timeout
       )
     end

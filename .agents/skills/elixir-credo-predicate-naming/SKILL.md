@@ -23,7 +23,7 @@ Use this skill to prevent and fix predicate naming violations in Elixir.
 
 ## Naming Guidance
 
-- `is_valid_zrc2_transfer_log?/4` -> `valid_zrc2_transfer_log?/4`
+- `is_valid_transfer_log?/4` -> `valid_transfer_log?/4`
 - `is_enabled?/1` -> `enabled?/1`
 - `is_erc20_transfer?/2` -> `erc20_transfer?/2`
 - `is_contract_verified?/1` -> `contract_verified?/1`

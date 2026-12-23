@@ -615,7 +615,6 @@ defmodule Explorer.Application do
         Explorer.Repo.ShrunkInternalTransactions,
         Explorer.Repo.Stability,
         Explorer.Repo.Suave,
-        Explorer.Repo.Zilliqa,
         Explorer.Repo.ZkSync
       ]
     else

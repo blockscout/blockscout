@@ -152,7 +152,7 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
   alias Explorer.Chain.InternalTransaction, as: ExplorerChainInternalTransaction
 
   # Single source of truth: the DB schema already includes the chain-type-specific
-  # languages (stylus_rust on arbitrum, scilla on zilliqa).
+  # languages (stylus_rust on arbitrum).
   enum(:language, values: Ecto.Enum.values(Explorer.Chain.SmartContract, :language))
   enum(:license_type, values: Ecto.Enum.values(Explorer.Chain.SmartContract, :license_type))
 

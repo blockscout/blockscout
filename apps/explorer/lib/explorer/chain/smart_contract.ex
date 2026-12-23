@@ -134,12 +134,7 @@ defmodule Explorer.Chain.SmartContract do
   @burn_address_hash_string "0x0000000000000000000000000000000000000000"
   @dead_address_hash_string "0x000000000000000000000000000000000000dEaD"
 
-  @default_required_attrs ~w(optimization address_hash contract_code_md5 language)a
-  @chain_type_required_attrs (case @chain_type do
-                                :zilliqa -> ~w()a
-                                _ -> ~w(compiler_version)a
-                              end)
-  @required_attrs @default_required_attrs ++ @chain_type_required_attrs
+  @required_attrs ~w(optimization address_hash contract_code_md5 language compiler_version)a
 
   @optional_common_attrs ~w(name contract_source_code evm_version optimization_runs constructor_arguments verified_via_sourcify verified_via_eth_bytecode_db verified_via_verifier_alliance partially_verified file_path is_changed_bytecode bytecode_checked_at autodetect_constructor_args license_type certified is_blueprint)a
 
@@ -153,18 +148,11 @@ defmodule Explorer.Chain.SmartContract do
                                 :arbitrum ->
                                   ~w(package_name github_repository_metadata)a
 
-                                :zilliqa ->
-                                  ~w(compiler_version)a
-
                                 _ ->
                                   ~w()a
                               end)
 
-  @chain_type_attrs_for_validation ~w(contract_source_code)a ++
-                                     (case @chain_type do
-                                        :zilliqa -> ~w()a
-                                        _ -> ~w(name)a
-                                      end)
+  @chain_type_attrs_for_validation ~w(contract_source_code name)a
 
   @create_zksync_abi [
     %{
@@ -202,9 +190,6 @@ defmodule Explorer.Chain.SmartContract do
                            :arbitrum ->
                              [stylus_rust: 4]
 
-                           :zilliqa ->
-                             [scilla: 4]
-
                            _ ->
                              []
                          end)
@@ -222,9 +207,6 @@ defmodule Explorer.Chain.SmartContract do
   case @chain_type do
     :arbitrum ->
       @type language :: base_language() | :stylus_rust
-
-    :zilliqa ->
-      @type language :: base_language() | :scilla
 
     _ ->
       @type language :: base_language()

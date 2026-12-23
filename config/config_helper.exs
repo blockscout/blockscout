@@ -23,7 +23,6 @@ defmodule ConfigHelper do
         {:shibarium, nil} => [Explorer.Repo.Shibarium],
         {:stability, nil} => [Explorer.Repo.Stability],
         {:suave, nil} => [Explorer.Repo.Suave],
-        {:zilliqa, nil} => [Explorer.Repo.Zilliqa],
         {:zksync, nil} => [Explorer.Repo.ZkSync],
         {:optimism, :celo} => [
           Explorer.Repo.Optimism,
@@ -482,7 +481,6 @@ defmodule ConfigHelper do
     "stability" => :stability,
     "suave" => :suave,
     "zetachain" => :zetachain,
-    "zilliqa" => :zilliqa,
     "zksync" => :zksync,
     "optimism-celo" => {:optimism, :celo}
   }

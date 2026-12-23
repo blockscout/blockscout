@@ -253,23 +253,6 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction.ChainTypeCustomizations do
           }
         )
 
-      :zilliqa ->
-        schema
-        |> Helper.extend_schema(
-          properties: %{
-            zilliqa: %Schema{
-              type: :object,
-              nullable: false,
-              properties: %{
-                is_scilla: %Schema{type: :boolean, nullable: false}
-              },
-              required: [:is_scilla],
-              additionalProperties: false
-            }
-          },
-          required: [:zilliqa]
-        )
-
       _ ->
         schema
     end

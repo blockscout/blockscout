@@ -30,11 +30,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.General do
   @hex_quantity_pattern ~r"^0x([A-Fa-f0-9]+)$"
   @hex_data_pattern ~r"^0x([A-Fa-f0-9]*)$"
 
-  if @chain_type == :zilliqa do
-    @token_type_pattern ~r/^\[?(ERC-20|ERC-721|ERC-1155|ERC-404|ZRC-2|ERC-7984|ERC-8056)(,(ERC-20|ERC-721|ERC-1155|ERC-404|ZRC-2|ERC-7984|ERC-8056))*\]?$/i
-  else
-    @token_type_pattern ~r/^\[?(ERC-20|ERC-721|ERC-1155|ERC-404|ERC-7984|ERC-8056)(,(ERC-20|ERC-721|ERC-1155|ERC-404|ERC-7984|ERC-8056))*\]?$/i
-  end
+  @token_type_pattern ~r/^\[?(ERC-20|ERC-721|ERC-1155|ERC-404|ERC-7984|ERC-8056)(,(ERC-20|ERC-721|ERC-1155|ERC-404|ERC-7984|ERC-8056))*\]?$/i
 
   @nft_token_type_pattern ~r/^\[?(ERC-721|ERC-1155|ERC-404)(,(ERC-721|ERC-1155|ERC-404))*\]?$/i
 
@@ -584,13 +580,6 @@ defmodule BlockScoutWeb.Schemas.API.V2.General do
   * ERC-1155 - Multi-token standard
   * ERC-404 - Hybrid fungible/non-fungible tokens
   * ERC-8056 - Fungible tokens with a scaled UI amount. Such a token is labelled ERC-8056 instead of ERC-20, so list both to get every fungible token
-  #{if @chain_type == :zilliqa do
-    """
-    * ZRC-2 - Fungible tokens on Zilliqa
-    """
-  else
-    ""
-  end}
 
   Example: `ERC-20,ERC-721` to show both fungible and NFT transfers
   """

@@ -25,7 +25,7 @@ All paths are relative to `apps/block_scout_web/lib/block_scout_web/`. Most endp
 | Account controllers (Private spec) | `controllers/account/api/v2/<domain>_controller.ex` |
 | Legacy controllers | `controllers/api/legacy/<domain>_controller.ex` (routed under `/legacy`) |
 | V2 schema modules | `schemas/api/v2/<domain>.ex` and `schemas/api/v2/<domain>/*.ex` |
-| V2 chain-type schema subdirs | `schemas/api/v2/<chain>/*.ex` (e.g. `schemas/api/v2/{arbitrum,beacon,celo,optimism,scroll,zilliqa}/*.ex`) |
+| V2 chain-type schema subdirs | `schemas/api/v2/<chain>/*.ex` (e.g. `schemas/api/v2/{arbitrum,beacon,celo,optimism,scroll}/*.ex`) |
 | V2 proxy schemas | `schemas/api/v2/proxy/*.ex` |
 | Account schemas (Private spec) | `schemas/api/v2/account/*.ex` |
 | Legacy schemas | `schemas/api/legacy/*.ex` |
@@ -144,7 +144,7 @@ These are typically near the top of the controller module, after `use BlockScout
 The order of tag groups in the generated public spec is not derived from the controllers — it's declared explicitly in `specs/public.ex` and has a fixed three-part shape:
 
 1. **Base tags** — the `@default_api_categories` list at the top of `specs/public.ex`, always present regardless of chain type.
-2. **Chain-type-specific tags** — returned by `chain_type_category/0`, whose clauses are keyed on `@chain_identity` (`{:optimism, :celo}`, `{:optimism, nil}`, `{:scroll, nil}`, `{:zilliqa, nil}`, …). For chains without OpenAPI coverage this is an empty list.
+2. **Chain-type-specific tags** — returned by `chain_type_category/0`, whose clauses are keyed on `@chain_identity` (`{:optimism, :celo}`, `{:optimism, nil}`, `{:scroll, nil}`, `{:zksync, nil}`, …). For chains without OpenAPI coverage this is an empty list.
 3. **`"legacy"`** — hard-coded trailer pinned last.
 
 If a new annotated controller introduces a brand-new tag, the agent must register it in the right group, or the tag will still appear in the spec (via controller-side `tags(...)`) but with no ordering guarantee and no entry in the top-level `tags:` list:
