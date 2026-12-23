@@ -229,6 +229,10 @@ defmodule Explorer.Chain.AdvancedFilter do
     Stream.map(advanced_filters, fn advanced_filter ->
       type =
         cond do
+          # already assigned in `to_advanced_filter/1`
+          not is_nil(advanced_filter.type) ->
+            advanced_filter.type
+
           advanced_filter.created_from in ~w(transaction internal_transaction)a and
               is_nil(advanced_filter.to_address_hash) ->
             "contract_creation"
@@ -254,6 +258,8 @@ defmodule Explorer.Chain.AdvancedFilter do
     %__MODULE__{
       hash: transaction.hash,
       created_from: :transaction,
+      # OP Stack post-exec transactions have no recipient, but they are not contract creations
+      type: if(Transaction.op_stack_post_exec_transaction?(transaction), do: "coin_transfer"),
       input: transaction.input,
       timestamp: transaction.block_timestamp,
       status: Chain.transaction_to_status(transaction),
@@ -916,10 +922,10 @@ defmodule Explorer.Chain.AdvancedFilter do
   defp filter_transaction_by_type("CONTRACT_INTERACTION", dynamic_condition),
     do: dynamic([to_address: to_address], not is_nil(to_address.contract_code) or ^dynamic_condition)
 
-  defp filter_transaction_by_type("CONTRACT_CREATION", nil), do: dynamic([t], is_nil(t.to_address_hash))
+  defp filter_transaction_by_type("CONTRACT_CREATION", nil), do: Transaction.contract_creation_dynamic()
 
   defp filter_transaction_by_type("CONTRACT_CREATION", dynamic_condition),
-    do: dynamic([t], is_nil(t.to_address_hash) or ^dynamic_condition)
+    do: dynamic([t], ^Transaction.contract_creation_dynamic() or ^dynamic_condition)
 
   defp filter_internal_transaction_by_type("CONTRACT_CREATION", nil),
     do: dynamic([it], not is_nil(it.created_contract_address_id))

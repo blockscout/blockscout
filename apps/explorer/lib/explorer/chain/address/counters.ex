@@ -32,6 +32,7 @@ defmodule Explorer.Chain.Address.Counters do
 
   alias Explorer.Helper, as: ExplorerHelper
   alias Explorer.Repo.LockTimeout
+  alias Explorer.Utility.InternalTransactionsAddressPlaceholder
 
   require Logger
 
@@ -463,7 +464,7 @@ defmodule Explorer.Chain.Address.Counters do
       configure_task(
         :internal_transactions,
         cached_counters,
-        address_hash_to_internal_transactions_limited_count_query(address_hash, options),
+        {address_hash_to_internal_transactions_limited_count_query(address_hash, options), address_hash},
         address_hash,
         options
       )
@@ -591,11 +592,23 @@ defmodule Explorer.Chain.Address.Counters do
     end)
   end
 
-  defp count(query, options, :internal_transactions) do
-    query
-    |> select_repo(options).all()
-    |> InternalTransaction.deduplicate_and_trim_internal_transactions(%PagingOptions{page_size: @counters_limit})
-    |> Enum.count()
+  # With the internal transactions storage disabled, only the ones creating contracts are stored, and the rest is
+  # estimated by the address placeholders, which point at the blocks to trace for them
+  defp count({query, address_hash}, options, :internal_transactions) do
+    stored_count =
+      query
+      |> select_repo(options).all()
+      |> InternalTransaction.deduplicate_and_trim_internal_transactions(%PagingOptions{page_size: @counters_limit})
+      |> Enum.count()
+
+    if InternalTransaction.storage_disabled?() do
+      min(
+        stored_count + InternalTransactionsAddressPlaceholder.limited_count(address_hash, @counters_limit, options),
+        @counters_limit
+      )
+    else
+      stored_count
+    end
   end
 
   defp count(query, options, _counter_type) do

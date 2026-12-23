@@ -915,13 +915,9 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
     transaction_types(transaction, types, :op_stack_post_exec_transaction)
   end
 
-  def transaction_types(
-        %Transaction{type: type} = transaction,
-        types,
-        :op_stack_post_exec_transaction
-      ) do
+  def transaction_types(transaction, types, :op_stack_post_exec_transaction) do
     types =
-      if chain_type() == :optimism and type == 0x7D do
+      if Transaction.op_stack_post_exec_transaction?(transaction) do
         [:op_stack_post_exec_transaction | types]
       else
         types
@@ -999,7 +995,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
         :contract_creation
       ) do
     types =
-      if is_nil(to_address_hash) do
+      if is_nil(to_address_hash) and not Transaction.op_stack_post_exec_transaction?(transaction) do
         [:contract_creation | types]
       else
         types

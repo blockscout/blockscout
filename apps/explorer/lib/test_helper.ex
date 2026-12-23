@@ -244,6 +244,17 @@ defmodule Explorer.TestHelper do
                                 },
                                 %{
                                   id: id5,
+                                  method: "eth_call",
+                                  params: [
+                                    %{
+                                      data: "0x6e25b978",
+                                      to: _
+                                    },
+                                    "latest"
+                                  ]
+                                },
+                                %{
+                                  id: id6,
                                   method: "eth_getStorageAt",
                                   params: [
                                     _,
@@ -260,11 +271,12 @@ defmodule Explorer.TestHelper do
          mocks |> Keyword.get(:eip1822, @zero_address_hash) |> encode_in_batch_response(id2),
          mocks |> Keyword.get(:eip1967_beacon, @zero_address_hash) |> encode_in_batch_response(id3),
          %{id: id4, error: %{code: 3, message: "execution reverted"}},
-         mocks |> Keyword.get(:eip1967_oz, @zero_address_hash) |> encode_in_batch_response(id5)
+         %{id: id5, error: %{code: 3, message: "execution reverted"}},
+         mocks |> Keyword.get(:eip1967_oz, @zero_address_hash) |> encode_in_batch_response(id6)
        ] ++
          Enum.map(rest, fn
-           %{id: id6, method: "eth_call", params: [%{data: "0x5c60da1b", to: _}, "latest"]} ->
-             mocks |> Keyword.get(:basic_implementation, @zero_address_hash) |> encode_in_batch_response(id6)
+           %{id: id7, method: "eth_call", params: [%{data: "0x5c60da1b", to: _}, "latest"]} ->
+             mocks |> Keyword.get(:basic_implementation, @zero_address_hash) |> encode_in_batch_response(id7)
          end)}
     end)
 

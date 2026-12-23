@@ -106,13 +106,17 @@ defmodule BlockScoutWeb.GraphQL.Schema.Scalars do
     value(:callcode)
     value(:delegatecall)
     value(:staticcall)
+    value(:invalid)
   end
 
   enum :type do
     value(:call)
     value(:create)
+    value(:create2)
     value(:reward)
     value(:selfdestruct)
+    value(:stop)
+    value(:invalid)
   end
 
   enum :sort_order do
