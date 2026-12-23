@@ -117,9 +117,6 @@ defmodule EthereumJSONRPC.Receipts do
         operator_fee_constant: 0,\
         da_footprint_gas_scalar: nil\
       """
-    :scroll -> """
-        l1_fee: 0\
-      """
     :arbitrum -> """
         gas_used_for_l1: nil\
       """

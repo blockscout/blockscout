@@ -196,22 +196,6 @@ defmodule Indexer.Supervisor do
           [json_rpc_named_arguments: json_rpc_named_arguments, memory_monitor: memory_monitor]
         ]),
         configure(Indexer.Fetcher.Shibarium.L1.Supervisor, [[memory_monitor: memory_monitor]]),
-        {Indexer.Fetcher.Scroll.BridgeL1.Supervisor,
-         [
-           [memory_monitor: memory_monitor]
-         ]},
-        {Indexer.Fetcher.Scroll.BridgeL2.Supervisor,
-         [
-           [json_rpc_named_arguments: json_rpc_named_arguments, memory_monitor: memory_monitor]
-         ]},
-        {Indexer.Fetcher.Scroll.L1FeeParam.Supervisor,
-         [
-           [json_rpc_named_arguments: json_rpc_named_arguments, memory_monitor: memory_monitor]
-         ]},
-        {Indexer.Fetcher.Scroll.Batch.Supervisor,
-         [
-           [memory_monitor: memory_monitor]
-         ]},
         configure(ZkSyncTransactionBatch.Supervisor, [
           [json_rpc_named_arguments: json_rpc_named_arguments, memory_monitor: memory_monitor]
         ]),

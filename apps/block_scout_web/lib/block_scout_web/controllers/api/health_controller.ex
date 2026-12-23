@@ -9,10 +9,10 @@ defmodule BlockScoutWeb.API.HealthController do
 
   @ok_message "OK"
   @backfill_multichain_search_db_migration_name "backfill_multichain_search_db"
-  @rollups [:arbitrum, :zksync, :optimism, :scroll]
+  @rollups [:arbitrum, :zksync, :optimism]
   # Chain types that have deposits/withdrawals data. zkSync is excluded (no such data model),
   # while ethereum is included (beacon deposits/withdrawals) even though it has no batches.
-  @chain_types_with_messages [:arbitrum, :optimism, :scroll, :ethereum]
+  @chain_types_with_messages [:arbitrum, :optimism, :ethereum]
 
   @doc """
   Handles health checks for the application.

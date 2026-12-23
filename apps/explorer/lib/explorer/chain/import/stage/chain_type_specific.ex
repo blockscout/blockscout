@@ -47,12 +47,6 @@ defmodule Explorer.Chain.Import.Stage.ChainTypeSpecific do
       Runner.Arbitrum.BatchToDaBlobs,
       Runner.Arbitrum.RollupBlockConfirmations
     ],
-    scroll: [
-      Runner.Scroll.BatchBundles,
-      Runner.Scroll.Batches,
-      Runner.Scroll.BridgeOperations,
-      Runner.Scroll.L1FeeParams
-    ],
     stability: [
       Runner.Stability.Validators
     ]

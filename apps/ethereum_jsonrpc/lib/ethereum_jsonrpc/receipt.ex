@@ -32,13 +32,6 @@ defmodule EthereumJSONRPC.Receipt do
                            ]
                          )
 
-    :scroll ->
-      @chain_type_fields quote(
-                           do: [
-                             l1_fee: non_neg_integer()
-                           ]
-                         )
-
     :arbitrum ->
       @chain_type_fields quote(
                            do: [
@@ -136,9 +129,6 @@ defmodule EthereumJSONRPC.Receipt do
           operator_fee_constant: 0,\
           da_footprint_gas_scalar: nil\
       """
-    :scroll -> """
-          l1_fee: 0\
-      """
     :arbitrum -> """
           gas_used_for_l1: nil\
       """
@@ -190,9 +180,6 @@ defmodule EthereumJSONRPC.Receipt do
           operator_fee_scalar: 0,\
           operator_fee_constant: 0,\
           da_footprint_gas_scalar: nil\
-      """
-    :scroll -> """
-          l1_fee: 0\
       """
     :arbitrum -> """
           gas_used_for_l1: nil\
@@ -262,14 +249,6 @@ defmodule EthereumJSONRPC.Receipt do
           operator_fee_scalar: Map.get(elixir, "operatorFeeScalar", 0),
           operator_fee_constant: Map.get(elixir, "operatorFeeConstant", 0),
           da_footprint_gas_scalar: Map.get(elixir, "daFootprintGasScalar")
-        })
-      end
-
-    :scroll ->
-      defp chain_type_fields(params, elixir) do
-        params
-        |> Map.merge(%{
-          l1_fee: Map.get(elixir, "l1Fee", 0)
         })
       end
 

@@ -88,7 +88,6 @@ export * as filecoin from "./dist/chains/filecoin.schema";
 export * as optimism from "./dist/chains/optimism.schema";
 export * as optimismCelo from "./dist/chains/optimism-celo.schema";
 export * as rsk from "./dist/chains/rsk.schema";
-export * as scroll from "./dist/chains/scroll.schema";
 export * as shibarium from "./dist/chains/shibarium.schema";
 export * as stability from "./dist/chains/stability.schema";
 export * as suave from "./dist/chains/suave.schema";

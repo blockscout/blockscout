@@ -89,7 +89,6 @@ defmodule Explorer.Etherscan do
   # schema, which only has these fields on the corresponding chain types.
   @l1_fee_transaction_fields (case @chain_type do
                                 :optimism -> ~w(l1_fee l1_gas_used l1_gas_price l1_fee_scalar)a
-                                :scroll -> ~w(l1_fee)a
                                 _ -> []
                               end)
 
