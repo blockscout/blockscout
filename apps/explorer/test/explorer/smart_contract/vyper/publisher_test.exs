@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 if Application.compile_env(:explorer, :chain_type) !== :zksync do
   defmodule Explorer.SmartContract.Vyper.PublisherTest do
-    use ExUnit.Case, async: true
+    # not async: the setup changes the global Tesla adapter
+    use ExUnit.Case, async: false
 
     use Explorer.DataCase
 
