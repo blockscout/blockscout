@@ -5,8 +5,8 @@ defmodule Explorer.GraphQLTest do
   import Explorer.Factory
 
   alias Explorer.{GraphQL, Repo}
-  alias Explorer.Chain.{Address, InternalTransaction, Log, PendingOperationsHelper, Transaction}
-  alias Explorer.Chain.Cache.{BackgroundMigrations, ScamAddresses}
+  alias Explorer.Chain.{Address, InternalTransaction, PendingOperationsHelper, Transaction}
+  alias Explorer.Chain.Cache.ScamAddresses
   alias Explorer.Utility.AddressIdToAddressHash
 
   describe "address_to_transactions_query/4" do
@@ -338,97 +338,62 @@ defmodule Explorer.GraphQLTest do
       do: {internal_transaction.block_number, internal_transaction.transaction_index, internal_transaction.index}
   end
 
-  for {state, started?, finished?} <- [
-        {"legacy", false, false},
-        {"mixed", true, false},
-        {"optimized", true, true}
-      ] do
-    describe "logs in the #{state} format" do
-      setup do
-        set_logs_migration_state(unquote(started?), unquote(finished?))
+  describe "logs" do
+    setup do
+      address = insert(:contract_address)
 
-        address = insert(:contract_address)
+      logs =
+        for number <- 1..5 do
+          transaction = :transaction |> insert() |> with_block(insert(:block))
 
+          insert(:log,
+            address: address,
+            transaction: transaction,
+            block: transaction.block,
+            block_number: transaction.block_number,
+            first_topic: topic(number),
+            second_topic: topic(1)
+          )
+        end
+
+      insert(:log)
+
+      %{address: address, newest_first: Enum.reverse(logs)}
+    end
+
+    test "are paginated by address", %{address: address, newest_first: newest_first} do
+      for limit <- [1, 2, 10] do
         logs =
-          for number <- 1..5 do
-            transaction = :transaction |> insert() |> with_block(insert(:block))
+          Enum.flat_map(0..4//limit, fn offset ->
+            address.hash
+            |> GraphQL.address_to_logs_query(limit, offset)
+            |> Repo.replica().all()
+            |> GraphQL.prepare_logs()
+          end)
 
-            log =
-              insert(:log,
-                address: address,
-                transaction: transaction,
-                block: transaction.block,
-                block_number: transaction.block_number,
-                first_topic: topic(number),
-                second_topic: topic(1)
-              )
-
-            case unquote(state) do
-              "optimized" -> optimize(log)
-              "mixed" when rem(number, 2) == 0 -> optimize(log)
-              "mixed" -> make_legacy(log)
-              "legacy" -> make_legacy(log)
-            end
-
-            log
-          end
-
-        insert(:log)
-
-        %{address: address, newest_first: Enum.reverse(logs)}
-      end
-
-      test "are paginated by address", %{address: address, newest_first: newest_first} do
-        for limit <- [1, 2, 10] do
-          logs =
-            Enum.flat_map(0..4//limit, fn offset ->
-              address.hash
-              |> GraphQL.address_to_logs_query(limit, offset)
-              |> Repo.replica().all()
-              |> GraphQL.prepare_logs()
-            end)
-
-          assert Enum.map(logs, &fields/1) == Enum.map(newest_first, &fields/1)
-        end
-      end
-
-      test "are found by transaction", %{newest_first: [expected | _]} do
-        assert [log] =
-                 expected.transaction
-                 |> GraphQL.transaction_to_logs_query()
-                 |> Repo.replica().all()
-                 |> GraphQL.prepare_logs()
-
-        assert fields(log) == fields(expected)
-      end
-
-      test "are found by block number, index and transaction hash", %{newest_first: logs} do
-        for expected <- logs do
-          params = Map.take(expected, [:block_number, :index, :transaction_hash])
-          assert {:ok, log} = GraphQL.get_log(params)
-          assert fields(log) == fields(expected)
-
-          assert {:error, "Log not found."} =
-                   GraphQL.get_log(%{params | transaction_hash: transaction_hash()})
-        end
+        assert Enum.map(logs, &fields/1) == Enum.map(newest_first, &fields/1)
       end
     end
-  end
 
-  describe "address_to_logs_query/3" do
-    test "limits the rows read for each storage format" do
-      set_logs_migration_state(true, false)
-      address = insert(:log).address
-      address_id = AddressIdToAddressHash.hash_to_id(address.hash)
+    test "are found by transaction", %{newest_first: [expected | _]} do
+      assert [log] =
+               expected.transaction
+               |> GraphQL.transaction_to_logs_query()
+               |> Repo.replica().all()
+               |> GraphQL.prepare_logs()
 
-      {_sql, params} = Repo.to_sql(:all, GraphQL.address_to_logs_query(address.hash, 5, 10))
+      assert fields(log) == fields(expected)
+    end
 
-      assert params |> Enum.filter(&is_integer/1) |> Enum.reject(&(&1 == address_id)) == [
-               15,
-               15,
-               5,
-               10
-             ]
+    test "are found by block number, index and transaction hash", %{newest_first: logs} do
+      for expected <- logs do
+        params = Map.take(expected, [:block_number, :index, :transaction_hash])
+        assert {:ok, log} = GraphQL.get_log(params)
+        assert fields(log) == fields(expected)
+
+        assert {:error, "Log not found."} =
+                 GraphQL.get_log(%{params | transaction_hash: transaction_hash()})
+      end
     end
   end
 
@@ -473,21 +438,17 @@ defmodule Explorer.GraphQLTest do
       assert Enum.map(logs, & &1.index) == [0, 1, 2]
     end
 
-    for {started?, finished?} <- [{false, false}, {true, false}, {true, true}] do
-      test "excludes logs of an earlier inclusion with migration started: #{started?}, finished: #{finished?}" do
-        set_logs_migration_state(unquote(started?), unquote(finished?))
+    test "excludes logs of an earlier inclusion" do
+      stale_block = insert(:block, consensus: false)
+      transaction = :transaction |> insert() |> with_block(insert(:block))
 
-        stale_block = insert(:block, consensus: false)
-        transaction = :transaction |> insert() |> with_block(insert(:block))
-
-        for {block, index} <- [{stale_block, 0}, {transaction.block, 1}] do
-          insert(:log, transaction: transaction, block: block, block_number: block.number, index: index)
-        end
-
-        logs = transaction |> GraphQL.transaction_to_logs_query() |> Repo.replica().all()
-
-        assert Enum.map(logs, &{&1.block_number, &1.index}) == [{transaction.block_number, 1}]
+      for {block, index} <- [{stale_block, 0}, {transaction.block, 1}] do
+        insert(:log, transaction: transaction, block: block, block_number: block.number, index: index)
       end
+
+      logs = transaction |> GraphQL.transaction_to_logs_query() |> Repo.replica().all()
+
+      assert Enum.map(logs, &{&1.block_number, &1.index}) == [{transaction.block_number, 1}]
     end
 
     test "returns nothing for a pending transaction" do
@@ -527,40 +488,6 @@ defmodule Explorer.GraphQLTest do
              |> GraphQL.transaction_to_token_transfers_query()
              |> Repo.replica().all() == []
     end
-  end
-
-  # Both statuses are cached for the whole test run, so they are restored afterwards
-  defp set_logs_migration_state(started?, finished?) do
-    initial_started? = BackgroundMigrations.get_create_logs_first_topic_id_index_finished()
-    initial_finished? = BackgroundMigrations.get_fill_logs_optimized_fields_finished()
-
-    BackgroundMigrations.set_create_logs_first_topic_id_index_finished(started?)
-    BackgroundMigrations.set_fill_logs_optimized_fields_finished(finished?)
-
-    on_exit(fn ->
-      BackgroundMigrations.set_create_logs_first_topic_id_index_finished(initial_started?)
-      BackgroundMigrations.set_fill_logs_optimized_fields_finished(initial_finished?)
-    end)
-  end
-
-  defp optimize(log),
-    do:
-      update_log(log,
-        data: nil,
-        first_topic: nil,
-        address_hash: nil,
-        block_hash: nil,
-        transaction_hash: nil
-      )
-
-  defp make_legacy(log),
-    do: update_log(log, compressed_data: nil, first_topic_id: nil, address_id: nil)
-
-  defp update_log(log, fields) do
-    {1, _} =
-      Log
-      |> where([l], l.block_number == ^log.block_number and l.index == ^log.index)
-      |> Repo.update_all(set: fields)
   end
 
   defp topic(number) do

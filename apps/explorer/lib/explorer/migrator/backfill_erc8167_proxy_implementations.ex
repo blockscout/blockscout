@@ -111,7 +111,7 @@ defmodule Explorer.Migrator.BackfillERC8167ProxyImplementations do
       from(l in Log, where: ^Log.topic_filter_dynamic(:first_topic, [ERC8167.selector_delegated_event()]))
       |> Log.join_address_mapping_query()
       |> distinct(true)
-      |> select([l], %{address_hash: coalesce(l.address_hash, as(:address_mapping).address_hash)})
+      |> select(%{address_hash: as(:address_mapping).address_hash})
 
     from(proxy_implementations in Implementation,
       join: emitter in subquery(emitters_query),
