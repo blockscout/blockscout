@@ -94,17 +94,29 @@ defmodule BlockScoutWeb.API.V2.ConfigController do
     responses: [
       ok:
         {"CSV export limits.", "application/json",
-         %Schema{type: :object, properties: %{limit: %Schema{type: :integer}, async_enabled: %Schema{type: :boolean}}}},
+         %Schema{
+           type: :object,
+           properties: %{
+             limit: %Schema{type: :integer},
+             async_enabled: %Schema{type: :boolean},
+             advanced_filters_async_enabled: %Schema{type: :boolean}
+           }
+         }},
       unprocessable_entity: JsonErrorResponse.response()
     ]
 
   def csv_export(conn, _params) do
     limit = CsvHelper.limit()
     async_enabled? = CsvHelper.async_enabled?()
+    advanced_filters_async_enabled? = CsvHelper.advanced_filters_async_enabled?()
 
     conn
     |> put_status(200)
-    |> json(%{limit: limit, async_enabled: async_enabled?})
+    |> json(%{
+      limit: limit,
+      async_enabled: async_enabled?,
+      advanced_filters_async_enabled: advanced_filters_async_enabled?
+    })
   end
 
   operation :indexer,
