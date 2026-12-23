@@ -5,7 +5,13 @@ updates:
     open-pull-requests-limit: 20
     schedule:
       interval: "weekly"
-      
+    groups:
+      # ecto_sql pins ecto to the same minor version, so they must be bumped together
+      ecto:
+        patterns:
+          - "ecto"
+          - "ecto_sql"
+
   # - package-ecosystem: "npm"
   #   directory: "/apps/block_scout_web/assets"
   #   open-pull-requests-limit: 10

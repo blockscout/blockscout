@@ -51,7 +51,7 @@
 
 - Support internal transactions fetching for Anvil ([#15209](https://github.com/blockscout/blockscout/pull/15209))
 - Capped and batched token total supply updates ([#15208](https://github.com/blockscout/blockscout/pull/15208))
-- Publish DB schema with SchemaSpy on release ([#15206](https://github.com/blockscout/blockscout/pull/15206))
+- Publish DB schema with SchemaSpy on release ([#15206](https://github.com/blockscout/blockscout/pull/15206), [#15221](https://github.com/blockscout/blockscout/pull/15221))
 - Use explicit step for descending ranges in MissingBlockRange ([#15174](https://github.com/blockscout/blockscout/issues/15174))
 - Reduce number of indexer CI warnings ([#15169](https://github.com/blockscout/blockscout/issues/15169))
 - Declare project license and check dependency licenses in CI ([#15164](https://github.com/blockscout/blockscout/issues/15164))

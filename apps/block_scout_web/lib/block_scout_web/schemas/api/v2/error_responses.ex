@@ -111,4 +111,25 @@ defmodule BlockScoutWeb.Schemas.API.V2.ErrorResponses do
       {"Not Implemented", "application/json", __MODULE__}
     end
   end
+
+  defmodule InternalServerErrorResponse do
+    @moduledoc false
+    OpenApiSpex.schema(%{
+      title: "InternalServerErrorResponse",
+      description: "Response returned when the request fails on the server, e.g. when the node fails to give the data",
+      type: :object,
+      properties: %{
+        message: %Schema{
+          type: :string,
+          description: "Error message indicating why the request failed",
+          example: "Failed to fetch internal transactions of block 22133247 from the node"
+        }
+      }
+    })
+
+    @spec response() :: {String.t(), String.t(), module()}
+    def response do
+      {"Internal Server Error", "application/json", __MODULE__}
+    end
+  end
 end

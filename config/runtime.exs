@@ -221,6 +221,7 @@ config :block_scout_web, Api.GraphQL,
       "0x69e3923eef50eada197c3336d546936d0c994211492c9f947a24c02827568f9f"
     ),
   enabled: ConfigHelper.parse_bool_env_var("API_GRAPHQL_ENABLED", "true"),
+  max_offset: ConfigHelper.parse_integer_env_var("API_GRAPHQL_MAX_OFFSET", 10_000),
   rate_limit_disabled?: ConfigHelper.parse_bool_env_var("API_GRAPHQL_RATE_LIMIT_DISABLED"),
   global_limit: ConfigHelper.parse_integer_env_var("API_GRAPHQL_RATE_LIMIT", default_graphql_rate_limit),
   limit_by_key: ConfigHelper.parse_integer_env_var("API_GRAPHQL_RATE_LIMIT_BY_KEY", default_graphql_rate_limit),
@@ -655,6 +656,9 @@ config :explorer, Explorer.Chain.PendingOperationsHelper,
   internal_transactions_pending_head_tolerance:
     ConfigHelper.parse_integer_env_var("API_INTERNAL_TRANSACTIONS_PENDING_HEAD_TOLERANCE", 200, min: 0)
 
+config :explorer, Explorer.Chain.InternalTransaction,
+  storage_disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_INTERNAL_TRANSACTIONS_STORAGE")
+
 config :explorer, Explorer.Chain.Transaction,
   block_miner_gets_burnt_fees?: ConfigHelper.parse_bool_env_var("BLOCK_MINER_GETS_BURNT_FEES"),
   suave_bid_contracts: System.get_env("SUAVE_BID_CONTRACTS", ""),
@@ -929,6 +933,13 @@ config :explorer, Explorer.Migrator.SanitizeErc404Tokens,
   rows_batch_size:
     ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_ROWS_BATCH_SIZE", 1_000, min: 1),
   from_block: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_FROM_BLOCK", 0, min: 0)
+
+config :explorer, Explorer.Migrator.BackfillERC8167ProxyImplementations,
+  batch_size:
+    ConfigHelper.parse_integer_env_var("MIGRATION_BACKFILL_ERC8167_PROXY_IMPLEMENTATIONS_BATCH_SIZE", 10, min: 1),
+  concurrency:
+    ConfigHelper.parse_integer_env_var("MIGRATION_BACKFILL_ERC8167_PROXY_IMPLEMENTATIONS_CONCURRENCY", 1, min: 1),
+  timeout: ConfigHelper.parse_time_env_var("MIGRATION_BACKFILL_ERC8167_PROXY_IMPLEMENTATIONS_TIMEOUT", "0s")
 
 config :explorer, Explorer.Migrator.SanitizeEip7708TokenTransfers,
   batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_BATCH_SIZE", 500, min: 1),
@@ -1425,7 +1436,9 @@ config :indexer, Indexer.Fetcher.OnDemand.InternalTransaction,
   blocks_batch_size:
     ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_BLOCKS_BATCH_SIZE", 2, min: 1),
   transactions_batch_size:
-    ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_TRANSACTIONS_BATCH_SIZE", 20, min: 1)
+    ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_TRANSACTIONS_BATCH_SIZE", 20, min: 1),
+  latest_blocks_limit:
+    ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_LATEST_BLOCKS_LIMIT", 100, min: 1)
 
 disable_coin_balances_fetcher? = ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_ADDRESS_COIN_BALANCE_FETCHER")
 
