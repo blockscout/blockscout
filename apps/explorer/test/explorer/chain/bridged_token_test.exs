@@ -3,6 +3,7 @@ defmodule Explorer.Chain.BridgedTokenTest do
   use Explorer.DataCase
   use Utils.CompileTimeEnvHelper, bridged_tokens_enabled: [:explorer, [Explorer.Chain.BridgedToken, :enabled]]
 
+  import ExUnit.CaptureLog
   import Mox
 
   alias Explorer.Chain.{BridgedToken, Token}
@@ -96,7 +97,15 @@ defmodule Explorer.Chain.BridgedTokenTest do
 
       expect_eth_calls(responses, 2)
 
-      assert BridgedToken.process_amb_tokens() == :ok
+      # `process_amb_tokens/0` always returns `:ok` and rescues any exception
+      # silently, so assert the skip warning to tell the clean skip path apart
+      # from a rescued crash
+      log =
+        capture_log(fn ->
+          assert BridgedToken.process_amb_tokens() == :ok
+        end)
+
+      assert log =~ "could not decode destinationChainId() for AMB mediator #{bad_mediator}, skipping it"
       assert Repo.all(BridgedToken) == []
     end
 
