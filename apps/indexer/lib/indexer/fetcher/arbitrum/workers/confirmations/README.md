@@ -5,7 +5,7 @@ This directory contains the modules that discover the confirmations of rollup bl
 ## Module Overview
 
 - **`events.ex`**  
-  Fetches the `SendRootUpdated` events of the Arbitrum `Outbox` contract for a range of parent chain blocks. It also parses the hash of the confirmed rollup block from an event.
+  Fetches the `SendRootUpdated` events of the Arbitrum `Outbox` contract for a range of parent chain blocks. It also parses the hash of the confirmed rollup block from an event. The rollup RPC node can have no block with the hash of an event. For such an event, the module finds the state that the Rollup contract confirmed.
 
 - **`discovery.ex`**  
   Reads one window of the parent chain. It prepares the rows of the table of confirmations and the lifecycle transactions. It also prepares the L2-to-L1 messages that become confirmed. It does not write to the database.
@@ -39,6 +39,41 @@ The second stop rule is best effort. In the inverted order, an older parent chai
 If `INDEXER_ARBITRUM_CONFIRMATIONS_TRACKING_FINALIZED` is `false`, each window of the main process starts at the lower of the block after the cursor and the safe block. Thus the process reads the blocks above the safe block again, and a re-org of the parent chain does not lose an event. The upsert of the lifecycle transaction on its hash updates the block number and the timestamp of a moved transaction. A transaction that replaced one lost in a re-org takes over the row of its `top`.
 
 If an RPC request fails, the process does not move its cursor and reads the same window again. A repeated window does not damage the data: the import changes nothing for a row that holds the same transaction.
+
+## A block hash that is not on the rollup chain
+
+The Rollup contract can confirm an assertion with a block hash that is not on the rollup chain. An assertion is a claim of a validator about the state of the rollup. For example, the admin of the rollup replaces a wrong branch of assertions later, but the `SendRootUpdated` events of the branch stay in the logs. Such an event is orphaned.
+
+The discovery finds the number of a confirmed rollup block by its hash, first in the database and then on the rollup RPC node. If the node answers that it has no block with the hash, the discovery does not send the request again. It then proves that the hash is wrong:
+
+1. It reads the receipt of the parent chain transaction of the event. It takes the log that follows the `SendRootUpdated` log in the receipt. This log is the `AssertionConfirmed` event (BoLD protocol) or the `NodeConfirmed` event (legacy protocol) of the Rollup contract. The discovery does not search the other logs of the receipt, because a contract that is not the Rollup contract can emit a log with the same topic and data.
+2. It asks the contract that emitted this event for the parent chain block of the creation of the assertion or the node. After an upgrade of the protocol, this contract can differ from the current Rollup contract.
+3. It reads the `AssertionCreated` or the `NodeCreated` event from this block. The event holds the batch number and the position in the batch of the confirmed state.
+4. It computes the rollup block number of the state. The number is `end_block` of the batch before, plus the position in the batch. If the batch before is not in the database, the discovery uses `start_block` of the batch of the state minus 1.
+5. It compares the hash of the canonical rollup block at this number with the hash of the event.
+
+If the hashes differ, the event is orphaned. The discovery skips it with a warning and writes no row for it. If the hashes are the same, the number is the `top` of the event.
+
+The window is not ready in these cases:
+
+- The database has neither of the two batches, and the batch discovery can add them later.
+- The database and the rollup RPC node do not have the rollup block at the computed number yet.
+- A request of a step from 1 to 3 fails.
+
+For a window that is not ready, the process imports nothing and keeps its cursor. The next run reads the same window, and the other tasks of the tracker run in between. The backfill process then runs again after the recheck interval of the main process. The discovery writes a warning in each run.
+
+A batch can be in a gap between the batches in the database. Then the window stays not ready until the batch is in the database, and the warning names the batch number. The inspection for missing batches adds such a batch only in some cases. It runs only if the database had batches at the start of the indexer, and it reads only the batches below the highest batch of that moment. Thus a gap above this batch can stay, and the discovery of confirmations then waits at this window. The gaps in the batches are a separate problem of the batch discovery.
+
+Two cases are different, because a later run gives the same result. The discovery skips the event in both cases. The main process imports the other rows of the window and moves its cursor.
+
+The first case: the batch of the state is below the lowest batch in the database, and the discovery of historical batches is complete. No batch discovery adds this batch later, and the event confirms only rollup blocks that the instance does not index. The discovery skips this event with a warning. The backfill process also imports the other rows, and it sets its cursor to `INDEXER_ARBITRUM_L1_ROLLUP_INIT_BLOCK`, as its second stop rule does.
+
+The second case: the data of the parent chain does not give the confirmed state. This data does not change, so a window that waits for it stops the discovery of confirmations. The discovery skips the event with an error in the log. It does not prove that the hash is wrong in this case. A later event with a higher `top` also confirms the rollup blocks of the skipped event. The state is unresolvable in these cases:
+
+- The log after the `SendRootUpdated` log is not the confirmation event of the rollup block.
+- The call for the block of the creation fails in the contract. A Rollup contract of the legacy protocol before nitro-contracts v1.1.0 reverts the call, because it does not have the `getNodeCreationBlockForLogLookup` method. `EthereumJSONRPC.contract_failure?/1` recognizes such a failure by the error message of the RPC node. If it does not recognize the message, the window is not ready.
+- The block of the creation does not hold the creation event.
+- The creation event holds a different rollup block hash.
 
 ## The lower bound of other discoveries
 

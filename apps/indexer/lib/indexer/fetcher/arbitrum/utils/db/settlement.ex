@@ -247,6 +247,25 @@ defmodule Indexer.Fetcher.Arbitrum.Utils.Db.Settlement do
   end
 
   @doc """
+    Retrieves the hash of the indexed rollup block with the given number. The
+    lookup reads only the blocks of the canonical rollup chain.
+
+    ## Parameters
+    - `number`: The number of the rollup block whose hash is to be retrieved.
+
+    ## Returns
+    - The hash of the rollup block as a hex string starting with "0x", or `nil`
+      if the block is not indexed yet.
+  """
+  @spec rollup_block_hash_by_number(FullBlock.block_number()) :: String.t() | nil
+  def rollup_block_hash_by_number(number) when is_integer(number) do
+    case FullBlock.block_hash_by_number([number]) do
+      %{^number => hash} -> to_string(hash)
+      _ -> nil
+    end
+  end
+
+  @doc """
     Retrieves the block number associated with a specific hash of a rollup block.
 
     ## Parameters
