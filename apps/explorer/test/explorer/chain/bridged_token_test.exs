@@ -63,9 +63,13 @@ defmodule Explorer.Chain.BridgedTokenTest do
       initial_bridged_token_config = Application.get_env(:explorer, BridgedToken)
       initial_json_rpc_named_arguments = Application.get_env(:explorer, :json_rpc_named_arguments)
 
-      Application.put_env(:explorer, :json_rpc_named_arguments,
-        transport: EthereumJSONRPC.Mox,
-        transport_options: [method_to_url: []]
+      Application.put_env(
+        :explorer,
+        :json_rpc_named_arguments,
+        Keyword.merge(initial_json_rpc_named_arguments || [],
+          transport: EthereumJSONRPC.Mox,
+          transport_options: [method_to_url: []]
+        )
       )
 
       on_exit(fn ->

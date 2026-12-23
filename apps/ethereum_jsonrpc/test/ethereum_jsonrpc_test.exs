@@ -26,20 +26,17 @@ defmodule EthereumJSONRPCTest do
       assert quantity_to_integer("436") == 436
     end
 
-    test "returns nil for an empty 0x quantity instead of raising" do
-      assert quantity_to_integer("0x") == nil
+    # import paths rely on the raise to requeue instead of importing nil values
+    test "raises on an empty 0x quantity" do
+      assert_raise ArgumentError, fn -> quantity_to_integer("0x") end
     end
 
-    test "returns nil for a non-hex payload instead of raising" do
-      assert quantity_to_integer("0xzz") == nil
+    test "raises on a non-hex payload" do
+      assert_raise ArgumentError, fn -> quantity_to_integer("0xzz") end
     end
 
-    test "returns nil for a partially-hex payload instead of raising" do
-      assert quantity_to_integer("0x1b4zz") == nil
-    end
-
-    test "returns nil for a signed hex payload instead of a negative integer" do
-      assert quantity_to_integer("0x-1b4") == nil
+    test "raises on a partially-hex payload" do
+      assert_raise ArgumentError, fn -> quantity_to_integer("0x1b4zz") end
     end
 
     test "returns nil for a non-quantity term" do

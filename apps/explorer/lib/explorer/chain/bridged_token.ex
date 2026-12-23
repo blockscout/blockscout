@@ -159,9 +159,10 @@ defmodule Explorer.Chain.BridgedToken do
                get_destination_chain_id(bridge_contract_hash, json_rpc_named_arguments),
              # `foreign_chain_id` is NOT NULL in `bridged_tokens`, so an
              # undecodable response must skip the mediator (via `else`) instead
-             # of reaching `insert_bridged_token_metadata/2`
-             foreign_chain_id when not is_nil(foreign_chain_id) <-
-               decode_contract_integer_response(destination_chain_id_resp),
+             # of reaching `insert_bridged_token_metadata/2`; tagged so `else`
+             # can log this decode failure distinctly
+             {:foreign_chain_id, foreign_chain_id} when not is_nil(foreign_chain_id) <-
+               {:foreign_chain_id, decode_contract_integer_response(destination_chain_id_resp)},
              {:ok, home_token_contract_hash_resp} <-
                get_erc677_token_hash(amb_bridge_mediator_hash, json_rpc_named_arguments),
              home_token_contract_hash_string <- decode_contract_address_hash_response(home_token_contract_hash_resp),
@@ -186,6 +187,11 @@ defmodule Explorer.Chain.BridgedToken do
 
           set_token_bridged_status(home_token_contract_hash, true)
         else
+          {:foreign_chain_id, nil} ->
+            Logger.warning(
+              "could not decode destinationChainId() for AMB mediator #{amb_bridge_mediator_hash}, skipping it"
+            )
+
           result ->
             Logger.debug([
               "failed to fetch metadata for token bridged with AMB mediator #{amb_bridge_mediator_hash}",
@@ -343,9 +349,9 @@ defmodule Explorer.Chain.BridgedToken do
            decode_contract_address_hash_response(bridge_contract_hash_resp),
          {:ok, foreign_chain_id_abi_encoded} <-
            get_destination_chain_id(multi_token_bridge_hash_string, json_rpc_named_arguments),
-         # tagged so `else` can tell the deterministic decode failure apart
-         # from transient RPC errors; `foreign_chain_id` is NOT NULL in
-         # `bridged_tokens`, so `nil` must not reach the insert
+         # tagged so `else` can log this decode failure distinctly;
+         # `foreign_chain_id` is NOT NULL in `bridged_tokens`, so `nil` must
+         # not reach the insert
          {:foreign_chain_id, foreign_chain_id} when not is_nil(foreign_chain_id) <-
            {:foreign_chain_id, decode_contract_integer_response(foreign_chain_id_abi_encoded)} do
       foreign_json_rpc = Application.get_env(:explorer, __MODULE__)[:foreign_json_rpc]
@@ -371,15 +377,16 @@ defmodule Explorer.Chain.BridgedToken do
       set_token_bridged_status(token_address_hash, true)
     else
       {:foreign_chain_id, nil} ->
-        # `destinationChainId()` returned an empty or malformed response. The
-        # response is deterministic for a given bridge contract, so retrying on
-        # every cycle would re-probe the same token forever, and the metadata
-        # cannot be stored anyway. Take the token out of the unprocessed set.
+        # `destinationChainId()` returned an empty or malformed response inside
+        # a successful RPC envelope. Do not mark the token as not bridged: the
+        # bad result may be transient (e.g. a flaky proxy), and `bridged: false`
+        # would be permanent — the periodic worker only re-selects tokens with
+        # a null status. Leave the token unprocessed; it is retried next cycle.
         Logger.warning(fn ->
-          "could not decode destinationChainId() for token #{to_string(token_address_hash)}, marking it as not bridged"
+          "could not decode destinationChainId() for token #{to_string(token_address_hash)}, skipping it"
         end)
 
-        set_token_bridged_status(token_address_hash, false)
+        :ok
 
       error ->
         # transient failures (RPC errors, undecodable address responses) leave
