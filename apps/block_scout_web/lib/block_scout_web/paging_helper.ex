@@ -420,10 +420,10 @@ defmodule BlockScoutWeb.PagingHelper do
 
   defp do_validators_stability_sorting(_, _), do: []
 
-  @spec validators_blackfort_sorting(%{required(String.t()) => String.t()}) :: [
+  @spec validators_blackfort_sorting(map()) :: [
           {:sorting, SortingHelper.sorting_params()}
         ]
-  def validators_blackfort_sorting(%{"sort" => sort_field, "order" => order}) do
+  def validators_blackfort_sorting(%{sort: sort_field, order: order}) do
     [sorting: do_validators_blackfort_sorting(sort_field, order)]
   end
 

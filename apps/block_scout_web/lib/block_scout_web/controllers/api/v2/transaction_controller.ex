@@ -834,7 +834,8 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
         )
       },
       not_found: NotFoundResponse.response(),
-      unprocessable_entity: JsonErrorResponse.response()
+      unprocessable_entity: JsonErrorResponse.response(),
+      internal_server_error: Schemas.ErrorResponses.InternalServerErrorResponse.response()
     ]
 
   operation :fhe_operations,
@@ -888,17 +889,15 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   """
   @spec state_changes(Plug.Conn.t(), map()) :: Plug.Conn.t() | {atom(), any()}
   def state_changes(conn, %{transaction_hash_param: transaction_hash_string} = params) do
-    with {:ok, transaction, _transaction_hash} <- validate_transaction(transaction_hash_string, params) do
-      paging_opts = paging_options(params)
-
-      state_changes_plus_next_page =
-        transaction
-        |> TransactionStateHelper.state_changes(
-          paging_opts
-          |> Keyword.merge(@api_true)
-          |> Keyword.put(:ip, AccessHelper.conn_to_ip_string(conn))
-        )
-
+    with {:ok, transaction, _transaction_hash} <- validate_transaction(transaction_hash_string, params),
+         paging_opts = paging_options(params),
+         {:ok, state_changes_plus_next_page} <-
+           TransactionStateHelper.state_changes(
+             transaction,
+             paging_opts
+             |> Keyword.merge(@api_true)
+             |> Keyword.put(:ip, AccessHelper.conn_to_ip_string(conn))
+           ) do
       {state_changes, next_page_params} =
         next_page_params_for_state_changes(state_changes_plus_next_page, params, paging_opts[:paging_options])
 

@@ -3,7 +3,7 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.TokenTransfer do
   @moduledoc false
 
   alias Absinthe.Relay.Connection
-  alias Explorer.Chain.{Address, TokenTransfer}
+  alias Explorer.Chain.{Address, TokenTransfer, Transaction}
   alias Explorer.{GraphQL, PagingOptions, Repo}
 
   def get_by(%{transaction_hash: _, log_index: _} = args, _) do
@@ -38,6 +38,14 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.TokenTransfer do
       |> TokenTransfer.token_transfers_by_address_hash(nil, nil, [], paging_options, scam_opts)
       |> Connection.from_query(&replica.all/1, connection_args, options(args))
     end
+  end
+
+  def get_by(%Transaction{} = transaction, args, resolution) do
+    connection_args = Map.take(args, [:after, :before, :first, :last])
+
+    transaction
+    |> GraphQL.transaction_to_token_transfers_query(scam_token_opts(resolution))
+    |> Connection.from_query(fn query -> Repo.replica().all(query) end, connection_args, options(args))
   end
 
   defp scam_token_opts(%{context: context}),
