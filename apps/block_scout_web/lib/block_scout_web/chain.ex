@@ -50,8 +50,6 @@ defmodule BlockScoutWeb.Chain do
   alias Explorer.Chain.Cache.BlockNumber
   alias Explorer.Chain.Optimism.FrameSequence, as: OptimismFrameSequence
   alias Explorer.Chain.Optimism.OutputRoot, as: OptimismOutputRoot
-  alias Explorer.Chain.Scroll.Batch, as: ScrollBatch
-  alias Explorer.Chain.Scroll.Bridge, as: ScrollBridge
   alias Explorer.{Etherscan, PagingOptions}
   alias Explorer.Migrator.DeleteZeroValueInternalTransactions
   alias Indexer.Fetcher.OnDemand.InternalTransaction, as: InternalTransactionOnDemand
@@ -670,7 +668,6 @@ defmodule BlockScoutWeb.Chain do
 
   # clause for pagination of entities:
   # - Optimism frame sequences
-  # - Scroll cross chain messages
   defp do_paging_options(%{id: id}) do
     [paging_options: %{@default_paging_options | key: {id}}]
   end
@@ -1067,14 +1064,6 @@ defmodule BlockScoutWeb.Chain do
       coin_balance:
         smart_contract.address.fetched_coin_balance && Wei.to(smart_contract.address.fetched_coin_balance, :wei)
     }
-  end
-
-  def paging_params(%ScrollBatch{number: number}) do
-    %{number: number}
-  end
-
-  def paging_params(%ScrollBridge{index: id}) do
-    %{id: id}
   end
 
   def paging_params(%Instance{token_id: token_id}) do

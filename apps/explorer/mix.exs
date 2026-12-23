@@ -87,8 +87,6 @@ defmodule Explorer.Mixfile do
       {:ex_keccak, "~> 0.7.5"},
       # Data factory for testing
       {:ex_machina, "~> 2.3", only: [:test]},
-      # ZSTD compression/decompression
-      {:ezstd, "~> 1.2"},
       {:httpoison, "~> 3.0"},
       {:junit_formatter, ">= 0.0.0", only: [:test], runtime: false},
       {:libcluster, "~> 3.5"},

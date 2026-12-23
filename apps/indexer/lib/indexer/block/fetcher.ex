@@ -68,8 +68,6 @@ defmodule Indexer.Block.Fetcher do
 
   alias Indexer.Transform.Optimism.Withdrawals, as: OptimismWithdrawals
 
-  alias Indexer.Transform.Scroll.L1FeeParams, as: ScrollL1FeeParams
-
   alias Indexer.Transform.Arbitrum.Messaging, as: ArbitrumMessaging
   alias Indexer.Transform.Shibarium.Bridge, as: ShibariumBridge
 
@@ -199,11 +197,6 @@ defmodule Indexer.Block.Fetcher do
          %{mint_transfers: mint_transfers} = MintTransfers.parse(logs),
          optimism_withdrawals =
            if(callback_module == Indexer.Block.Realtime.Fetcher, do: OptimismWithdrawals.parse(logs), else: []),
-         scroll_l1_fee_params =
-           if(callback_module == Indexer.Block.Realtime.Fetcher,
-             do: ScrollL1FeeParams.parse(logs),
-             else: []
-           ),
          shibarium_bridge_operations =
            if(callback_module == Indexer.Block.Realtime.Fetcher,
              do: ShibariumBridge.parse(blocks, transactions_with_receipts, logs),
@@ -257,7 +250,6 @@ defmodule Indexer.Block.Fetcher do
          chain_type_import_options = %{
            transactions_with_receipts: transactions_with_receipts,
            optimism_withdrawals: optimism_withdrawals,
-           scroll_l1_fee_params: scroll_l1_fee_params,
            shibarium_bridge_operations: shibarium_bridge_operations,
            celo_gas_tokens: celo_gas_tokens,
            celo_epochs: celo_l1_epochs ++ celo_l2_epochs,
@@ -355,11 +347,6 @@ defmodule Indexer.Block.Fetcher do
       import_options,
       chain_specific_import_options
     )
-  end
-
-  defp do_import_options(:scroll, basic_import_options, %{scroll_l1_fee_params: scroll_l1_fee_params}) do
-    basic_import_options
-    |> Map.put_new(:scroll_l1_fee_params, %{params: scroll_l1_fee_params})
   end
 
   defp do_import_options(:shibarium, basic_import_options, %{

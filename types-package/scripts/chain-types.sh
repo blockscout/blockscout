@@ -11,7 +11,6 @@ CHAIN_TYPES=(
   optimism
   optimism-celo
   rsk
-  scroll
   shibarium
   stability
   suave

@@ -43,6 +43,5 @@
     {"lib/indexer/fetcher/celo/epoch_block_operations.ex", :call_without_opaque},
     {"lib/indexer/fetcher/filecoin/address_info.ex", :call_without_opaque},
     {"lib/indexer/fetcher/optimism/transaction_batch.ex", :call_without_opaque},
-    {"lib/indexer/fetcher/scroll/batch.ex", :call_without_opaque},
     {"lib/utils/helper.ex", :contract_with_opaque}
 ]

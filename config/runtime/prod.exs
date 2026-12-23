@@ -130,7 +130,6 @@ for repo <- [
       Explorer.Repo.Optimism,
       Explorer.Repo.PolygonEdge,
       Explorer.Repo.RSK,
-      Explorer.Repo.Scroll,
       Explorer.Repo.Shibarium,
       Explorer.Repo.Stability,
       Explorer.Repo.ZkSync

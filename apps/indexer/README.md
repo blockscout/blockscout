@@ -1,6 +1,6 @@
 # Indexer
 
-The Indexer component of Blockscout is a backend process built in Elixir using supervised `GenServers`. It fetches blockchain data from Ethereum-based networks using an ETL pipeline that supports both real-time and catch-up indexing. The component buffers and batches incoming data to manage concurrency and memory usage. It transforms raw data such as blocks, transactions, receipts, and logs into structured formats, orchestrating both synchronous and asynchronous processing. The Indexer does not write to PostgreSQL directly; instead, it passes prepared data to the Explorer component through `Explorer.Chain.import/1`. Chain-specific fetchers and transformers handle data of networks such as Optimism, Arbitrum, zkSync, Scroll, Shibarium, Celo, Filecoin, Stability, Blackfort, and Rootstock. Failed requests are retried and the work queues are restored from the database after a restart, so no data is lost.
+The Indexer component of Blockscout is a backend process built in Elixir using supervised `GenServers`. It fetches blockchain data from Ethereum-based networks using an ETL pipeline that supports both real-time and catch-up indexing. The component buffers and batches incoming data to manage concurrency and memory usage. It transforms raw data such as blocks, transactions, receipts, and logs into structured formats, orchestrating both synchronous and asynchronous processing. The Indexer does not write to PostgreSQL directly; instead, it passes prepared data to the Explorer component through `Explorer.Chain.import/1`. Chain-specific fetchers and transformers handle data of networks such as Optimism, Arbitrum, zkSync, Shibarium, Celo, Filecoin, Stability, Blackfort, and Rootstock. Failed requests are retried and the work queues are restored from the database after a restart, so no data is lost.
 
 ## Structure
 
@@ -30,7 +30,7 @@ Some data has to be extracted from already fetched data, and there are several t
 - `signed_authorizations`: extracts EIP-7702 signed authorizations from transactions
 - `fhe_operations`: parses logs to extract FHE (fully homomorphic encryption) operations
 - `blocks`: extracts the block signer hash from additional data for Clique chains
-- chain-specific transformers in `arbitrum`, `celo`, `optimism`, `scroll`, `shibarium`, and `stability` subdirectories (cross-level messages, epochs, withdrawals, L1 fee parameters, bridge operations, validators)
+- chain-specific transformers in `arbitrum`, `celo`, `optimism`, `shibarium`, and `stability` subdirectories (cross-level messages, epochs, withdrawals, bridge operations, validators)
 
 ### Root fetchers
 
@@ -43,7 +43,6 @@ Some data has to be extracted from already fetched data, and there are several t
   - `optimism/*`: transaction batches, output roots, dispute games, deposits, withdrawals, withdrawal events on L1, EIP-1559 config updates, and operator fee
   - `arbitrum/*`: batches and their statuses, messages between L1 and L2, data backfill
   - `zksync/*`: transaction batches and their statuses
-  - `scroll/*`: batches, L1 and L2 bridge operations, L1 fee parameters
   - `shibarium/*`: L1 and L2 bridge operations
   - `celo/*`: epoch block operations, validator group votes, legacy accounts
   - `rollup_l1_reorg_monitor`: watches L1 for reorgs on behalf of the rollup fetchers

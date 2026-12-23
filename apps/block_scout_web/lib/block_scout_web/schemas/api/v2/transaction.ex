@@ -106,40 +106,6 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction.ChainTypeCustomizations do
     "op_stack_post_exec_transaction"
   ]
 
-  @scroll_schema %Schema{
-    type: :object,
-    nullable: false,
-    properties: %{
-      l1_fee_scalar: %Schema{type: :integer, nullable: true},
-      l1_fee_commit_scalar: %Schema{type: :integer, nullable: true},
-      l1_fee_blob_scalar: %Schema{type: :integer, nullable: true},
-      l1_fee_overhead: %Schema{type: :integer, nullable: true},
-      l1_base_fee: %Schema{type: :integer, nullable: true},
-      l1_blob_base_fee: %Schema{type: :integer, nullable: true},
-      l1_gas_used: %Schema{type: :integer, nullable: true},
-      l2_fee: Fee,
-      l2_block_status: %Schema{
-        type: :string,
-        enum: ["Committed", "Finalized", "Confirmed by Sequencer"],
-        nullable: false
-      },
-      l1_fee: General.IntegerString,
-      queue_index: %Schema{type: :integer, nullable: false}
-    },
-    required: [
-      :l1_fee_scalar,
-      :l1_fee_commit_scalar,
-      :l1_fee_blob_scalar,
-      :l1_fee_overhead,
-      :l1_base_fee,
-      :l1_blob_base_fee,
-      :l1_gas_used,
-      :l2_fee,
-      :l2_block_status
-    ],
-    additionalProperties: false
-  }
-
   @doc """
    Applies chain-specific field customizations to the given schema based on the configured chain type.
 
@@ -177,9 +143,6 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction.ChainTypeCustomizations do
           }
         )
         |> extend_transaction_types_enum(@optimism_transaction_types)
-
-      :scroll ->
-        schema |> Helper.extend_schema(properties: %{scroll: @scroll_schema})
 
       :eden ->
         schema

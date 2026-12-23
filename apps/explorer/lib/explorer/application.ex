@@ -242,7 +242,6 @@ defmodule Explorer.Application do
         Explorer.Chain.Cache.LatestL1BlockNumber
         |> configure_chain_type_dependent_process([
           :optimism,
-          :scroll,
           :shibarium
         ])
         |> only_in_mode(:indexer),
@@ -610,7 +609,6 @@ defmodule Explorer.Application do
         Explorer.Repo.Optimism,
         Explorer.Repo.PolygonEdge,
         Explorer.Repo.RSK,
-        Explorer.Repo.Scroll,
         Explorer.Repo.Shibarium,
         Explorer.Repo.ShrunkInternalTransactions,
         Explorer.Repo.Stability,

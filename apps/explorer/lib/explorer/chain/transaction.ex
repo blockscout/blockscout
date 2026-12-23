@@ -56,15 +56,6 @@ defmodule Explorer.Chain.Transaction.Schema do
                             2
                           )
 
-                        :scroll ->
-                          elem(
-                            quote do
-                              field(:l1_fee, Wei)
-                              field(:queue_index, :integer)
-                            end,
-                            2
-                          )
-
                         :eden ->
                           elem(
                             quote do
@@ -348,9 +339,6 @@ defmodule Explorer.Chain.Transaction do
   @chain_type_optional_attrs (case @chain_type do
                                 :optimism ->
                                   ~w(l1_fee l1_fee_scalar l1_gas_price l1_gas_used l1_transaction_origin l1_block_number operator_fee_scalar operator_fee_constant da_footprint_gas_scalar)a
-
-                                :scroll ->
-                                  ~w(l1_fee queue_index)a
 
                                 :eden ->
                                   ~w(fee_payer_address_hash calls)a

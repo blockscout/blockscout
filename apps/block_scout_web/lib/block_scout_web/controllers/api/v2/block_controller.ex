@@ -49,7 +49,6 @@ defmodule BlockScoutWeb.API.V2.BlockController do
   alias Explorer.Chain.{Block, InternalTransaction}
   alias Explorer.Chain.Cache.{BlockNumber, Counters.AverageBlockTime}
   alias Explorer.Chain.Optimism.TransactionBatch, as: OptimismTransactionBatch
-  alias Explorer.Chain.Scroll.Reader, as: ScrollReader
   alias Timex.Duration
 
   case @chain_type do
@@ -320,51 +319,6 @@ defmodule BlockScoutWeb.API.V2.BlockController do
     {blocks, next_page_params} =
       batch_number
       |> OptimismTransactionBatch.batch_blocks(full_options)
-      |> paginate_list(params, full_options[:paging_options])
-
-    conn
-    |> put_status(200)
-    |> render(:blocks, %{
-      blocks: blocks |> maybe_preload_ens_and_metadata(:blocks),
-      next_page_params: next_page_params
-    })
-  end
-
-  operation :scroll_batch,
-    summary: "List L2 blocks in a Scroll batch",
-    description: "Retrieves L2 blocks that are bound to a specific Scroll batch number.",
-    parameters:
-      base_params() ++
-        [batch_number_param()] ++
-        define_paging_params(["block_number"]),
-    responses: [
-      ok:
-        {"L2 blocks in the specified Scroll batch.", "application/json",
-         paginated_response(
-           items: Schemas.Block,
-           next_page_params_example: %{
-             "block_number" => 22_566_361
-           }
-         )},
-      unprocessable_entity: JsonErrorResponse.response()
-    ]
-
-  @doc """
-    Function to handle GET requests to `/api/v2/blocks/scroll-batch/:batch_number_param` endpoint.
-    It renders the list of L2 blocks bound to the specified batch.
-  """
-  @spec scroll_batch(Plug.Conn.t(), any()) :: Plug.Conn.t()
-  def scroll_batch(conn, %{batch_number_param: batch_number} = params) do
-    # todo: remove select_block_type() as it is actually not processed in the endpoint
-    full_options =
-      params
-      |> select_block_type()
-      |> Keyword.merge(paging_options(params))
-      |> Keyword.merge(@api_true)
-
-    {blocks, next_page_params} =
-      batch_number
-      |> ScrollReader.batch_blocks(full_options)
       |> paginate_list(params, full_options[:paging_options])
 
     conn

@@ -301,7 +301,6 @@
         "extname",
         "extremums",
         "exvcr",
-        "ezstd",
         "Faileddi",
         "falala",
         "farcaster",
@@ -889,8 +888,7 @@
         "zkbob",
         "zkevm",
         "zksolc",
-        "zksync",
-        "zstd"
+        "zksync"
     ],
     "enableFiletypes": [
         "dotenv",

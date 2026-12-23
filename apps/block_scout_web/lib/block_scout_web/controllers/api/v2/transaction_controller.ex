@@ -67,7 +67,6 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   alias Explorer.Chain.Cache.Counters.{NewPendingTransactionsCount, Transactions24hCount}
   alias Explorer.Chain.{FheOperation, Hash, SmartContract, Transaction}
   alias Explorer.Chain.Optimism.TransactionBatch, as: OptimismTransactionBatch
-  alias Explorer.Chain.Scroll.Reader, as: ScrollReader
   alias Explorer.Chain.Token.Instance
   alias Explorer.Chain.ZkSync.Reader, as: ZkSyncReader
   alias Indexer.Fetcher.OnDemand.FirstTrace, as: FirstTraceOnDemand
@@ -422,40 +421,6 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   def optimism_batch(conn, %{batch_number_param: batch_number} = params) do
     l2_block_number_from = OptimismTransactionBatch.edge_l2_block_number(batch_number, :min, @api_true)
     l2_block_number_to = OptimismTransactionBatch.edge_l2_block_number(batch_number, :max, @api_true)
-
-    handle_block_range_transactions(conn, params, l2_block_number_from, l2_block_number_to)
-  end
-
-  operation :scroll_batch,
-    summary: "List L2 transactions in a Scroll batch",
-    description: "Retrieves L2 transactions bound to a specific Scroll batch number.",
-    parameters:
-      base_params() ++
-        [batch_number_param()] ++ define_paging_params(["block_number", "index"]),
-    responses: [
-      ok:
-        {"Scroll batch transactions.", "application/json",
-         paginated_response(
-           items: Schemas.Transaction,
-           next_page_params_example: %{
-             "block_number" => 14_127_868,
-             "index" => 0
-           }
-         )},
-      unprocessable_entity: JsonErrorResponse.response()
-    ]
-
-  @doc """
-    Function to handle GET requests to `/api/v2/transactions/scroll-batch/:batch_number` endpoint.
-    It renders the list of L2 transactions bound to the specified batch.
-  """
-  @spec scroll_batch(Plug.Conn.t(), map()) :: Plug.Conn.t()
-  def scroll_batch(conn, %{batch_number_param: batch_number} = params) do
-    {l2_block_number_from, l2_block_number_to} =
-      case ScrollReader.batch(batch_number, @api_true) do
-        {:ok, batch} -> {batch.l2_block_range.from, batch.l2_block_range.to}
-        _ -> {nil, nil}
-      end
 
     handle_block_range_transactions(conn, params, l2_block_number_from, l2_block_number_to)
   end
