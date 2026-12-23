@@ -43,7 +43,9 @@ defmodule Explorer.Chain.BridgedToken do
 
   # tokens whose bridge returned an undecodable `destinationChainId()` inside a
   # successful RPC envelope; kept in memory (not in the DB) so they are not
-  # re-probed on every cycle but become eligible again after a restart
+  # re-probed on every cycle but become eligible again when the OmniBridge
+  # metadata worker restarts (it clears the set via
+  # `reset_undecodable_destination_chain_ids/0` in its `init/1`)
   @undecodable_destination_chain_ids_key {__MODULE__, :undecodable_destination_chain_ids}
 
   @derive {JSON.Encoder,
@@ -389,11 +391,13 @@ defmodule Explorer.Chain.BridgedToken do
         # bad result may be transient (e.g. a flaky proxy), and `bridged: false`
         # would be permanent — the periodic worker only re-selects tokens with
         # a null status. Instead, remember the token in memory so it is not
-        # re-probed on every cycle; a restart clears the memory and re-probes.
+        # re-probed on every cycle; a worker restart clears the memory and
+        # re-probes.
         remember_undecodable_destination_chain_id(token_address_hash)
 
         Logger.warning(fn ->
-          "could not decode destinationChainId() for token #{to_string(token_address_hash)}, skipping it until restart"
+          "could not decode destinationChainId() for token #{to_string(token_address_hash)}, " <>
+            "skipping it until the fetcher restarts"
         end)
 
         :ok
@@ -496,6 +500,21 @@ defmodule Explorer.Chain.BridgedToken do
   end
 
   def decode_contract_integer_response(_resp), do: nil
+
+  @doc """
+  Clears the in-memory set of tokens skipped because their bridge returned an
+  undecodable `destinationChainId()` response.
+
+  Called by the OmniBridge metadata worker on start, so a worker restart (not
+  only a node restart) makes previously skipped tokens eligible for probing
+  again.
+  """
+  @spec reset_undecodable_destination_chain_ids() :: :ok
+  def reset_undecodable_destination_chain_ids do
+    :persistent_term.erase(@undecodable_destination_chain_ids_key)
+
+    :ok
+  end
 
   defp undecodable_destination_chain_id?(token_address_hash) do
     token_address_hash in :persistent_term.get(@undecodable_destination_chain_ids_key, MapSet.new())
