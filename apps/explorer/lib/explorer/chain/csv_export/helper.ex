@@ -249,4 +249,15 @@ defmodule Explorer.Chain.CsvExport.Helper do
   def async_enabled? do
     Application.get_env(:explorer, Explorer.Chain.CsvExport)[:async?]
   end
+
+  @doc """
+  Returns whether the advanced-filter CSV export runs asynchronously.
+
+  Enabled by default whenever the export storage (Gokapi) is configured,
+  independently of `async_enabled?/0`, which governs the other CSV exports.
+  """
+  @spec advanced_filters_async_enabled?() :: boolean()
+  def advanced_filters_async_enabled? do
+    Application.get_env(:explorer, Explorer.Chain.CsvExport)[:advanced_filters_async?] || false
+  end
 end

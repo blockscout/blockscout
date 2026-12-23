@@ -83,6 +83,35 @@ defmodule Explorer.Chain.CsvExport.HelperTest do
     end
   end
 
+  describe "advanced_filters_async_enabled?/0" do
+    test "returns config value, independently of async?" do
+      config = Application.get_env(:explorer, Explorer.Chain.CsvExport)
+
+      Application.put_env(
+        :explorer,
+        Explorer.Chain.CsvExport,
+        Keyword.merge(config, async?: false, advanced_filters_async?: true)
+      )
+
+      assert Helper.advanced_filters_async_enabled?() == true
+
+      Application.put_env(
+        :explorer,
+        Explorer.Chain.CsvExport,
+        Keyword.merge(config, async?: true, advanced_filters_async?: false)
+      )
+
+      assert Helper.advanced_filters_async_enabled?() == false
+    end
+
+    test "returns false when not configured" do
+      config = Application.get_env(:explorer, Explorer.Chain.CsvExport)
+      Application.put_env(:explorer, Explorer.Chain.CsvExport, Keyword.delete(config, :advanced_filters_async?))
+
+      assert Helper.advanced_filters_async_enabled?() == false
+    end
+  end
+
   describe "dump_to_stream/1" do
     test "produces CSV-formatted stream" do
       rows = [["a", "b", "c"], ["1", "2", "3"]]

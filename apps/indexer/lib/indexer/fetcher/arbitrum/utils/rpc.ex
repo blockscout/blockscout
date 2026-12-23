@@ -9,7 +9,7 @@ defmodule Indexer.Fetcher.Arbitrum.Utils.Rpc do
   alias ABI.{TypeDecoder, TypeEncoder}
 
   import EthereumJSONRPC,
-    only: [json_rpc: 2, quantity_to_integer: 1, timestamp_to_datetime: 1]
+    only: [integer_to_quantity: 1, json_rpc: 2, quantity_to_integer: 1, timestamp_to_datetime: 1]
 
   alias EthereumJSONRPC.Arbitrum.Constants.Contracts, as: ArbitrumContracts
 
@@ -203,46 +203,109 @@ defmodule Indexer.Fetcher.Arbitrum.Utils.Rpc do
   end
 
   @doc """
-    Retrieves the block number associated with a given block hash using the Ethereum JSON RPC `eth_getBlockByHash` method, with retry logic for handling request failures.
+    Retrieves the block number associated with a given block hash using the Ethereum JSON RPC `eth_getBlockByHash` method.
+
+    A failed request is sent again, up to the limit of the attempts. If the node
+    answers that it has no block with this hash, the function returns at once:
+    this answer is a result, not a failure, and a new attempt does not change it.
 
     ## Parameters
     - `hash`: The hash of the block for which the block number is requested.
     - `json_rpc_named_arguments`: Configuration parameters for the JSON RPC connection.
 
     ## Returns
-    - The block number if the block is found and successfully retrieved, or `nil`
-      if the block cannot be fetched or the block number is not present in the response.
+    - `{:ok, number}` if the node has the block
+    - `{:error, :not_found}` if the node answers that it has no block with this hash
+    - `{:error, :request_failed}` if the request fails after all attempts
   """
   @spec get_block_number_by_hash(EthereumJSONRPC.hash(), EthereumJSONRPC.json_rpc_named_arguments()) ::
-          EthereumJSONRPC.block_number() | nil
+          {:ok, EthereumJSONRPC.block_number()} | {:error, :not_found | :request_failed}
   def get_block_number_by_hash(hash, json_rpc_named_arguments) do
     func = &do_get_block_number_by_hash/2
     args = [hash, json_rpc_named_arguments]
     error_message = &"Cannot fetch block #{hash} or its number. Error: #{inspect(&1)}"
 
     case IndexerHelper.repeated_call(func, args, error_message, @rpc_resend_attempts) do
-      {:error, _} -> nil
-      {:ok, res} -> res
+      {:ok, :not_found} -> {:error, :not_found}
+      {:ok, number} -> {:ok, number}
+      {:error, _} -> {:error, :request_failed}
     end
   end
 
+  # Requests the block by its hash. The answer `null` of the node gives
+  # `{:ok, :not_found}`, so `IndexerHelper.repeated_call/5` does not send the
+  # request again.
   defp do_get_block_number_by_hash(hash, json_rpc_named_arguments) do
     # credo:disable-for-lines:3 Credo.Check.Refactor.PipeChainStart
     result =
       EthereumJSONRPC.request(%{id: 0, method: "eth_getBlockByHash", params: [hash, false]})
       |> json_rpc(json_rpc_named_arguments)
 
-    with {:ok, block} <- result,
-         false <- is_nil(block),
-         number <- Map.get(block, "number"),
-         false <- is_nil(number) do
-      {:ok, quantity_to_integer(number)}
-    else
-      {:error, message} ->
-        {:error, message}
+    case result do
+      {:ok, nil} -> {:ok, :not_found}
+      {:ok, %{"number" => number}} when not is_nil(number) -> {:ok, quantity_to_integer(number)}
+      {:ok, _} -> {:error, "RPC returned a block without its number."}
+      {:error, message} -> {:error, message}
+    end
+  end
 
-      true ->
-        {:error, "RPC returned nil."}
+  @doc """
+    Retrieves the hash of the block with the given number using the Ethereum JSON RPC `eth_getBlockByNumber` method.
+
+    The function sends one request and does not repeat it. The caller decides
+    what to do after a failure.
+
+    ## Parameters
+    - `block_number`: The number of the block for which the hash is requested.
+    - `json_rpc_named_arguments`: Configuration parameters for the JSON RPC connection.
+
+    ## Returns
+    - `{:ok, hash}` if the node has the block
+    - `{:error, :not_found}` if the node answers that it has no block with this number
+    - `{:error, reason}` if the request fails
+  """
+  @spec get_block_hash_by_number(EthereumJSONRPC.block_number(), EthereumJSONRPC.json_rpc_named_arguments()) ::
+          {:ok, EthereumJSONRPC.hash()} | {:error, any()}
+  def get_block_hash_by_number(block_number, json_rpc_named_arguments) do
+    request =
+      EthereumJSONRPC.request(%{
+        id: 0,
+        method: "eth_getBlockByNumber",
+        params: [integer_to_quantity(block_number), false]
+      })
+
+    case json_rpc(request, json_rpc_named_arguments) do
+      {:ok, nil} -> {:error, :not_found}
+      {:ok, %{"hash" => hash}} when is_binary(hash) -> {:ok, hash}
+      {:ok, _} -> {:error, "RPC returned a block without its hash."}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+    Retrieves the receipt of the transaction with the given hash using the Ethereum JSON RPC `eth_getTransactionReceipt` method.
+
+    The function sends one request and does not repeat it. The caller decides
+    what to do after a failure.
+
+    ## Parameters
+    - `transaction_hash`: The hash of the transaction as a hex string.
+    - `json_rpc_named_arguments`: Configuration parameters for the JSON RPC connection.
+
+    ## Returns
+    - `{:ok, receipt}` where `receipt` is the raw map of the JSON RPC response
+    - `{:error, :not_found}` if the node answers that it has no receipt for this hash
+    - `{:error, reason}` if the request fails
+  """
+  @spec get_transaction_receipt(EthereumJSONRPC.hash(), EthereumJSONRPC.json_rpc_named_arguments()) ::
+          {:ok, %{String.t() => any()}} | {:error, any()}
+  def get_transaction_receipt(transaction_hash, json_rpc_named_arguments) do
+    request = EthereumJSONRPC.request(%{id: 0, method: "eth_getTransactionReceipt", params: [transaction_hash]})
+
+    case json_rpc(request, json_rpc_named_arguments) do
+      {:ok, nil} -> {:error, :not_found}
+      {:ok, receipt} when is_map(receipt) -> {:ok, receipt}
+      {:error, reason} -> {:error, reason}
     end
   end
 

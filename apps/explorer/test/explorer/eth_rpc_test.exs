@@ -256,6 +256,31 @@ defmodule Explorer.EthRPCTest do
     end
   end
 
+  if Application.compile_env(:explorer, :chain_type) == :optimism do
+    describe "eth_getTransactionByHash for OP Stack post-exec transactions" do
+      @absent_fields ~w(nonce chainId gasPrice maxFeePerGas maxPriorityFeePerGas to accessList v r s yParity)
+
+      test "omits the fields that do not apply" do
+        transaction = :transaction |> insert(type: 0x7D, nonce: 0, r: 0, s: 0, v: 0, to_address: nil) |> with_block()
+
+        assert {:ok, rendered_transaction} = EthRPC.eth_get_transaction_by_hash(to_string(transaction.hash))
+
+        assert rendered_transaction["type"] == "0x7d"
+        assert rendered_transaction["hash"] == transaction.hash
+        assert rendered_transaction["blockHash"] == transaction.block_hash
+        assert Map.take(rendered_transaction, @absent_fields) == %{}
+      end
+
+      test "keeps the fields of other transactions" do
+        transaction = :transaction |> insert(type: 2, nonce: 0, r: 0, s: 0, v: 0) |> with_block()
+
+        assert {:ok, rendered_transaction} = EthRPC.eth_get_transaction_by_hash(to_string(transaction.hash))
+
+        assert %{"nonce" => "0x0", "v" => "0x0", "r" => "0x0", "s" => "0x0", "yParity" => "0x0"} = rendered_transaction
+      end
+    end
+  end
+
   describe "eth_getTransactionReceipt" do
     test "renders logs and logsBloom of a transaction with already migrated logs" do
       address = insert(:address, hash: @log_address_hash_string)
@@ -284,6 +309,8 @@ defmodule Explorer.EthRPCTest do
       assert [rendered_log] = receipt["logs"]
       assert to_string(rendered_log["address"]) == @log_address_hash_string
       assert rendered_log["data"] == log.compressed_data
+      assert rendered_log["blockHash"] == transaction.block_hash
+      assert rendered_log["transactionHash"] == transaction.hash
 
       assert Enum.map(rendered_log["topics"], &to_string/1) == [
                @first_topic_hex_string,
@@ -291,6 +318,28 @@ defmodule Explorer.EthRPCTest do
                @third_topic_hex_string,
                @fourth_topic_hex_string
              ]
+    end
+
+    test "renders no logs for a transaction of a block that lost consensus" do
+      non_consensus_block = insert(:block)
+
+      non_consensus_transaction =
+        :transaction
+        |> insert()
+        |> with_block(non_consensus_block, index: 0, block_consensus: false)
+
+      non_consensus_block |> change(consensus: false) |> Repo.update!()
+
+      # the consensus transaction takes the position kept by the non-consensus one
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(insert(:block, number: non_consensus_block.number), index: 0)
+
+      insert(:log, transaction: transaction, block: transaction.block, block_number: transaction.block_number)
+
+      assert {:ok, %{"logs" => []}} = EthRPC.eth_get_transaction_receipt(to_string(non_consensus_transaction.hash))
+      assert {:ok, %{"logs" => [_log]}} = EthRPC.eth_get_transaction_receipt(to_string(transaction.hash))
     end
   end
 

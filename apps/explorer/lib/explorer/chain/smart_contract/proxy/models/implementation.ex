@@ -38,7 +38,8 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
     :eip7702,
     :resolved_delegate_proxy,
     :erc7760,
-    :minimal_proxy
+    :minimal_proxy,
+    :erc8167
   ]
 
   @typedoc """

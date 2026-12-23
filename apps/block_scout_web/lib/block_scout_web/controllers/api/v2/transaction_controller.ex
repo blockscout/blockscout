@@ -196,7 +196,6 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
 
         :suave ->
           @transaction_necessity_by_association
-          |> Map.put(:logs, :optional)
           |> Map.put([execution_node: :names], :optional)
           |> Map.put([wrapped_to_address: :names], :optional)
 
@@ -617,10 +616,11 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   end
 
   defp render_raw_trace_response(conn, transaction) do
-    if is_nil(transaction.block_number) do
+    # post-exec transactions are not executed, so the call returned by the node for them is synthetic
+    if is_nil(transaction.block_number) or Transaction.op_stack_post_exec_transaction?(transaction) do
       conn
       |> put_status(200)
-      |> render(:raw_trace, %{internal_transactions: []})
+      |> render(:raw_trace, %{raw_traces: []})
     else
       FirstTraceOnDemand.maybe_trigger_fetch(transaction, @api_true)
 

@@ -629,8 +629,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         {bid_contract, transaction} = insert_suave_bid_transaction()
 
         insert(:log,
-          transaction_hash: transaction.hash,
           transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
           address: bid_contract,
           first_topic: "0x83481d5b04dea534715acad673a8177a46fc93882760f36bdc16ccac439d504e",
           data:
@@ -648,8 +649,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         # `address_hash`, `first_topic` and `data` are kept only in `address_id`,
         # `first_topic_id` and `compressed_data` since v12
         insert(:log,
-          transaction_hash: transaction.hash,
           transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
           address: bid_contract,
           address_hash: nil,
           first_topic: nil,
@@ -2856,6 +2858,18 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
     end
   end
 
+  if Application.compile_env(:explorer, :chain_type) == :optimism do
+    describe "OP Stack post-exec transaction" do
+      test "has no nonce", %{conn: conn} do
+        post_exec = :transaction |> insert(type: 0x7D, nonce: 0, to_address: nil) |> with_block(status: :ok)
+        regular = :transaction |> insert(type: 2, nonce: 0) |> with_block(status: :ok)
+
+        assert %{"nonce" => nil} = conn |> get("/api/v2/transactions/#{post_exec.hash}") |> json_response(200)
+        assert %{"nonce" => 0} = conn |> get("/api/v2/transactions/#{regular.hash}") |> json_response(200)
+      end
+    end
+  end
+
   describe "/transactions/{transaction_hash}/raw-trace" do
     test "returns raw trace from node", %{conn: conn} do
       transaction =
@@ -2902,6 +2916,27 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       assert response = json_response(request, 500)
       assert response == "Error while raw trace fetching"
+    end
+
+    test "returns empty trace for a pending transaction", %{conn: conn} do
+      transaction = insert(:transaction)
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/raw-trace")
+
+      assert json_response(request, 200) == []
+    end
+
+    test "returns empty trace for an OP Stack post-exec transaction without requesting the node", %{conn: conn} do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      Application.put_env(:explorer, :chain_type, :optimism)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      transaction = :transaction |> insert(type: 0x7D, to_address: nil) |> with_block(status: :ok)
+
+      # no `EthereumJSONRPC.Mox` expectation is set, so a request to the node would fail the test
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/raw-trace")
+
+      assert json_response(request, 200) == []
     end
   end
 
@@ -3061,6 +3096,43 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         assert response_2nd_page = json_response(request_2nd_page, 200)
 
         check_paginated_response(response, response_2nd_page, deposits)
+      end
+    end
+
+    describe "transactions/{transaction_hash}/blobs" do
+      test "get 404 on non-existing transaction", %{conn: conn} do
+        transaction = build(:transaction)
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}/blobs")
+        assert %{"message" => "Not found"} = json_response(request, 404)
+      end
+
+      test "get blobs in the order the transaction references them", %{conn: conn} do
+        fetched_blob = insert(:blob)
+        not_fetched_blob = build(:blob)
+        transaction = insert(:transaction, type: 3) |> with_block()
+
+        insert(:blob_transaction,
+          hash: transaction.hash,
+          blob_versioned_hashes: [not_fetched_blob.hash, fetched_blob.hash]
+        )
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}/blobs")
+        assert %{"items" => [not_fetched_item, fetched_item]} = json_response(request, 200)
+
+        assert not_fetched_item == %{
+                 "hash" => to_string(not_fetched_blob.hash),
+                 "blob_data" => nil,
+                 "kzg_commitment" => nil,
+                 "kzg_proof" => nil
+               }
+
+        assert fetched_item == %{
+                 "hash" => to_string(fetched_blob.hash),
+                 "blob_data" => to_string(fetched_blob.blob_data),
+                 "kzg_commitment" => to_string(fetched_blob.kzg_commitment),
+                 "kzg_proof" => to_string(fetched_blob.kzg_proof)
+               }
       end
     end
   end
@@ -3832,6 +3904,26 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       Bypass.down(bypass)
     end
 
+    test "returns no summaries for an OP Stack post-exec transaction without requesting the interpreter", %{conn: conn} do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      Application.put_env(:explorer, :chain_type, :optimism)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      # no expectations are set, so any request, including the one to the cache, would fail the test
+      bypass = Bypass.open()
+
+      Application.put_env(:block_scout_web, BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        enabled: true,
+        service_url: "http://localhost:#{bypass.port}"
+      )
+
+      transaction = :transaction |> insert(type: 0x7D, to_address: nil) |> with_block(status: :ok)
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/summary")
+
+      assert json_response(request, 200) == %{"success" => true, "data" => %{"summaries" => []}}
+    end
+
     test "returns an error when the interpreter response can't be decoded", %{conn: conn} do
       bypass = Bypass.open()
 
@@ -4407,8 +4499,10 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         Application.put_env(:explorer, Transaction, old_env)
       end)
 
+      # logs are matched by the transaction position, so the transaction is collated
       transaction =
-        insert(:transaction,
+        :transaction
+        |> insert(
           to_address_hash: bid_contract.hash,
           to_address: bid_contract,
           execution_node_hash: bid_contract.hash,
@@ -4417,6 +4511,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
           wrapped_input: "0x",
           wrapped_hash: transaction_hash()
         )
+        |> with_block()
 
       {bid_contract, transaction}
     end

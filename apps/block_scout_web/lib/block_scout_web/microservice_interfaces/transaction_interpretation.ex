@@ -88,6 +88,9 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
   @doc """
   Interpret transaction or user operation
+
+  OP Stack post-exec transactions are not executed, so there is nothing to interpret. An empty list of summaries is
+  returned for them without a request to the service, which also skips the outdated summaries it may have cached.
   """
   @spec interpret(Transaction.t() | map(), (Transaction.t() -> any()) | (map() -> any())) ::
           {{:error, :disabled | binary()}, integer()}
@@ -95,6 +98,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
           | {:ok, any()}
   def interpret(transaction_or_map, request_builder \\ &prepare_request_body/1) do
     with {:enabled, true} <- {:enabled, enabled?()},
+         {:post_exec_transaction, false} <- {:post_exec_transaction, post_exec_transaction?(transaction_or_map)},
          {:success_transaction, true} <-
            {:success_transaction, success_transaction_or_user_op?(transaction_or_map)},
          {:cache, :no_cached_data} <-
@@ -105,10 +109,16 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
       end
     else
       {:cache, {:ok, _response} = result} -> result
+      {:post_exec_transaction, true} -> {:ok, %{"success" => true, "data" => %{"summaries" => []}}}
       {:success_transaction, false} -> {:ok, nil}
       {:enabled, false} -> {{:error, :disabled}, 403}
     end
   end
+
+  defp post_exec_transaction?(%Transaction{} = transaction),
+    do: Transaction.op_stack_post_exec_transaction?(transaction)
+
+  defp post_exec_transaction?(_user_operation), do: false
 
   @doc """
   Interprets successful transactions and user operations with one request to the

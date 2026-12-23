@@ -212,23 +212,15 @@ defmodule Explorer.Chain do
         to_block = to_block(options)
 
         query =
-          Log.address_match_union_query(
-            address_hash,
-            fn address_match_dynamic ->
-              Log
-              |> where(^address_match_dynamic)
-              |> join(:inner, [log], block in Block, on: block.number == log.block_number)
-              |> where([_l, block], block.consensus == true)
-              |> page_logs(paging_options)
-              |> filter_topic(Keyword.get(options, :topic))
-              |> BlockReaderGeneral.where_block_number_in_period(from_block, to_block)
-            end,
-            fn query ->
-              query
-              |> order_by([log], desc: log.block_number, desc: log.index)
-              |> limit(^paging_options.page_size)
-            end
-          )
+          Log
+          |> Log.address_match_query(address_hash, options)
+          |> join(:inner, [log], block in Block, on: block.number == log.block_number)
+          |> where([_l, block], block.consensus == true)
+          |> page_logs(paging_options)
+          |> filter_topic(Keyword.get(options, :topic))
+          |> BlockReaderGeneral.where_block_number_in_period(from_block, to_block)
+          |> order_by([log], desc: log.block_number, desc: log.index)
+          |> limit(^paging_options.page_size)
 
         transaction_preloads =
           if csv_export? do
@@ -2032,10 +2024,9 @@ defmodule Explorer.Chain do
   Finds the `t:Explorer.Chain.Log.t/0`s of each of the given transactions with
   one query: the same ones `transaction_to_logs/2` returns for a transaction
   without a paging key, except that their `transaction` and `block` are the
-  given transactions and their blocks instead of ones loaded again, and the logs
-  left from the reorged blocks are skipped. The limit of #{@default_page_size} logs,
-  the first ones by index, applies to each transaction separately, not to all of
-  them together.
+  given transactions and their blocks instead of ones loaded again. The limit of
+  #{@default_page_size} logs, the first ones by index, applies to each transaction
+  separately, not to all of them together.
 
   With the `:log_index_ranges` option, a list of ranges in the order of the
   transactions, only the logs with an index in the range are returned. A
@@ -2055,12 +2046,6 @@ defmodule Explorer.Chain do
     transaction_logs_query =
       Log.join_transaction_query()
       |> where([transaction: transaction], transaction.hash == parent_as(:transaction_hashes).hash)
-      # the database may still have the logs of a reorged block the transaction was in
-      |> where(
-        [log, transaction: transaction],
-        log.block_number == transaction.block_number and
-          (is_nil(log.block_hash) or log.block_hash == transaction.block_hash)
-      )
       |> limit(^@default_page_size)
       |> order_by([log], asc: log.index)
 

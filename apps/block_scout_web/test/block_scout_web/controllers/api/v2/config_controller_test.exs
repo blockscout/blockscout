@@ -125,6 +125,27 @@ defmodule BlockScoutWeb.API.V2.ConfigControllerTest do
     end
   end
 
+  describe "/config/csv-export" do
+    test "reports the advanced-filters async flag separately from the general one", %{conn: conn} do
+      original_config = Application.get_env(:explorer, Explorer.Chain.CsvExport)
+
+      on_exit(fn -> Application.put_env(:explorer, Explorer.Chain.CsvExport, original_config) end)
+
+      Application.put_env(
+        :explorer,
+        Explorer.Chain.CsvExport,
+        Keyword.merge(original_config || [], async?: false, advanced_filters_async?: true)
+      )
+
+      request = get(conn, "/api/v2/config/csv-export")
+
+      assert %{"limit" => limit, "async_enabled" => false, "advanced_filters_async_enabled" => true} =
+               json_response(request, 200)
+
+      assert is_integer(limit)
+    end
+  end
+
   describe "/config/db-background-migrations" do
     test "returns empty list when there are no uncompleted migrations", %{conn: conn} do
       request = get(conn, "/api/v2/config/db-background-migrations")

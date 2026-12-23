@@ -513,7 +513,7 @@
                                           data-toggle="tooltip"
                                           title="<%= gettext("Index position of Transaction in the block.") %>"><%= gettext "Position" %></span>
             </dt>
-            <dd class="col-sm-9 col-lg-10"> <%= @transaction.nonce %><span class="index-label ml-2"><%= if block, do: @transaction.index, else: formatted_result(status) %></span> </dd>
+            <dd class="col-sm-9 col-lg-10"> <%= unless Explorer.Chain.Transaction.op_stack_post_exec_transaction?(@transaction), do: @transaction.nonce %><span class="index-label ml-2"><%= if block, do: @transaction.index, else: formatted_result(status) %></span> </dd>
           </dl>
           <%= unless value_transfer?(@transaction) do %>
             <dl class="row">

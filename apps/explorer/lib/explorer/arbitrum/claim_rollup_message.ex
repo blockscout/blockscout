@@ -15,7 +15,6 @@ defmodule Explorer.Arbitrum.ClaimRollupMessage do
   https://docs.arbitrum.io/how-arbitrum-works/arbos/l2-l1-messaging
   """
 
-  alias ABI.TypeDecoder
   alias EthereumJSONRPC
   alias EthereumJSONRPC.Arbitrum, as: ArbitrumRpc
   alias EthereumJSONRPC.Arbitrum.Constants.Contracts, as: ArbitrumContracts
@@ -630,7 +629,7 @@ defmodule Explorer.Arbitrum.ClaimRollupMessage do
       {:ok, events} when is_list(events) and events !== [] ->
         node_created_event = List.last(events)
         # extract L2 block hash from the NodeCreated event
-        l2_block_hash = l2_block_hash_from_node_created_event(node_created_event)
+        %{rollup_block_hash: l2_block_hash} = ArbitrumRpc.node_created_event_parse(node_created_event)
 
         {:ok, l2_block_hash} =
           l2_block_hash
@@ -681,25 +680,6 @@ defmodule Explorer.Arbitrum.ClaimRollupMessage do
             nil
         end
     end
-  end
-
-  # Extracts rollup block hash associated with the NodeCreated event emitted on L1
-  @spec l2_block_hash_from_node_created_event(%{data: binary()}) :: binary()
-  defp l2_block_hash_from_node_created_event(event) do
-    [
-      _execution_hash,
-      {_, {{[l2_block_hash, _], _}, _}, _},
-      _after_inbox_batch_acc,
-      _wasm_module_root,
-      _inbox_max_count
-    ] =
-      event
-      |> Map.get("data")
-      |> String.trim_leading("0x")
-      |> Base.decode16!(case: :mixed)
-      |> TypeDecoder.decode_raw(ArbitrumEvents.node_created_unindexed_params())
-
-    l2_block_hash
   end
 
   # Retrieve configuration options for the selected JSON-RPC connection (L1/L2)

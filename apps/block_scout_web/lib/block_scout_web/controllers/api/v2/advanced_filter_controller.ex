@@ -327,8 +327,9 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterController do
     summary: "Export advanced-filter results as CSV",
     description:
       "Streams the items matching the advanced filter criteria as a CSV file. " <>
-        "When asynchronous CSV export is enabled on the deployment, returns `202 Accepted` with a `request_id` " <>
-        "that can be polled via `/api/v2/csv-exports/{request_id}`; otherwise the CSV body is streamed inline.",
+        "When CSV export storage is configured on the deployment (the default for advanced filters), returns " <>
+        "`202 Accepted` with a `request_id` that can be polled via `/api/v2/csv-exports/{request_id}`; " <>
+        "otherwise the CSV body is streamed inline.",
     parameters: base_params() ++ @advanced_filter_query_params ++ @advanced_filter_keyset_params,
     responses: [
       ok: {"CSV file (sync export).", "application/csv", nil},
@@ -349,7 +350,7 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterController do
   def list_csv(conn, params) do
     full_options = build_csv_export_options(params)
 
-    if CsvHelper.async_enabled?() do
+    if CsvHelper.advanced_filters_async_enabled?() do
       handle_async_csv_export(conn, full_options)
     else
       stream_csv_to_conn(conn, CsvExportAdvancedFilter.export(full_options))

@@ -493,11 +493,13 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
 
   # Executes a worker function and conditionally reschedules the task based on its completion status.
   #
-  # The worker returns `{:ok, new_state}` or `{:no_batches, new_state}`. For
-  # `:ok`, the next run comes after the interval of the task. For `:no_batches`,
-  # the worker waits for the first batch, and the next run comes after the
-  # interval of `:new_confirmations`. Thus a task that waits does not fill the
-  # log and does not query the database often.
+  # The worker returns `{:ok, new_state}`, `{:no_batches, new_state}`, or
+  # `{:not_ready, new_state}`. For `:ok`, the next run comes after the interval
+  # of the task. For `:no_batches`, the worker waits for the first batch. For
+  # `:not_ready`, the worker waits for a batch that the batch discovery did not
+  # add yet. In both cases, the next run comes after the interval of
+  # `:new_confirmations`. Thus a task that waits does not fill the log and does
+  # not query the database often.
   #
   # ## Parameters
   # - `state`: The current state containing completed tasks and intervals
@@ -525,7 +527,7 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
 
     {status, state_after_worker_run} =
       case worker_function.(state) do
-        {status, new_state} when status in [:ok, :no_batches] -> {status, new_state}
+        {status, new_state} when status in [:ok, :no_batches, :not_ready] -> {status, new_state}
         {status, _} -> raise("Worker #{inspect(worker_function)} returned unexpected status #{inspect(status)}")
       end
 
@@ -540,15 +542,17 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
   end
 
   # Selects the interval before the next run of a stoppable task by the status of
-  # the worker. A worker that waits for the first batch runs after the interval
-  # of `:new_confirmations`, which is the configured recheck interval.
+  # the worker. A worker that waits for a batch runs after the interval of
+  # `:new_confirmations`, which is the configured recheck interval.
   @spec select_interval_by_status(
-          :ok | :no_batches,
+          :ok | :no_batches | :not_ready,
           stoppable_fetcher_task(),
           fetcher_tasks_intervals()
         ) :: non_neg_integer()
   defp select_interval_by_status(:ok, task_tag, intervals), do: intervals[task_tag]
-  defp select_interval_by_status(:no_batches, _task_tag, intervals), do: intervals[:new_confirmations]
+
+  defp select_interval_by_status(status, _task_tag, intervals) when status in [:no_batches, :not_ready],
+    do: intervals[:new_confirmations]
 
   # Returns true if the task should be rescheduled (not marked as completed)
   @spec rescheduled?(atom(), %{:completed_tasks => completion_status(), optional(any()) => any()}) :: boolean()

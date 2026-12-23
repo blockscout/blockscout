@@ -4,6 +4,7 @@ defmodule BlockScoutWeb.GraphQL.Schema.Transaction do
   use Utils.CompileTimeEnvHelper, chain_identity: [:explorer, :chain_identity]
 
   alias BlockScoutWeb.GraphQL.Resolvers.{Block, InternalTransaction, Log, TokenTransfer}
+  alias BlockScoutWeb.GraphQL.Resolvers.Transaction, as: TransactionResolver
 
   case @chain_identity do
     {:optimism, :celo} ->
@@ -28,11 +29,11 @@ defmodule BlockScoutWeb.GraphQL.Schema.Transaction do
         field(:hash, :full_hash)
         field(:index, :integer)
         field(:input, :string)
-        field(:nonce, :nonce_hash)
-        field(:r, :decimal)
-        field(:s, :decimal)
+        field(:nonce, :nonce_hash, resolve: &TransactionResolver.get_signed_field/3)
+        field(:r, :decimal, resolve: &TransactionResolver.get_signed_field/3)
+        field(:s, :decimal, resolve: &TransactionResolver.get_signed_field/3)
         field(:status, :status)
-        field(:v, :decimal)
+        field(:v, :decimal, resolve: &TransactionResolver.get_signed_field/3)
         field(:value, :wei)
         field(:block_hash, :full_hash)
         field(:block_number, :integer)

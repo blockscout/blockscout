@@ -3,7 +3,7 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.Transaction do
   @moduledoc false
 
   alias Absinthe.Relay.Connection
-  alias Explorer.Chain.{Address, TokenTransfer}
+  alias Explorer.Chain.{Address, TokenTransfer, Transaction}
   alias Explorer.{GraphQL, Repo}
 
   def get_by(_, %{hash: hash}, _),
@@ -28,6 +28,20 @@ defmodule BlockScoutWeb.GraphQL.Resolvers.Transaction do
 
   def get_by(%TokenTransfer{transaction_hash: hash}, _, _),
     do: GraphQL.get_transaction_by_hash(hash)
+
+  @doc """
+  Resolves the nonce and signature fields of a transaction.
+
+  Returns `nil` for OP Stack post-exec transactions, which have neither a nonce nor a signature.
+  """
+  @spec get_signed_field(Transaction.t(), map(), Absinthe.Resolution.t()) :: {:ok, any()}
+  def get_signed_field(%Transaction{} = transaction, _, %{definition: %{schema_node: %{identifier: field}}}) do
+    if Transaction.op_stack_post_exec_transaction?(transaction) do
+      {:ok, nil}
+    else
+      {:ok, Map.get(transaction, field)}
+    end
+  end
 
   defp options(%{before: _}), do: []
 

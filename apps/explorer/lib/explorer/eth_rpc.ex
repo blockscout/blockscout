@@ -1111,6 +1111,8 @@ defmodule Explorer.EthRPC do
     {:ok, chain_id()}
   end
 
+  @post_exec_absent_fields ~w(nonce chainId gasPrice maxFeePerGas maxPriorityFeePerGas to accessList v r s yParity)
+
   @doc """
   Handles `eth_getTransactionByHash` method
   """
@@ -1155,8 +1157,19 @@ defmodule Explorer.EthRPC do
       |> maybe_add_signed_authorizations(transaction)
       |> maybe_add_chain_type_extra_transaction_info_properties(transaction)
       |> maybe_add_access_list(transaction)
+      |> maybe_drop_post_exec_absent_fields(transaction)
 
     {:ok, result}
+  end
+
+  # OP Stack post-exec transactions omit the fields that do not apply to them, see
+  # https://specs.optimism.io/protocol/lagoon/post-exec.html#generic-transaction-interface-representation
+  defp maybe_drop_post_exec_absent_fields(props, transaction) do
+    if Transaction.op_stack_post_exec_transaction?(transaction) do
+      Map.drop(props, @post_exec_absent_fields)
+    else
+      props
+    end
   end
 
   @doc """
@@ -1165,7 +1178,7 @@ defmodule Explorer.EthRPC do
   @spec eth_get_transaction_receipt(String.t()) :: {:ok, map() | nil} | {:error, error()}
   def eth_get_transaction_receipt(transaction_hash_string) do
     necessity_by_association =
-      %{block: :optional, logs: :optional}
+      %{block: :optional}
       |> Map.merge(chain_type_transaction_necessity_by_association())
 
     validate_and_render_transaction(transaction_hash_string, &render_transaction_receipt/1,
@@ -1186,12 +1199,13 @@ defmodule Explorer.EthRPC do
     {:ok, status} = Status.dump(transaction.status)
 
     logs =
-      transaction.logs
-      |> Log.preload_block()
-      |> Log.preload_transaction()
-      |> Log.preload_address()
+      transaction
+      |> Log.fetch_logs_by_transaction(api?: true)
+      |> Log.preload_block(Repo.replica())
+      |> Log.preload_transaction([], Repo.replica())
+      |> Log.preload_address([api?: true], Repo.replica())
       |> Log.prepare_data()
-      |> Log.prepare_first_topic()
+      |> Log.prepare_first_topic(api?: true)
 
     props =
       %{
