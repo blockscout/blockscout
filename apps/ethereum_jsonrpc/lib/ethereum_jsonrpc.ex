@@ -741,10 +741,16 @@ defmodule EthereumJSONRPC do
 
   @doc """
   Converts `t:quantity/0` to `t:non_neg_integer/0`.
+
+  Returns `nil` instead of raising when the quantity is malformed: an empty
+  `"0x"`, non-hex digits, a partially valid prefix, or a negative value.
   """
   @spec quantity_to_integer(quantity) :: non_neg_integer() | nil
   def quantity_to_integer("0x" <> hexadecimal_digits) do
-    String.to_integer(hexadecimal_digits, 16)
+    case Integer.parse(hexadecimal_digits, 16) do
+      {integer, ""} when integer >= 0 -> integer
+      _ -> nil
+    end
   end
 
   def quantity_to_integer(integer) when is_integer(integer), do: integer

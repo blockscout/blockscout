@@ -157,7 +157,11 @@ defmodule Explorer.Chain.BridgedToken do
              bridge_contract_hash <- decode_contract_address_hash_response(bridge_contract_hash_resp),
              {:ok, destination_chain_id_resp} <-
                get_destination_chain_id(bridge_contract_hash, json_rpc_named_arguments),
-             foreign_chain_id <- decode_contract_integer_response(destination_chain_id_resp),
+             # `foreign_chain_id` is NOT NULL in `bridged_tokens`, so an
+             # undecodable response must skip the mediator (via `else`) instead
+             # of reaching `insert_bridged_token_metadata/2`
+             foreign_chain_id when not is_nil(foreign_chain_id) <-
+               decode_contract_integer_response(destination_chain_id_resp),
              {:ok, home_token_contract_hash_resp} <-
                get_erc677_token_hash(amb_bridge_mediator_hash, json_rpc_named_arguments),
              home_token_contract_hash_string <- decode_contract_address_hash_response(home_token_contract_hash_resp),
@@ -331,17 +335,19 @@ defmodule Explorer.Chain.BridgedToken do
          {:ok, foreign_token_address_abi_encoded} <-
            get_foreign_token_address(omni_bridge_mediator, token_address_hash, json_rpc_named_arguments),
          {:ok, bridge_contract_hash_resp} <-
-           get_bridge_contract_hash(omni_bridge_mediator_hash, json_rpc_named_arguments) do
-      foreign_token_address_hash_string = decode_contract_address_hash_response(foreign_token_address_abi_encoded)
-      {:ok, foreign_token_address_hash} = Chain.string_to_address_hash(foreign_token_address_hash_string)
-
-      multi_token_bridge_hash_string = decode_contract_address_hash_response(bridge_contract_hash_resp)
-
-      {:ok, foreign_chain_id_abi_encoded} =
-        get_destination_chain_id(multi_token_bridge_hash_string, json_rpc_named_arguments)
-
-      foreign_chain_id = decode_contract_integer_response(foreign_chain_id_abi_encoded)
-
+           get_bridge_contract_hash(omni_bridge_mediator_hash, json_rpc_named_arguments),
+         foreign_token_address_hash_string =
+           decode_contract_address_hash_response(foreign_token_address_abi_encoded),
+         {:ok, foreign_token_address_hash} <- Chain.string_to_address_hash(foreign_token_address_hash_string),
+         multi_token_bridge_hash_string when not is_nil(multi_token_bridge_hash_string) <-
+           decode_contract_address_hash_response(bridge_contract_hash_resp),
+         {:ok, foreign_chain_id_abi_encoded} <-
+           get_destination_chain_id(multi_token_bridge_hash_string, json_rpc_named_arguments),
+         # tagged so `else` can tell the deterministic decode failure apart
+         # from transient RPC errors; `foreign_chain_id` is NOT NULL in
+         # `bridged_tokens`, so `nil` must not reach the insert
+         {:foreign_chain_id, foreign_chain_id} when not is_nil(foreign_chain_id) <-
+           {:foreign_chain_id, decode_contract_integer_response(foreign_chain_id_abi_encoded)} do
       foreign_json_rpc = Application.get_env(:explorer, __MODULE__)[:foreign_json_rpc]
 
       custom_metadata =
@@ -363,6 +369,26 @@ defmodule Explorer.Chain.BridgedToken do
       insert_bridged_token_metadata(token_address_hash, bridged_token_metadata)
 
       set_token_bridged_status(token_address_hash, true)
+    else
+      {:foreign_chain_id, nil} ->
+        # `destinationChainId()` returned an empty or malformed response. The
+        # response is deterministic for a given bridge contract, so retrying on
+        # every cycle would re-probe the same token forever, and the metadata
+        # cannot be stored anyway. Take the token out of the unprocessed set.
+        Logger.warning(fn ->
+          "could not decode destinationChainId() for token #{to_string(token_address_hash)}, marking it as not bridged"
+        end)
+
+        set_token_bridged_status(token_address_hash, false)
+
+      error ->
+        # transient failures (RPC errors, undecodable address responses) leave
+        # the token unprocessed, so it is retried on the next cycle
+        Logger.debug(fn ->
+          "failed to fetch OmniBridge metadata for token #{to_string(token_address_hash)}: #{inspect(error)}"
+        end)
+
+        :ok
     end
   end
 
@@ -437,16 +463,22 @@ defmodule Explorer.Chain.BridgedToken do
     end
   end
 
-  def decode_contract_integer_response(resp) do
-    case resp do
-      "0x" <> integer_encoded ->
-        {integer_value, _} = Integer.parse(integer_encoded, 16)
-        integer_value
+  @doc """
+  Decodes an ABI-encoded unsigned integer `eth_call` response.
 
-      _ ->
-        nil
+  Returns `nil` instead of raising when the response is empty (`"0x"`), is not
+  `0x`-prefixed, or contains anything other than a whole number of hex-encoded
+  bytes (non-hex characters, a partially valid prefix, or a sign).
+  """
+  @spec decode_contract_integer_response(any()) :: non_neg_integer() | nil
+  def decode_contract_integer_response("0x" <> integer_encoded) when integer_encoded != "" do
+    case Base.decode16(integer_encoded, case: :mixed) do
+      {:ok, integer_bytes} -> :binary.decode_unsigned(integer_bytes)
+      :error -> nil
     end
   end
+
+  def decode_contract_integer_response(_resp), do: nil
 
   defp set_token_bridged_status(token_address_hash, status) do
     case Repo.get(Token, token_address_hash) do

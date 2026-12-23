@@ -13,6 +13,40 @@ defmodule EthereumJSONRPCTest do
 
   @moduletag :capture_log
 
+  describe "quantity_to_integer/1" do
+    test "converts a hex quantity" do
+      assert quantity_to_integer("0x1b4") == 436
+    end
+
+    test "passes an integer through" do
+      assert quantity_to_integer(436) == 436
+    end
+
+    test "converts a decimal string" do
+      assert quantity_to_integer("436") == 436
+    end
+
+    test "returns nil for an empty 0x quantity instead of raising" do
+      assert quantity_to_integer("0x") == nil
+    end
+
+    test "returns nil for a non-hex payload instead of raising" do
+      assert quantity_to_integer("0xzz") == nil
+    end
+
+    test "returns nil for a partially-hex payload instead of raising" do
+      assert quantity_to_integer("0x1b4zz") == nil
+    end
+
+    test "returns nil for a signed hex payload instead of a negative integer" do
+      assert quantity_to_integer("0x-1b4") == nil
+    end
+
+    test "returns nil for a non-quantity term" do
+      assert quantity_to_integer(nil) == nil
+    end
+  end
+
   describe "fetch_balances/1" do
     test "with all valid hash_data returns {:ok, addresses_params}", %{
       json_rpc_named_arguments: json_rpc_named_arguments
