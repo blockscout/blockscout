@@ -18,9 +18,7 @@ defmodule Explorer.Chain.BridgedTokenTest do
     end
 
     test "decodes a full 32-byte ABI-encoded word" do
-      assert BridgedToken.decode_contract_integer_response(
-               "0x" <> String.pad_leading("2a", 64, "0")
-             ) == 42
+      assert BridgedToken.decode_contract_integer_response("0x" <> String.pad_leading("2a", 64, "0")) == 42
     end
 
     test "decodes uppercase hex digits" do
@@ -146,11 +144,9 @@ defmodule Explorer.Chain.BridgedTokenTest do
           {@bridge_contract_signature, bad_mediator} => padded_address_response(bad_bridge),
           {@destination_chain_id_signature, bad_bridge} => "0x",
           {@bridge_contract_signature, good_mediator} => padded_address_response(good_bridge),
-          {@destination_chain_id_signature, good_bridge} =>
-            "0x" <> String.pad_leading("2a", 64, "0"),
+          {@destination_chain_id_signature, good_bridge} => "0x" <> String.pad_leading("2a", 64, "0"),
           {@erc677_token_signature, good_mediator} => padded_address_response(home_token),
-          {@foreign_mediator_signature, good_mediator} =>
-            padded_address_response(foreign_mediator),
+          {@foreign_mediator_signature, good_mediator} => padded_address_response(foreign_mediator),
           {@erc677_token_signature, foreign_mediator} => padded_address_response(foreign_token)
         }
 
