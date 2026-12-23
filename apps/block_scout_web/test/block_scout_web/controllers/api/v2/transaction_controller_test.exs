@@ -2858,6 +2858,18 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
     end
   end
 
+  if Application.compile_env(:explorer, :chain_type) == :optimism do
+    describe "OP Stack post-exec transaction" do
+      test "has no nonce", %{conn: conn} do
+        post_exec = :transaction |> insert(type: 0x7D, nonce: 0, to_address: nil) |> with_block(status: :ok)
+        regular = :transaction |> insert(type: 2, nonce: 0) |> with_block(status: :ok)
+
+        assert %{"nonce" => nil} = conn |> get("/api/v2/transactions/#{post_exec.hash}") |> json_response(200)
+        assert %{"nonce" => 0} = conn |> get("/api/v2/transactions/#{regular.hash}") |> json_response(200)
+      end
+    end
+  end
+
   describe "/transactions/{transaction_hash}/raw-trace" do
     test "returns raw trace from node", %{conn: conn} do
       transaction =
@@ -2904,6 +2916,27 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       assert response = json_response(request, 500)
       assert response == "Error while raw trace fetching"
+    end
+
+    test "returns empty trace for a pending transaction", %{conn: conn} do
+      transaction = insert(:transaction)
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/raw-trace")
+
+      assert json_response(request, 200) == []
+    end
+
+    test "returns empty trace for an OP Stack post-exec transaction without requesting the node", %{conn: conn} do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      Application.put_env(:explorer, :chain_type, :optimism)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      transaction = :transaction |> insert(type: 0x7D, to_address: nil) |> with_block(status: :ok)
+
+      # no `EthereumJSONRPC.Mox` expectation is set, so a request to the node would fail the test
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/raw-trace")
+
+      assert json_response(request, 200) == []
     end
   end
 
@@ -3869,6 +3902,26 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       assert address_json["hash"] == to_string(address.hash)
 
       Bypass.down(bypass)
+    end
+
+    test "returns no summaries for an OP Stack post-exec transaction without requesting the interpreter", %{conn: conn} do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      Application.put_env(:explorer, :chain_type, :optimism)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      # no expectations are set, so any request, including the one to the cache, would fail the test
+      bypass = Bypass.open()
+
+      Application.put_env(:block_scout_web, BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        enabled: true,
+        service_url: "http://localhost:#{bypass.port}"
+      )
+
+      transaction = :transaction |> insert(type: 0x7D, to_address: nil) |> with_block(status: :ok)
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/summary")
+
+      assert json_response(request, 200) == %{"success" => true, "data" => %{"summaries" => []}}
     end
 
     test "returns an error when the interpreter response can't be decoded", %{conn: conn} do

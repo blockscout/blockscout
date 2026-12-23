@@ -256,6 +256,31 @@ defmodule Explorer.EthRPCTest do
     end
   end
 
+  if Application.compile_env(:explorer, :chain_type) == :optimism do
+    describe "eth_getTransactionByHash for OP Stack post-exec transactions" do
+      @absent_fields ~w(nonce chainId gasPrice maxFeePerGas maxPriorityFeePerGas to accessList v r s yParity)
+
+      test "omits the fields that do not apply" do
+        transaction = :transaction |> insert(type: 0x7D, nonce: 0, r: 0, s: 0, v: 0, to_address: nil) |> with_block()
+
+        assert {:ok, rendered_transaction} = EthRPC.eth_get_transaction_by_hash(to_string(transaction.hash))
+
+        assert rendered_transaction["type"] == "0x7d"
+        assert rendered_transaction["hash"] == transaction.hash
+        assert rendered_transaction["blockHash"] == transaction.block_hash
+        assert Map.take(rendered_transaction, @absent_fields) == %{}
+      end
+
+      test "keeps the fields of other transactions" do
+        transaction = :transaction |> insert(type: 2, nonce: 0, r: 0, s: 0, v: 0) |> with_block()
+
+        assert {:ok, rendered_transaction} = EthRPC.eth_get_transaction_by_hash(to_string(transaction.hash))
+
+        assert %{"nonce" => "0x0", "v" => "0x0", "r" => "0x0", "s" => "0x0", "yParity" => "0x0"} = rendered_transaction
+      end
+    end
+  end
+
   describe "eth_getTransactionReceipt" do
     test "renders logs and logsBloom of a transaction with already migrated logs" do
       address = insert(:address, hash: @log_address_hash_string)

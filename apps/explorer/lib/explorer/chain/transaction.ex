@@ -1551,7 +1551,9 @@ defmodule Explorer.Chain.Transaction do
   @doc """
   Returns true if the transaction is an OP Stack post-exec transaction.
 
-  Such transactions have no recipient, but they are not executed and never create a contract.
+  Such transactions have no recipient, but they are not executed and never create a contract. They also have no
+  nonce and no signature: the zeros stored in the database for these fields are placeholders and should not be
+  exposed.
   """
   @spec op_stack_post_exec_transaction?(__MODULE__.t()) :: boolean()
   def op_stack_post_exec_transaction?(%__MODULE__{type: type}) do

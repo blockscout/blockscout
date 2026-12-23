@@ -1111,6 +1111,8 @@ defmodule Explorer.EthRPC do
     {:ok, chain_id()}
   end
 
+  @post_exec_absent_fields ~w(nonce chainId gasPrice maxFeePerGas maxPriorityFeePerGas to accessList v r s yParity)
+
   @doc """
   Handles `eth_getTransactionByHash` method
   """
@@ -1155,8 +1157,19 @@ defmodule Explorer.EthRPC do
       |> maybe_add_signed_authorizations(transaction)
       |> maybe_add_chain_type_extra_transaction_info_properties(transaction)
       |> maybe_add_access_list(transaction)
+      |> maybe_drop_post_exec_absent_fields(transaction)
 
     {:ok, result}
+  end
+
+  # OP Stack post-exec transactions omit the fields that do not apply to them, see
+  # https://specs.optimism.io/protocol/lagoon/post-exec.html#generic-transaction-interface-representation
+  defp maybe_drop_post_exec_absent_fields(props, transaction) do
+    if Transaction.op_stack_post_exec_transaction?(transaction) do
+      Map.drop(props, @post_exec_absent_fields)
+    else
+      props
+    end
   end
 
   @doc """

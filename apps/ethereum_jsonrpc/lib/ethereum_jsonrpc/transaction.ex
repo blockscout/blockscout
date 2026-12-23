@@ -587,7 +587,8 @@ defmodule EthereumJSONRPC.Transaction do
 
   # OP Stack post-exec transactions only carry post-execution metadata. Add compatibility values
   # for fields required by the standard transaction parser while retaining the block context
-  # supplied by the execution client.
+  # supplied by the execution client. The `nonce`, `r`, `s` and `v` placeholders are hidden when the
+  # transaction is rendered.
   @spec optimism_compatibility_fields(%{String.t() => any()}) :: %{String.t() => any()}
   defp optimism_compatibility_fields(%{"type" => @post_exec_tx_type} = elixir) do
     Enum.reduce(

@@ -383,8 +383,9 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction do
         transaction_burnt_fee: General.IntegerStringNullable,
         nonce: %Schema{
           type: :integer,
-          nullable: false,
-          minimum: 0
+          nullable: true,
+          minimum: 0,
+          description: "Sender nonce. Null for OP Stack post-exec transactions, which have no nonce."
         },
         position: %Schema{
           type: :integer,
