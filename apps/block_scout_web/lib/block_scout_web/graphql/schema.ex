@@ -10,17 +10,21 @@ defmodule BlockScoutWeb.GraphQL.Schema do
   alias Absinthe.Plugin, as: AbsinthePlugin
 
   alias BlockScoutWeb.GraphQL.Middleware.ApiEnabled, as: ApiEnabledMiddleware
+  alias BlockScoutWeb.GraphQL.Middleware.PaginationLimit, as: PaginationLimitMiddleware
 
   alias BlockScoutWeb.GraphQL.Resolvers.{
     Address,
     Block,
     InternalTransaction,
+    Log,
+    Token,
     TokenTransfer,
     Transaction
   }
 
   alias Explorer.Chain
   alias Explorer.Chain.InternalTransaction, as: ExplorerChainInternalTransaction
+  alias Explorer.Chain.Log, as: ExplorerChainLog
   alias Explorer.Chain.TokenTransfer, as: ExplorerChainTokenTransfer
   alias Explorer.Chain.Transaction, as: ExplorerChainTransaction
 
@@ -34,6 +38,9 @@ defmodule BlockScoutWeb.GraphQL.Schema do
     resolve_type(fn
       %ExplorerChainInternalTransaction{}, _ ->
         :internal_transaction
+
+      %ExplorerChainLog{}, _ ->
+        :log
 
       %ExplorerChainTokenTransfer{}, _ ->
         :token_transfer
@@ -53,6 +60,9 @@ defmodule BlockScoutWeb.GraphQL.Schema do
           %{"transaction_hash" => transaction_hash_string, "index" => index} = Utils.JSON.decode!(id)
           {:ok, transaction_hash} = Chain.string_to_full_hash(transaction_hash_string)
           InternalTransaction.get_by(%{transaction_hash: transaction_hash, index: index}, resolution)
+
+        %{type: :log, id: id}, resolution ->
+          with {:ok, log_key} <- decode_log_id(id), do: Log.get_by(log_key, resolution)
 
         %{type: :token_transfer, id: id}, resolution ->
           %{"transaction_hash" => transaction_hash_string, "log_index" => log_index} = Utils.JSON.decode!(id)
@@ -85,6 +95,12 @@ defmodule BlockScoutWeb.GraphQL.Schema do
     field :block, :block do
       arg(:number, non_null(:integer))
       resolve(&Block.get_by/3)
+    end
+
+    @desc "Gets a token by contract address hash."
+    field :token, :token do
+      arg(:contract_address_hash, non_null(:address_hash))
+      resolve(&Token.get_by/3)
     end
 
     @desc "Gets token transfers by token contract address hash."
@@ -127,6 +143,23 @@ defmodule BlockScoutWeb.GraphQL.Schema do
     end
   end
 
+  # `block_number` and `index` are stored as 4-byte integers
+  @max_integer 2_147_483_647
+
+  defp decode_log_id(id) do
+    with {:ok, %{"block_number" => block_number, "index" => index, "transaction_hash" => transaction_hash_string}}
+         when block_number in 0..@max_integer and index in 0..@max_integer <- Utils.JSON.decode(id),
+         {:ok, transaction_hash} <- decode_log_transaction_hash(transaction_hash_string) do
+      {:ok, %{block_number: block_number, index: index, transaction_hash: transaction_hash}}
+    else
+      _ -> {:error, "Invalid log ID."}
+    end
+  end
+
+  # On Celo, a log may have no transaction
+  defp decode_log_transaction_hash(nil), do: {:ok, nil}
+  defp decode_log_transaction_hash(transaction_hash_string), do: Chain.string_to_full_hash(transaction_hash_string)
+
   def context(context) do
     if Application.get_env(:block_scout_web, Api.GraphQL)[:enabled] do
       loader = Dataloader.add_source(Dataloader.new(), :db, Chain.data())
@@ -141,7 +174,7 @@ defmodule BlockScoutWeb.GraphQL.Schema do
   end
 
   def middleware(middleware, _field, _object) do
-    [ApiEnabledMiddleware | middleware]
+    [ApiEnabledMiddleware, PaginationLimitMiddleware | middleware]
   end
 
   def plugins do

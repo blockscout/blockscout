@@ -6,9 +6,9 @@ defmodule Explorer.Chain.CsvExport.Helper do
 
   alias Explorer.Chain.Block
   alias Explorer.Chain.Block.Reader.General, as: BlockGeneralReader
+  alias Explorer.Chain.CsvExport.Dumper
   alias Explorer.Chain.Hash.Full, as: Hash
   alias Explorer.PagingOptions
-  alias NimbleCSV.RFC4180
 
   import Ecto.Query,
     only: [
@@ -18,10 +18,74 @@ defmodule Explorer.Chain.CsvExport.Helper do
   @page_size 150
   @default_paging_options %PagingOptions{page_size: @page_size}
 
+  # A formula trigger (`=`, `+`, `-`, `@`) at a position where a spreadsheet
+  # application may see the beginning of a cell: the beginning of the value, or
+  # right after a line break or a semicolon (a field separator of Excel in many
+  # locales), in each case optionally behind spaces and tabs.
+  @formula_trigger ~r/(\A|[;\r\n])([ \t]*)([=+\-@])/
+  @formula_trigger_characters ["=", "+", "-", "@"]
+  @numeric ~r/\A[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\z/
+
+  @doc """
+  Dumps the rows into a stream of CSV lines.
+
+  Cells are neutralized against CSV (formula) injection on the way: a text cell
+  that a spreadsheet application would evaluate as a formula gets a `'` in
+  front of the formula trigger, see `sanitize_cell/1`.
+
+  ## Parameters
+  - `items`: an enumerable of rows, each a list of cells.
+
+  ## Returns
+  - A stream of iodata, one element per CSV line.
+  """
+  @spec dump_to_stream(Enumerable.t()) :: Enumerable.t()
   def dump_to_stream(items) do
     items
-    |> RFC4180.dump_to_stream()
+    |> Stream.map(fn row -> Enum.map(row, &sanitize_cell/1) end)
+    |> Dumper.dump_to_stream()
   end
+
+  @doc """
+  Neutralizes a CSV cell that a spreadsheet application would evaluate as a
+  formula.
+
+  A `'` is inserted in front of every `=`, `+`, `-` or `@` that stands at the
+  beginning of the cell, or right after a line break or a semicolon inside it
+  (optionally behind spaces and tabs). Numbers, and strings that are plain
+  numbers such as `"-42"`, are returned unchanged.
+
+  ## Parameters
+  - `value`: the cell, anything implementing `String.Chars`.
+
+  ## Returns
+  - The number or `Decimal` as is, otherwise the neutralized string.
+
+  ## Examples
+
+      iex> Explorer.Chain.CsvExport.Helper.sanitize_cell("=1+1")
+      "'=1+1"
+
+      iex> Explorer.Chain.CsvExport.Helper.sanitize_cell("-42")
+      "-42"
+
+      iex> Explorer.Chain.CsvExport.Helper.sanitize_cell("USDT")
+      "USDT"
+  """
+  @spec sanitize_cell(String.Chars.t()) :: String.Chars.t()
+  def sanitize_cell(value) when is_number(value), do: value
+  def sanitize_cell(%Decimal{} = value), do: value
+
+  def sanitize_cell(value) when is_binary(value) do
+    if String.contains?(value, @formula_trigger_characters) and not Regex.match?(@numeric, value) do
+      Regex.replace(@formula_trigger, value, "\\1'\\2\\3")
+    else
+      value
+    end
+  end
+
+  # the cell is rendered before the check, so that what is checked is what is dumped
+  def sanitize_cell(value), do: value |> to_string() |> sanitize_cell()
 
   def page_size, do: @page_size
 
