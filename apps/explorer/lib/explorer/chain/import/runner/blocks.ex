@@ -47,7 +47,6 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
   alias Explorer.Chain.Celo.ElectionReward, as: CeloElectionReward
   alias Explorer.Chain.Celo.Epoch, as: CeloEpoch
   alias Explorer.Chain.Celo.EpochReward, as: CeloEpochReward
-  alias Explorer.Utility.LogHelper
 
   @behaviour Runner
 
@@ -1045,28 +1044,44 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
 
     filtered_address_hashes = repo.all(filtered_address_hashes_query)
 
-    last_balances_query =
-      from(cb in Address.CoinBalance,
-        where: cb.address_hash in ^filtered_address_hashes,
-        where: not is_nil(cb.value),
-        distinct: cb.address_hash,
-        order_by: [asc: cb.address_hash, desc: cb.block_number],
-        select: %{
-          hash: cb.address_hash,
-          fetched_coin_balance: cb.value,
-          fetched_coin_balance_block_number: cb.block_number
-        }
-      )
-
     addresses_params =
-      last_balances_query
-      |> repo.all()
+      filtered_address_hashes
+      |> last_coin_balances_query()
+      |> repo.all(timeout: options.timeout)
       |> Enum.sort_by(& &1.hash)
 
     addresses_options =
       Map.put(options, :on_conflict, {:replace, [:fetched_coin_balance, :fetched_coin_balance_block_number]})
 
     Addresses.insert(repo, addresses_params, addresses_options)
+  end
+
+  # Reads only the latest non-NULL coin balance of each address with a backward
+  # scan of the (address_hash, block_number) primary key. `DISTINCT ON` over all
+  # rows of the addresses read and sorted the whole balance history instead,
+  # which takes tens of minutes for block builder fee recipients and holds the
+  # import transaction's row locks for that time.
+  defp last_coin_balances_query(address_hashes) do
+    last_balance_query =
+      from(cb in Address.CoinBalance,
+        where: cb.address_hash == parent_as(:address).hash,
+        where: not is_nil(cb.value),
+        order_by: [desc: cb.block_number],
+        limit: 1,
+        select: %{value: cb.value, block_number: cb.block_number}
+      )
+
+    from(
+      address in fragment("SELECT unnest(?) AS hash", type(^address_hashes, {:array, Hash.Address})),
+      as: :address,
+      inner_lateral_join: cb in subquery(last_balance_query),
+      on: true,
+      select: %{
+        hash: type(address.hash, Hash.Address),
+        fetched_coin_balance: cb.value,
+        fetched_coin_balance_block_number: cb.block_number
+      }
+    )
   end
 
   defp delete_address_token_balances(_, [], _), do: {:ok, []}
@@ -1284,13 +1299,7 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
       Log
       |> where([l], l.block_number in ^non_consensus_block_numbers)
       |> select([l], select_ctid(l))
-      |> then(fn query ->
-        if LogHelper.primary_key_updated?() do
-          order_by(query, [l], [l.transaction_index, l.index, l.block_number])
-        else
-          order_by(query, [l], [l.transaction_hash, l.index, l.block_hash])
-        end
-      end)
+      |> order_by([l], [l.transaction_index, l.index, l.block_number])
       |> lock("FOR UPDATE")
 
     query =

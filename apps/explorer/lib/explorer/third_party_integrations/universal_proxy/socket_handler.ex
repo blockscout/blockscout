@@ -4,6 +4,9 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy.SocketHandler do
   A simple WebSocket proxy handler that relays messages between a client and a target WebSocket server.
   """
   @behaviour :cowboy_websocket
+
+  require Logger
+
   alias Explorer.ThirdPartyIntegrations.UniversalProxy.TargetClient
 
   # called after HTTP handshake
@@ -22,8 +25,12 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy.SocketHandler do
         {:ok, %{state | target: target_pid}}
 
       {:error, reason} ->
-        # Send error to client and close connection
-        {:reply, {:close, 1011, "Failed to connect to target: #{inspect(reason)}"}, state}
+        # The reason describes the upstream node, so it is logged and never sent to the client.
+        Logger.error(fn ->
+          "Universal proxy failed to connect to WebSocket target #{target_host(state.opts[:url])}: #{format_reason(reason)}"
+        end)
+
+        {:reply, {:close, 1011, "Failed to connect to target"}, state}
     end
   end
 
@@ -67,4 +74,11 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy.SocketHandler do
   end
 
   def websocket_terminate(_reason, _state), do: :ok
+
+  # The target URL may contain an API key in its path or query, so only the host is safe to log.
+  defp target_host(url), do: URI.parse(url).host
+
+  # `WebSockex.URLError` carries the full target URL.
+  defp format_reason(%WebSockex.URLError{}), do: "invalid target URL"
+  defp format_reason(reason), do: inspect(reason)
 end

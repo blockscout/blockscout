@@ -80,6 +80,11 @@ defmodule BlockScoutWeb.API.RPC.AddressView do
     RPCView.render("pending_internal_transaction.json", Map.put(assigns, :data, prepared_internal_transactions))
   end
 
+  def render("incomplete_internal_transactions.json", %{data: data} = assigns) do
+    prepared_internal_transactions = Enum.map(data, &prepare_internal_transaction/1)
+    RPCView.render("incomplete_internal_transactions.json", Map.put(assigns, :data, prepared_internal_transactions))
+  end
+
   def render("error.json", assigns) do
     RPCView.render("error.json", assigns)
   end
