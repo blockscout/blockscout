@@ -295,14 +295,7 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy do
           parse_param_location(map, param, value)
 
         %{"location" => _location, "type" => "chain_id_dependent", "mapping" => mapping} ->
-          chain_id = proxy_params["chain_id"]
-
-          # credo:disable-for-next-line
-          if is_nil(chain_id) or is_nil(mapping[chain_id]) do
-            map
-          else
-            parse_param_location(map, param, mapping[chain_id])
-          end
+          parse_chain_id_dependent_param(map, param, mapping, proxy_params["chain_id"])
 
         %{"location" => _location, "type" => param_type} ->
           parse_request_param(map, param, param_type, proxy_params[param_type])
@@ -311,6 +304,20 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxy do
           map
       end
     end)
+  end
+
+  # A missing chain id or a chain id absent from the mapping leaves the param
+  # out, a malformed chain id invalidates the whole request.
+  @spec parse_chain_id_dependent_param(api_request_params(), endpoint_param(), map(), term()) ::
+          api_request_params()
+  defp parse_chain_id_dependent_param(api_request_map, _param, _mapping, nil), do: api_request_map
+
+  defp parse_chain_id_dependent_param(api_request_map, param, mapping, chain_id) do
+    cond do
+      not valid_request_param?("chain_id", chain_id) -> Map.put(api_request_map, :invalid_param, "chain_id")
+      is_nil(mapping[chain_id]) -> api_request_map
+      true -> parse_param_location(api_request_map, param, mapping[chain_id])
+    end
   end
 
   @spec parse_request_param(api_request_params(), endpoint_param(), String.t(), term()) :: api_request_params()

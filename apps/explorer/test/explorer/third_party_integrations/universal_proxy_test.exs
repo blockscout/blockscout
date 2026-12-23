@@ -725,6 +725,24 @@ defmodule Explorer.ThirdPartyIntegrations.UniversalProxyTest do
       end
     end
 
+    test "rejects a malformed chain id used only for a chain id dependent param" do
+      for chain_id <- ["1&x=1", "eth", ["1"]] do
+        params = %{"platform_id" => "query_platform", "address" => @valid_address, "chain_id" => chain_id}
+
+        assert UniversalProxy.api_request(params) == {"Invalid value of 'chain_id' parameter", 422}
+      end
+    end
+
+    test "skips a chain id dependent param when chain id is missing or not in the mapping" do
+      expected_url = "https://api.example.com/score?id=#{@valid_address}&kind=a+b%26c"
+
+      params = %{"platform_id" => "query_platform", "address" => @valid_address}
+      assert UniversalProxy.parse_proxy_params(params).url == expected_url
+
+      params = %{"platform_id" => "query_platform", "address" => @valid_address, "chain_id" => "100500"}
+      assert UniversalProxy.parse_proxy_params(params).url == expected_url
+    end
+
     test "rejects non-string values" do
       params = %{"platform_id" => "path_platform", "address" => [@valid_address], "chain_id" => "1"}
       assert UniversalProxy.api_request(params) == {"Invalid value of 'address' parameter", 422}
