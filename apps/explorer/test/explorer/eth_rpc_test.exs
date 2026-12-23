@@ -284,6 +284,8 @@ defmodule Explorer.EthRPCTest do
       assert [rendered_log] = receipt["logs"]
       assert to_string(rendered_log["address"]) == @log_address_hash_string
       assert rendered_log["data"] == log.compressed_data
+      assert rendered_log["blockHash"] == transaction.block_hash
+      assert rendered_log["transactionHash"] == transaction.hash
 
       assert Enum.map(rendered_log["topics"], &to_string/1) == [
                @first_topic_hex_string,
@@ -291,6 +293,28 @@ defmodule Explorer.EthRPCTest do
                @third_topic_hex_string,
                @fourth_topic_hex_string
              ]
+    end
+
+    test "renders no logs for a transaction of a block that lost consensus" do
+      non_consensus_block = insert(:block)
+
+      non_consensus_transaction =
+        :transaction
+        |> insert()
+        |> with_block(non_consensus_block, index: 0, block_consensus: false)
+
+      non_consensus_block |> change(consensus: false) |> Repo.update!()
+
+      # the consensus transaction takes the position kept by the non-consensus one
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(insert(:block, number: non_consensus_block.number), index: 0)
+
+      insert(:log, transaction: transaction, block: transaction.block, block_number: transaction.block_number)
+
+      assert {:ok, %{"logs" => []}} = EthRPC.eth_get_transaction_receipt(to_string(non_consensus_transaction.hash))
+      assert {:ok, %{"logs" => [_log]}} = EthRPC.eth_get_transaction_receipt(to_string(transaction.hash))
     end
   end
 

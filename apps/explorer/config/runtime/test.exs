@@ -84,6 +84,7 @@ for migrator <- [
       Explorer.Migrator.SanitizeErc1155TokenBalancesWithoutTokenIds,
       Explorer.Migrator.SanitizeEip7708TokenTransfers,
       Explorer.Migrator.SanitizeErc404Tokens,
+      Explorer.Migrator.BackfillERC8167ProxyImplementations,
       Explorer.Migrator.MergeAdjacentMissingBlockRanges,
       Explorer.Migrator.UnescapeQuotesInTokens,
       Explorer.Migrator.UnescapeAmpersandsInTokens,
@@ -170,7 +171,8 @@ for migrator <- [
       Explorer.Migrator.HeavyDbIndexOperation.RemoveArbitrumBatchL2BlocksConfirmationId,
       Explorer.Migrator.HeavyDbIndexOperation.VacuumTokenTransfersAfterEip7708Sanitizing,
       Explorer.Migrator.HeavyDbIndexOperation.ReindexTokenTransfersTokenContractAddressHashBlockNumberDescLogIndexDescIndex,
-      Explorer.Migrator.HeavyDbIndexOperation.ReindexTokenTransfersTokenContractAddressHashTokenIdsIndex
+      Explorer.Migrator.HeavyDbIndexOperation.ReindexTokenTransfersTokenContractAddressHashTokenIdsIndex,
+      Explorer.Migrator.HeavyDbIndexOperation.RemoveLogsObsoleteColumns
     ] do
   config :explorer, migrator, enabled: false
 end

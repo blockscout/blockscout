@@ -19,7 +19,6 @@ defmodule Explorer.Chain.Transaction.Schema do
     Data,
     Hash,
     InternalTransaction,
-    Log,
     PendingTransactionOperation,
     SignedAuthorization,
     TokenTransfer,
@@ -270,8 +269,6 @@ defmodule Explorer.Chain.Transaction.Schema do
           type: Hash.Address
         )
 
-        has_many(:logs, Log, foreign_key: :transaction_hash, references: :hash)
-
         has_many(:token_transfers, TokenTransfer, foreign_key: :transaction_hash, references: :hash)
 
         belongs_to(
@@ -498,7 +495,6 @@ defmodule Explorer.Chain.Transaction do
      | `:error` | Don't Care                       | Non-Empty  | Don't Care      | When `internal_transactions` are indexed. | Fetched                 | A contract call that failed.                                                                        |
      | `nil`    | Don't Care                       | Don't Care | Don't Care      | When `internal_transactions` are indexed. | Depends                 | A pending post-Byzantium transaction will only know its status from receipt.                        |
      | `nil`    | Don't Care                       | Don't Care | Don't Care      | When `internal_transactions` are indexed. | Fetched                 | A pre-Byzantium transaction requires internal transactions to determine status.                     |
-   * `logs` - events that occurred while mining the `transaction`.
    * `nonce` - the number of transaction made by the sender prior to this one
    * `r` - the R field of the signature. The (r, s) is the normal output of an ECDSA signature, where r is computed as
        the X coordinate of a point R, modulo the curve order n.
@@ -1550,6 +1546,38 @@ defmodule Explorer.Chain.Transaction do
     |> Repo.stream_reduce(initial, reducer)
   end
 
+  @op_stack_post_exec_type 0x7D
+
+  @doc """
+  Returns true if the transaction is an OP Stack post-exec transaction.
+
+  Such transactions have no recipient, but they are not executed and never create a contract.
+  """
+  @spec op_stack_post_exec_transaction?(__MODULE__.t()) :: boolean()
+  def op_stack_post_exec_transaction?(%__MODULE__{type: type}) do
+    type == @op_stack_post_exec_type and Application.get_env(:explorer, :chain_type) == :optimism
+  end
+
+  @doc """
+  Builds a dynamic condition matching contract creation transactions.
+
+  The transaction must be the first binding of the query. OP Stack post-exec transactions are excluded, see
+  `op_stack_post_exec_transaction?/1`.
+  """
+  @spec contract_creation_dynamic() :: Ecto.Query.dynamic_expr()
+  def contract_creation_dynamic do
+    if Application.get_env(:explorer, :chain_type) == :optimism do
+      # `type` is nullable, so a plain `!=` would drop transactions without a type
+      dynamic(
+        [transaction],
+        is_nil(transaction.to_address_hash) and
+          (is_nil(transaction.type) or transaction.type != @op_stack_post_exec_type)
+      )
+    else
+      dynamic([transaction], is_nil(transaction.to_address_hash))
+    end
+  end
+
   @doc """
   Returns true if the transaction is a Rootstock REMASC transaction.
   """
@@ -2383,16 +2411,28 @@ defmodule Explorer.Chain.Transaction do
   """
   @spec where_transactions_to_from(Hash.Address.t()) :: any()
   def where_transactions_to_from(address_hash) do
+    if only_incoming_transactions?(address_hash) do
+      dynamic([transaction], transaction.to_address_hash == ^address_hash)
+    else
+      dynamic(
+        [transaction],
+        transaction.from_address_hash == ^address_hash or transaction.to_address_hash == ^address_hash
+      )
+    end
+  end
+
+  @doc """
+  Checks whether only incoming transactions are expected for the address, i.e. it is a smart contract.
+  EOAs with code (EIP-7702) are treated as regular EOAs.
+  """
+  @spec only_incoming_transactions?(Hash.Address.t()) :: boolean()
+  def only_incoming_transactions?(address_hash) do
     with {:ok, address} <- Chain.hash_to_address(address_hash),
          true <- Address.smart_contract?(address),
          false <- Address.eoa_with_code?(address) do
-      dynamic([transaction], transaction.to_address_hash == ^address_hash)
+      true
     else
-      _ ->
-        dynamic(
-          [transaction],
-          transaction.from_address_hash == ^address_hash or transaction.to_address_hash == ^address_hash
-        )
+      _ -> false
     end
   end
 
@@ -2977,7 +3017,7 @@ defmodule Explorer.Chain.Transaction do
   defp apply_filter_by_type_to_transactions_inner(dynamic_query, _, query), do: {dynamic_query, query}
 
   defp filter_contract_creation_dynamic(dynamic) do
-    dynamic([transaction], ^dynamic or is_nil(transaction.to_address_hash))
+    dynamic([transaction], ^dynamic or ^contract_creation_dynamic())
   end
 
   defp filter_transaction_dynamic(dynamic) do

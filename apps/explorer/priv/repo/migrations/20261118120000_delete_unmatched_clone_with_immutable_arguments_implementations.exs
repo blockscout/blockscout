@@ -34,6 +34,12 @@ defmodule Explorer.Repo.Migrations.DeleteUnmatchedCloneWithImmutableArgumentsImp
           substring(address.contract_code FROM 1 FOR 10) = '\x363d3d373d3d3d363d73'::bytea
           AND substring(address.contract_code FROM 31 FOR 13) = '\x5af43d3d93803e602a57fd5bf3'::bytea
         )
+        -- OpenZeppelin variant: the EIP-1167 runtime code followed by at least one byte of immutable arguments
+        OR (
+          substring(address.contract_code FROM 1 FOR 10) = '\x363d3d373d3d3d363d73'::bytea
+          AND substring(address.contract_code FROM 31 FOR 15) = '\x5af43d82803e903d91602b57fd5bf3'::bytea
+          AND length(address.contract_code) > 45
+        )
       ) IS NOT TRUE
     """)
   end

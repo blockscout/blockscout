@@ -17,7 +17,7 @@ defmodule Explorer.Chain.CsvExport.Token.Transfers do
   alias Explorer.Chain.Block.Reader.General, as: BlockReaderGeneral
   alias Explorer.Chain.CsvExport.{AsyncHelper, Helper}
   alias Explorer.Chain.Token.UIMultiplierChange
-  alias Explorer.{PagingOptions, Repo}
+  alias Explorer.Repo
 
   @doc """
   Exports token transfers for a specific token to CSV format within the given time period.
@@ -29,10 +29,8 @@ defmodule Explorer.Chain.CsvExport.Token.Transfers do
 
     {:ok, token} = Chain.token_from_address_hash(token_address_hash, api?: true)
 
-    paging_options = %PagingOptions{Helper.paging_options() | asc_order: true}
-
     token_address_hash
-    |> fetch_all_token_transfers(from_block, to_block, paging_options)
+    |> fetch_all_token_transfers(from_block, to_block, Helper.paging_options())
     |> with_ui_multipliers(token)
     |> to_csv_format(token)
     |> Helper.dump_to_stream()
@@ -50,8 +48,9 @@ defmodule Explorer.Chain.CsvExport.Token.Transfers do
   defp fetch_all_token_transfers(token_address_hash, from_block, to_block, paging_options) do
     token_address_hash
     |> token_transfers_query(from_block, to_block)
-    |> order_by([tt], asc: tt.block_number, asc: tt.log_index)
-    |> TokenTransfer.page_token_transfer(paging_options)
+    # newest first, so that an export cut by the limit keeps the latest
+    # transfers of the period, same as transactions and logs exports
+    |> order_by([tt], desc: tt.block_number, desc: tt.log_index)
     |> limit(^paging_options.page_size)
     |> preload(^DenormalizationHelper.extend_transaction_preload([:transaction]))
     |> Repo.replica().all(timeout: AsyncHelper.db_timeout())
