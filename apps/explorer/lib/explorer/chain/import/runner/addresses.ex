@@ -54,6 +54,10 @@ defmodule Explorer.Chain.Import.Runner.Addresses do
 
     update_transactions_options = %{timeout: transactions_timeout, timestamps: timestamps}
 
+    # Bind only what the Multi closures need: `options` carries every runner's raw params,
+    # and capturing it copies all of them into each import task.
+    fields_to_update = options[option_key()][:fields_to_update]
+
     changes_list_with_defaults =
       Enum.map(changes_list, fn change ->
         Enum.reduce(@row_defaults, change, fn {default_key, default_value}, acc ->
@@ -74,7 +78,7 @@ defmodule Explorer.Chain.Import.Runner.Addresses do
     multi
     |> Multi.run(:filter_addresses, fn repo, _ ->
       Instrumenter.block_import_stage_runner(
-        fn -> filter_addresses(repo, ordered_changes_list, options[option_key()][:fields_to_update]) end,
+        fn -> filter_addresses(repo, ordered_changes_list, fields_to_update) end,
         :addresses,
         :addresses,
         :filter_addresses
@@ -88,14 +92,10 @@ defmodule Explorer.Chain.Import.Runner.Addresses do
         :addresses
       )
     end)
-    |> Multi.run(:created_address_code_indexed_at_transactions, fn repo,
-                                                                   %{
-                                                                     addresses: addresses,
-                                                                     filter_addresses: {_, existing_addresses_map}
-                                                                   }
+    |> Multi.run(:created_address_code_indexed_at_transactions, fn repo, %{addresses: addresses}
                                                                    when is_list(addresses) ->
       Instrumenter.block_import_stage_runner(
-        fn -> update_transactions(repo, addresses, existing_addresses_map, update_transactions_options) end,
+        fn -> update_transactions(repo, changes_list, update_transactions_options) end,
         :addresses,
         :addresses,
         :created_address_code_indexed_at_transactions
@@ -251,14 +251,19 @@ defmodule Explorer.Chain.Import.Runner.Addresses do
     )
   end
 
-  defp update_transactions(repo, addresses, existing_addresses_map, %{timeout: timeout, timestamps: timestamps}) do
+  # Marks contract creation transactions as having their created contract code
+  # indexed.
+  #
+  # The set of addresses is taken from the incoming params rather than from the
+  # rows changed by the upsert: when the address already has the same code (set
+  # by another import path, or the transaction was re-imported and lost its
+  # mark), the upsert changes nothing, but the transaction still has to be
+  # marked. Otherwise `Indexer.Fetcher.ContractCode` picks it up again on every
+  # init and re-fetches the code forever.
+  defp update_transactions(repo, changes_list, %{timeout: timeout, timestamps: timestamps}) do
     ordered_created_contract_hashes =
-      addresses
-      |> Enum.filter(fn address ->
-        existing_address = existing_addresses_map[address.hash]
-
-        not is_nil(address.contract_code) and (is_nil(existing_address) or is_nil(existing_address.contract_code))
-      end)
+      changes_list
+      |> Enum.reject(&is_nil(Map.get(&1, :contract_code)))
       |> MapSet.new(& &1.hash)
       |> Enum.sort()
 
@@ -267,7 +272,9 @@ defmodule Explorer.Chain.Import.Runner.Addresses do
     else
       query =
         from(t in Transaction,
-          where: t.created_contract_address_hash in ^ordered_created_contract_hashes,
+          where:
+            t.created_contract_address_hash in ^ordered_created_contract_hashes and
+              is_nil(t.created_contract_code_indexed_at),
           # Enforce Transaction ShareLocks order (see docs: sharelocks.md)
           order_by: t.hash,
           lock: "FOR NO KEY UPDATE"

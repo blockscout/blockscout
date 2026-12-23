@@ -13,6 +13,37 @@ defmodule EthereumJSONRPCTest do
 
   @moduletag :capture_log
 
+  describe "quantity_to_integer/1" do
+    test "converts a hex quantity" do
+      assert quantity_to_integer("0x1b4") == 436
+    end
+
+    test "passes an integer through" do
+      assert quantity_to_integer(436) == 436
+    end
+
+    test "converts a decimal string" do
+      assert quantity_to_integer("436") == 436
+    end
+
+    # import paths rely on the raise to requeue instead of importing nil values
+    test "raises on an empty 0x quantity" do
+      assert_raise ArgumentError, fn -> quantity_to_integer("0x") end
+    end
+
+    test "raises on a non-hex payload" do
+      assert_raise ArgumentError, fn -> quantity_to_integer("0xzz") end
+    end
+
+    test "raises on a partially-hex payload" do
+      assert_raise ArgumentError, fn -> quantity_to_integer("0x1b4zz") end
+    end
+
+    test "returns nil for a non-quantity term" do
+      assert quantity_to_integer(nil) == nil
+    end
+  end
+
   describe "fetch_balances/1" do
     test "with all valid hash_data returns {:ok, addresses_params}", %{
       json_rpc_named_arguments: json_rpc_named_arguments
@@ -1108,6 +1139,59 @@ defmodule EthereumJSONRPCSyncTest do
                     }
                   ]
                 }}
+    end
+  end
+
+  describe "contract_failure?/1" do
+    test "recognises a revert and running out of gas" do
+      assert EthereumJSONRPC.contract_failure?({:error, "execution reverted"})
+      assert EthereumJSONRPC.contract_failure?({:error, "(-32000) execution reverted: not owner"})
+      assert EthereumJSONRPC.contract_failure?({:error, "Execution reverted"})
+      assert EthereumJSONRPC.contract_failure?({:error, "out of gas: gas required exceeds allowance (50000000)"})
+      assert EthereumJSONRPC.contract_failure?(%{error: "execution reverted"})
+    end
+
+    test "recognises an EVM halt on broken bytecode however the node words it" do
+      # reth
+      assert EthereumJSONRPC.contract_failure?({:error, "(-32003) EVM error: StackUnderflow"})
+      assert EthereumJSONRPC.contract_failure?({:error, "EVM error: InvalidJump"})
+      # Geth / Erigon
+      assert EthereumJSONRPC.contract_failure?({:error, "(-32000) stack underflow (1 <=> 2)"})
+      assert EthereumJSONRPC.contract_failure?({:error, "invalid opcode: opcode 0xfe not defined"})
+      assert EthereumJSONRPC.contract_failure?({:error, "invalid jump destination"})
+      assert EthereumJSONRPC.contract_failure?({:error, "stack limit reached 1024 (1023)"})
+      # Nethermind
+      assert EthereumJSONRPC.contract_failure?({:error, "VM execution error."})
+    end
+
+    test "recognises a failure reported inside an error map" do
+      assert EthereumJSONRPC.contract_failure?({:error, %{code: -32003, message: "EVM error: StackUnderflow"}})
+
+      assert EthereumJSONRPC.contract_failure?(
+               {:error, %{code: -32015, data: "Reverted 0x", message: "Execution reverted"}}
+             )
+
+      assert EthereumJSONRPC.contract_failure?({:error, %{data: "execution reverted"}})
+      assert EthereumJSONRPC.contract_failure?({:error, :unable_to_decode})
+      assert EthereumJSONRPC.contract_failure?(%{error: :unable_to_decode})
+    end
+
+    test "does not treat a node or transport error as a contract failure" do
+      refute EthereumJSONRPC.contract_failure?({:error, "network error"})
+      refute EthereumJSONRPC.contract_failure?({:error, "(-32005) rate limit exceeded"})
+      refute EthereumJSONRPC.contract_failure?({:error, "(-32000) header not found"})
+      refute EthereumJSONRPC.contract_failure?({:error, %{code: -32603, message: "internal error"}})
+      refute EthereumJSONRPC.contract_failure?({:error, :timeout})
+      # a struct (no `Access`) must not raise
+      decode_error =
+        try do
+          JSON.decode!("<html>")
+        rescue
+          error in JSON.DecodeError -> error
+        end
+
+      refute EthereumJSONRPC.contract_failure?({:error, decode_error})
+      refute EthereumJSONRPC.contract_failure?(:ok)
     end
   end
 end

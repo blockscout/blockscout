@@ -5,7 +5,7 @@ defmodule Explorer.MicroserviceInterfaces.Metadata do
   """
 
   alias Explorer.Chain
-  alias Explorer.Chain.{Address.MetadataPreloader, Token.Instance, Transaction}
+  alias Explorer.Chain.{Address.MetadataPreloader, Transaction}
   alias Explorer.MicroserviceInterfaces.HttpClient
   alias Explorer.Utility.Microservice
 
@@ -186,14 +186,6 @@ defmodule Explorer.MicroserviceInterfaces.Metadata do
   @spec maybe_preload_metadata_to_transaction(Transaction.t()) :: Transaction.t()
   def maybe_preload_metadata_to_transaction(transaction) do
     maybe_preload_meta(transaction, __MODULE__, &MetadataPreloader.preload_metadata_to_transaction/1)
-  end
-
-  @doc """
-  Preloads metadata to NFT instance if Metadata microservice is enabled
-  """
-  @spec maybe_preload_metadata_to_instance(Instance.t()) :: Instance.t()
-  def maybe_preload_metadata_to_instance(instance) do
-    maybe_preload_meta(instance, __MODULE__, &MetadataPreloader.preload_metadata_to_instance/1)
   end
 
   defp decode_meta({:ok, %{"addresses" => addresses} = result}) do

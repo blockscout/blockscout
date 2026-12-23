@@ -127,6 +127,7 @@ defmodule Indexer.Fetcher.Optimism.DisputeGame do
     time_before = Timex.now()
 
     update_respected_game_type(optimism_portal, json_rpc_named_arguments)
+    update_respected_game_type_updated_at(optimism_portal, json_rpc_named_arguments)
 
     chunks_number = ceil((end_index - start_index + 1) / @games_range_size)
     chunk_range = Range.new(0, max(chunks_number - 1, 0), 1)
@@ -213,6 +214,32 @@ defmodule Indexer.Fetcher.Optimism.DisputeGame do
     )
   end
 
+  # Reads the retirement timestamp from the `respectedGameTypeUpdatedAt()` public getter of the OptimismPortal
+  # contract and stores it in the constants table. The proofs submitted at this timestamp or before it are
+  # not accepted by the contract anymore (see `Explorer.Chain.Optimism.Withdrawal.status/3`).
+  #
+  # Unlike the other constants, a failed read doesn't stop the fetcher: the previously stored value (if any)
+  # is kept, and the read is repeated on the next iteration.
+  defp update_respected_game_type_updated_at(optimism_portal, json_rpc_named_arguments) do
+    req = Contract.eth_call_request("0x4fd0434c", optimism_portal, 0, nil, nil)
+    error_message = &"Cannot get respectedGameTypeUpdatedAt() from OptimismPortal contract. Error: #{inspect(&1)}"
+
+    case IndexerHelper.repeated_call(&json_rpc/2, [req, json_rpc_named_arguments], error_message, 1) do
+      {:ok, "0x"} ->
+        # the getter is not supported by the contract
+        Logger.error(error_message.("empty response"))
+
+      {:ok, value} ->
+        Constants.set_constant_value(
+          Withdrawal.respected_game_type_updated_at_constant(),
+          Integer.to_string(quantity_to_integer(value))
+        )
+
+      _ ->
+        :ok
+    end
+  end
+
   defp update_game_statuses(json_rpc_named_arguments) do
     query =
       from(
@@ -296,9 +323,19 @@ defmodule Indexer.Fetcher.Optimism.DisputeGame do
     req = Contract.eth_call_request("0x4d1975b4", dispute_game_factory, 0, nil, nil)
     error_message = &"Cannot fetch game count from the DisputeGameFactory contract. Error: #{inspect(&1)}"
 
-    case IndexerHelper.repeated_call(&json_rpc/2, [req, json_rpc_named_arguments], error_message, retries) do
+    case IndexerHelper.repeated_call(&call_game_count/2, [req, json_rpc_named_arguments], error_message, retries) do
       {:ok, count} -> quantity_to_integer(count)
       _ -> nil
+    end
+  end
+
+  # Calls the gameCount() public getter. An empty response means that the RPC node sees no contract
+  # at the address (or the contract doesn't have the getter). That can be transient (e.g. the node
+  # is not synced yet), so it is returned as an error to be retried like any other failed call.
+  defp call_game_count(req, json_rpc_named_arguments) do
+    case json_rpc(req, json_rpc_named_arguments) do
+      {:ok, "0x"} -> {:error, "empty response"}
+      result -> result
     end
   end
 

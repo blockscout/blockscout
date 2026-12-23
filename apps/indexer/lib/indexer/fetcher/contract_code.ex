@@ -21,10 +21,8 @@ defmodule Indexer.Fetcher.ContractCode do
   alias Explorer.Chain
   alias Explorer.Chain.{Address, Block, Hash, Transaction}
   alias Explorer.Chain.Cache.{Accounts, BlockNumber}
-  alias Explorer.Chain.Zilliqa.Helper, as: ZilliqaHelper
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Fetcher.CoinBalance.Helper, as: CoinBalanceHelper
-  alias Indexer.Fetcher.Zilliqa.ScillaSmartContracts, as: ZilliqaScillaSmartContractsFetcher
   alias Indexer.Transform.Addresses
 
   @transaction_fields ~w(block_number created_contract_address_hash hash type status)a
@@ -62,18 +60,22 @@ defmodule Indexer.Fetcher.ContractCode do
 
   @spec async_fetch([Transaction.t()], boolean(), integer()) :: :ok
   def async_fetch(transactions, realtime?, timeout \\ 5000) when is_list(transactions) do
-    transaction_fields =
-      transactions
-      |> Enum.filter(&transaction_with_unfetched_created_contract_code?(&1))
-      |> Enum.map(&Map.take(&1, @transaction_fields))
-      |> Enum.uniq()
+    if __MODULE__.Supervisor.disabled?() do
+      :ok
+    else
+      transaction_fields =
+        transactions
+        |> Enum.filter(&transaction_with_unfetched_created_contract_code?(&1))
+        |> Enum.map(&Map.take(&1, @transaction_fields))
+        |> Enum.uniq()
 
-    BufferedTask.buffer(
-      __MODULE__,
-      transaction_fields,
-      realtime?,
-      timeout
-    )
+      BufferedTask.buffer(
+        __MODULE__,
+        transaction_fields,
+        realtime?,
+        timeout
+      )
+    end
   end
 
   @doc false
@@ -82,7 +84,7 @@ defmodule Indexer.Fetcher.ContractCode do
 
     if !state do
       raise ArgumentError,
-            ":json_rpc_named_arguments must be provided to `#{__MODULE__}.child_spec " <>
+            ":json_rpc_named_arguments must be provided to '#{__MODULE__}.child_spec' " <>
               "to allow for json_rpc calls when running."
     end
 
@@ -163,8 +165,7 @@ defmodule Indexer.Fetcher.ContractCode do
            fetch_balances(succeeded, json_rpc_named_arguments),
          all_addresses_params =
            Addresses.merge_addresses(succeeded_addresses_params ++ balance_addresses_params) ++ failed_addresses_params,
-         {:ok, addresses} <- import_addresses(all_addresses_params) do
-      zilliqa_verify_scilla_contracts(succeeded, addresses)
+         {:ok, _addresses} <- import_addresses(all_addresses_params) do
       :ok
     else
       {:error, reason} ->
@@ -285,20 +286,5 @@ defmodule Indexer.Fetcher.ContractCode do
 
         {:error, reason}
     end
-  end
-
-  # Filters and verifies Scilla smart contracts for Zilliqa. Contracts are
-  # identified from transaction attributes and matched with provided addresses,
-  # then processed asynchronously in the separate fetcher.
-  @spec zilliqa_verify_scilla_contracts([entry()], [Address.t()]) :: :ok
-  defp zilliqa_verify_scilla_contracts(entries, addresses) do
-    zilliqa_contract_address_hashes =
-      entries
-      |> Enum.filter(&(ZilliqaHelper.scilla_transaction?(&1.type) and &1.status == :ok))
-      |> MapSet.new(& &1.created_contract_address_hash)
-
-    addresses
-    |> Enum.filter(&MapSet.member?(zilliqa_contract_address_hashes, &1.hash))
-    |> ZilliqaScillaSmartContractsFetcher.async_fetch(true)
   end
 end

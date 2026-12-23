@@ -150,8 +150,18 @@ defmodule EthereumJSONRPC.WebSocket.WebSocketClient do
     end
   end
 
-  def handle_ping({:ping, ""}, state) do
-    {:reply, {:pong, ""}, state}
+  # WebSockex passes a ping without payload as `:ping`, not `{:ping, ""}`.
+  # go-ethereum sends such pings on a connection that has been idle for 60 s.
+  def handle_ping(:ping, state) do
+    {:reply, :pong, state}
+  end
+
+  def handle_ping({:ping, payload}, state) do
+    {:reply, {:pong, payload}, state}
+  end
+
+  def handle_pong(:pong, state) do
+    {:ok, state}
   end
 
   def handle_pong({:pong, _}, state) do

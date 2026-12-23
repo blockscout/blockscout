@@ -1115,5 +1115,165 @@ defmodule Explorer.Etherscan.LogsTest do
       assert found_log.block_number == consensus_log.block_number
       assert found_log.index == consensus_log.index
     end
+
+    test "with address skips a full page of non-consensus logs and still returns later consensus logs" do
+      contract_address = insert(:contract_address)
+
+      non_consensus_block = insert(:block)
+      consensus_block = insert(:block, number: non_consensus_block.number + 1)
+
+      non_consensus_transaction =
+        :transaction
+        |> insert(to_address: contract_address)
+        |> with_block(non_consensus_block)
+
+      consensus_transaction =
+        :transaction
+        |> insert(to_address: contract_address)
+        |> with_block(consensus_block)
+
+      for i <- 1..1_000 do
+        insert(:log,
+          address: contract_address,
+          transaction: non_consensus_transaction,
+          block: non_consensus_block,
+          block_number: non_consensus_block.number,
+          index: i
+        )
+      end
+
+      consensus_log =
+        insert(:log,
+          address: contract_address,
+          transaction: consensus_transaction,
+          block: consensus_block,
+          block_number: consensus_block.number,
+          index: 1
+        )
+
+      # The factory only attaches transactions to consensus blocks, so the
+      # reorg is simulated after the fact.
+      Repo.update_all(from(b in Block, where: b.hash == ^non_consensus_block.hash), set: [consensus: false])
+
+      Repo.update_all(from(t in Transaction, where: t.hash == ^non_consensus_transaction.hash),
+        set: [block_consensus: false]
+      )
+
+      filter = %{
+        from_block: non_consensus_block.number,
+        to_block: consensus_block.number,
+        address_hash: contract_address.hash
+      }
+
+      [found_log] = Logs.list_logs(filter)
+
+      assert found_log.block_number == consensus_log.block_number
+      assert found_log.index == consensus_log.index
+    end
+
+    test "with address and topic{x}s matches string and hash topics" do
+      set_transactions_denormalization_finished()
+
+      contract_address = insert(:contract_address)
+
+      transaction =
+        %Transaction{block: block} =
+        :transaction
+        |> insert(to_address: contract_address)
+        |> with_block()
+
+      first_topic = topic(@first_topic_hex_string_1)
+      third_topic = topic(@third_topic_hex_string_1)
+      other_third_topic = topic(@third_topic_hex_string_2)
+
+      insert_log = fn attrs ->
+        insert(
+          :log,
+          Keyword.merge(
+            [
+              address: contract_address,
+              transaction: transaction,
+              block: block,
+              block_number: block.number,
+              first_topic: first_topic,
+              third_topic: third_topic
+            ],
+            attrs
+          )
+        )
+      end
+
+      insert_log.(index: 1)
+      insert_log.(third_topic: other_third_topic, index: 2)
+      insert_log.(index: 3)
+
+      filter = %{
+        from_block: block.number,
+        to_block: block.number,
+        address_hash: contract_address.hash,
+        first_topic: @first_topic_hex_string_1,
+        third_topic: @third_topic_hex_string_1,
+        topic0_2_opr: "and"
+      }
+
+      # topics come as strings from the `getLogs` and `eth_getLogs` filters
+      assert filter |> Logs.list_logs() |> Enum.map(& &1.index) == [1, 3]
+
+      assert %{filter | first_topic: first_topic, third_topic: third_topic}
+             |> Logs.list_logs()
+             |> Enum.map(& &1.index) == [1, 3]
+
+      assert %{filter | third_topic: [@third_topic_hex_string_1, @third_topic_hex_string_3]}
+             |> Logs.list_logs()
+             |> Enum.map(& &1.index) == [1, 3]
+
+      found_logs = Logs.list_logs(filter)
+
+      assert Enum.all?(found_logs, &(&1.address_hash == contract_address.hash))
+      assert Enum.all?(found_logs, &(&1.first_topic == first_topic))
+      assert Enum.all?(found_logs, &(&1.third_topic == third_topic))
+      assert Enum.all?(found_logs, &(&1.transaction_hash == transaction.hash))
+      assert Enum.all?(found_logs, &(&1.block_number == block.number))
+    end
+
+    test "with address skips a log whose transaction is now in another block" do
+      contract_address = insert(:contract_address)
+
+      block = insert(:block)
+      lost_block = insert(:block, number: block.number - 1, consensus: false)
+
+      transaction =
+        :transaction
+        |> insert(to_address: contract_address)
+        |> with_block(block)
+
+      # a log left from a block that lost consensus, whose transaction is
+      # included again in the next block, and the log of that block
+      for {log_block, index} <- [{lost_block, 1}, {block, 2}] do
+        insert(:log,
+          address: contract_address,
+          transaction: transaction,
+          block: log_block,
+          block_number: log_block.number,
+          index: index
+        )
+      end
+
+      filter = %{from_block: lost_block.number, to_block: block.number, address_hash: contract_address.hash}
+
+      assert [%{index: 2, block_number: block_number, block_hash: block_hash}] = Logs.list_logs(filter)
+      assert block_number == block.number
+      assert block_hash == block.hash
+    end
+  end
+
+  defp set_transactions_denormalization_finished do
+    initial_finished? = BackgroundMigrations.get_transactions_denormalization_finished()
+
+    BackgroundMigrations.set_transactions_denormalization_finished(true)
+
+    on_exit(fn ->
+      BackgroundMigrations.set_transactions_denormalization_finished(initial_finished?)
+    end)
   end
 end

@@ -7,7 +7,6 @@ defmodule BlockScoutWeb.API.RPC.AddressController do
   alias BlockScoutWeb.Chain, as: BlockScoutWebChain
   alias Explorer.{Chain, Etherscan}
   alias Explorer.Chain.{Address, PendingOperationsHelper, Wei}
-  alias Explorer.Chain.Cache.BlockNumber
   alias Explorer.Etherscan.{Addresses, Blocks}
   alias Explorer.Helper, as: ExplorerHelper
   alias Indexer.Fetcher.OnDemand.CoinBalance, as: CoinBalanceOnDemand
@@ -186,13 +185,13 @@ defmodule BlockScoutWeb.API.RPC.AddressController do
 
   @block_range_not_yet_processed_message "Some internal transactions within this block range have not yet been processed"
 
+  @startblock_required_message "startblock is required for sort=asc when internal transactions are traced on the node"
+
   def txlistinternal(conn, params, address_param, :address) do
     with {:params, {:ok, options}} <- {:params, optional_params(params)},
          {:format, {:ok, address_hash}} <- to_address_hash(address_param),
-         {:address, :ok} <- {:address, Address.check_address_exists(address_hash, @api_true)},
-         {{:ok, internal_transactions}, _, _} <-
-           {list_internal_transactions(address_hash, options), options[:startblock], options[:endblock]} do
-      render_internal_transactions(conn, internal_transactions, options[:startblock], options[:endblock])
+         {:address, :ok} <- {:address, Address.check_address_exists(address_hash, @api_true)} do
+      render_listed_internal_transactions(conn, list_internal_transactions(address_hash, options), options)
     else
       {:format, :error} ->
         render(conn, :error, error: @invalid_address_message)
@@ -202,25 +201,59 @@ defmodule BlockScoutWeb.API.RPC.AddressController do
 
       {:params, {:error, :results_window_too_large}} ->
         render(conn, :error, error: @results_window_too_large_message, data: nil)
-
-      {{:error, :not_found}, start_block_number, end_block_number} ->
-        render_internal_transactions(conn, [], start_block_number, end_block_number)
     end
   end
 
   def txlistinternal(conn, params, :no_param) do
-    with {:ok, options} <- optional_params(params),
-         {{:ok, internal_transactions}, _, _} <-
-           {list_internal_transactions(:all, options), options[:startblock], options[:endblock]} do
-      render_internal_transactions(conn, internal_transactions, options[:startblock], options[:endblock])
-    else
+    case optional_params(params) do
+      {:ok, options} ->
+        render_listed_internal_transactions(conn, list_internal_transactions(:all, options), options)
+
       {:error, :results_window_too_large} ->
         render(conn, :error, error: @results_window_too_large_message, data: nil)
-
-      {{:error, :not_found}, start_block_number, end_block_number} ->
-        render_internal_transactions(conn, [], start_block_number, end_block_number)
     end
   end
+
+  defp render_listed_internal_transactions(conn, {:ok, internal_transactions}, options),
+    do: render_internal_transactions(conn, internal_transactions, options[:startblock], options[:endblock])
+
+  defp render_listed_internal_transactions(conn, {:error, :not_found}, options),
+    do: render_internal_transactions(conn, [], options[:startblock], options[:endblock])
+
+  # the node fails to trace the block, and no internal transactions are found before it
+  defp render_listed_internal_transactions(
+         conn,
+         {:error, {:internal_transactions_trace_failed, block_number}},
+         _options
+       ),
+       do:
+         render(conn, :error,
+           error: BlockScoutWebChain.internal_transactions_trace_failed_message(block_number),
+           data: nil
+         )
+
+  defp render_listed_internal_transactions(conn, {:error, :startblock_required}, _options),
+    do: render(conn, :error, error: @startblock_required_message, data: nil)
+
+  # the internal transactions are fetched from the node, and the request stopped before `next_block_number`
+  defp render_listed_internal_transactions(conn, {:incomplete, internal_transactions, next_block_number}, options) do
+    render(conn, :incomplete_internal_transactions,
+      message: not_fetched_internal_transactions_message(next_block_number, options[:order_by_direction]),
+      data: internal_transactions,
+      next_block: next_block_number
+    )
+  end
+
+  # The results of the new block range are paged from its start: with the page number kept, the first ones are skipped
+  defp not_fetched_internal_transactions_message(next_block_number, :asc),
+    do:
+      "Internal transactions of the blocks from #{next_block_number} were not fetched from the node in this request, " <>
+        "request them with startblock=#{next_block_number} and page=1"
+
+  defp not_fetched_internal_transactions_message(next_block_number, _desc),
+    do:
+      "Internal transactions of the blocks up to #{next_block_number} were not fetched from the node in this request, " <>
+        "request them with endblock=#{next_block_number} and page=1"
 
   # With an empty result the pending status is the only useful information the response
   # carries, so the strict check is kept here: pending blocks at the chain head are not
@@ -248,42 +281,18 @@ defmodule BlockScoutWeb.API.RPC.AddressController do
   end
 
   # Checks whether internal transactions of any block in the requested range are still
-  # being fetched, ignoring pending blocks at the chain head for ranges reaching the head.
-  #
-  # Internal transactions are fetched asynchronously, so on chains with a short block time
-  # the most recent blocks are practically always pending. When the requested range reaches
-  # the chain head (no `endblock`, or an `endblock` at or above the head such as the
-  # `99999999` sent by common Etherscan clients), pending blocks within the last
-  # `internal_transactions_pending_head_tolerance` blocks are therefore ignored; otherwise
-  # every such request would permanently return status `2`. An `endblock` below the head
-  # keeps the strict check, because the requested range is then really bounded and the
-  # response really is incomplete.
+  # being fetched, ignoring pending blocks at the chain head for ranges reaching the head
+  # (no `endblock`, or an `endblock` at or above the head such as the `99999999` sent by
+  # common Etherscan clients), see `PendingOperationsHelper.head_tolerant_max_block_number/1`.
   #
   # The tolerance only applies to responses that return internal transactions: an empty
   # result and the single-transaction `txlistinternal` variant keep the strict check, since
   # for them the pending status is the only information about the missing data.
   defp blocks_pending_below_head_tolerance?(start_block_number, end_block_number) do
-    PendingOperationsHelper.blocks_pending?(start_block_number, tolerated_end_block_number(end_block_number))
-  end
-
-  defp tolerated_end_block_number(end_block_number) do
-    tolerance = pending_head_tolerance()
-
-    if tolerance == 0 do
-      end_block_number
-    else
-      head_block_number = BlockNumber.get_max()
-
-      if is_nil(end_block_number) or end_block_number >= head_block_number do
-        max(head_block_number - tolerance, 0)
-      else
-        end_block_number
-      end
-    end
-  end
-
-  defp pending_head_tolerance do
-    Application.get_env(:block_scout_web, __MODULE__)[:internal_transactions_pending_head_tolerance] || 0
+    PendingOperationsHelper.blocks_pending?(
+      start_block_number,
+      PendingOperationsHelper.head_tolerant_max_block_number(end_block_number)
+    )
   end
 
   def tokentx(conn, params) do
@@ -636,8 +645,8 @@ defmodule BlockScoutWeb.API.RPC.AddressController do
 
   defp list_internal_transactions(transaction_or_address_hash_param_or_no_param, options) do
     case BlockScoutWebChain.list_internal_transactions(transaction_or_address_hash_param_or_no_param, options) do
-      [] -> {:error, :not_found}
-      internal_transactions -> {:ok, internal_transactions}
+      {:ok, []} -> {:error, :not_found}
+      result -> result
     end
   end
 

@@ -626,7 +626,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
       "base_fee_per_gas" => base_fee_per_gas,
       "priority_fee" => priority_fee_display(priority_fee_per_gas, transaction),
       "transaction_burnt_fee" => burnt_fees(transaction, base_fee_per_gas),
-      "nonce" => transaction.nonce,
+      "nonce" => if(Transaction.op_stack_post_exec_transaction?(transaction), do: nil, else: transaction.nonce),
       "position" => transaction.index,
       "revert_reason" => revert_reason,
       "raw_input" => transaction.input,
@@ -634,7 +634,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
       "token_transfers" => token_transfers(transaction.token_transfers, conn, single_transaction?),
       "token_transfers_overflow" => token_transfers_overflow(transaction.token_transfers, single_transaction?),
       "exchange_rate" => Market.get_coin_exchange_rate().fiat_value,
-      "historic_exchange_rate" => historic_exchange_rate(block_timestamp, historic_exchange_rates),
+      "historic_exchange_rate" => Helper.historic_exchange_rate(block_timestamp, historic_exchange_rates),
       "method" => Transaction.method_name(transaction, decoded_input),
       "transaction_types" => transaction_types(transaction),
       "transaction_tag" =>
@@ -915,13 +915,9 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
     transaction_types(transaction, types, :op_stack_post_exec_transaction)
   end
 
-  def transaction_types(
-        %Transaction{type: type} = transaction,
-        types,
-        :op_stack_post_exec_transaction
-      ) do
+  def transaction_types(transaction, types, :op_stack_post_exec_transaction) do
     types =
-      if chain_type() == :optimism and type == 0x7D do
+      if Transaction.op_stack_post_exec_transaction?(transaction) do
         [:op_stack_post_exec_transaction | types]
       else
         types
@@ -999,7 +995,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
         :contract_creation
       ) do
     types =
-      if is_nil(to_address_hash) do
+      if is_nil(to_address_hash) and not Transaction.op_stack_post_exec_transaction?(transaction) do
         [:contract_creation | types]
       else
         types
@@ -1134,46 +1130,9 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
   end
 
   defp historic_exchange_rates(transactions) do
-    cutoff = DateTime.shift(DateTime.utc_now(), day: -1)
-
-    dates =
-      transactions
-      |> Enum.flat_map(&historic_exchange_rate_dates(&1, cutoff))
-      |> Enum.uniq()
-
-    Market.get_coin_exchange_rates_at_dates(dates, @api_true)
-  end
-
-  defp historic_exchange_rate_dates(%Transaction{} = transaction, cutoff) do
-    transaction
-    |> block_timestamp()
-    |> historic_exchange_rate_dates(cutoff)
-  end
-
-  defp historic_exchange_rate_dates(%DateTime{} = timestamp, cutoff) do
-    if DateTime.before?(timestamp, cutoff), do: [DateTime.to_date(timestamp)], else: []
-  end
-
-  defp historic_exchange_rate_dates(_, _cutoff), do: []
-
-  defp historic_exchange_rate(block_timestamp, nil), do: historic_exchange_rate(block_timestamp)
-  defp historic_exchange_rate(nil, _historic_exchange_rates), do: nil
-
-  defp historic_exchange_rate(block_timestamp, historic_exchange_rates) do
-    historic_exchange_rates
-    |> Map.get(DateTime.to_date(block_timestamp))
-    |> case do
-      %{fiat_value: fiat_value} -> fiat_value
-      nil -> nil
-    end
-  end
-
-  defp historic_exchange_rate(nil), do: nil
-
-  defp historic_exchange_rate(block_timestamp) do
-    if DateTime.before?(block_timestamp, DateTime.shift(DateTime.utc_now(), day: -1)) do
-      Market.get_coin_exchange_rate_at_date(block_timestamp, @api_true).fiat_value
-    end
+    transactions
+    |> Enum.map(&block_timestamp/1)
+    |> Helper.historic_exchange_rates()
   end
 
   defp with_chain_type_transformations(transactions) do
@@ -1257,11 +1216,6 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
   defp do_with_chain_type_fields(result, :ethereum, transaction, _single_transaction?, _conn, _watchlist_names) do
     # credo:disable-for-next-line Credo.Check.Design.AliasUsage
     BlockScoutWeb.API.V2.EthereumView.extend_transaction_json_response(result, transaction)
-  end
-
-  defp do_with_chain_type_fields(result, :zilliqa, transaction, _single_tx?, _conn, _watchlist_names) do
-    # credo:disable-for-next-line Credo.Check.Design.AliasUsage
-    BlockScoutWeb.API.V2.ZilliqaView.extend_transaction_json_response(result, transaction)
   end
 
   defp do_with_chain_type_fields(result, _chain_type, _transaction, _single_transaction?, _conn, _watchlist_names) do

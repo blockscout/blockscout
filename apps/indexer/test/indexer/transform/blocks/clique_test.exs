@@ -40,5 +40,29 @@ defmodule Indexer.Transform.Blocks.CliqueTest do
       expected = %{@block | miner_hash: "0xfc18cbc391de84dbd87db83b20935d3e89f5dd91"}
       assert Clique.transform(@block) == expected
     end
+
+    test "keeps the header miner for post-merge proof-of-stake blocks (difficulty 0)" do
+      block = %{
+        @block
+        | difficulty: 0,
+          extra_data: "0xd883010e0c846765746888676f312e32322e34856c696e7578",
+          miner_hash: "0x1111111111111111111111111111111111111111"
+      }
+
+      assert Clique.transform(block) == block
+    end
+
+    test "handles a chain that migrated from Clique to proof-of-stake" do
+      pos_block = %{
+        @block
+        | difficulty: 0,
+          number: @block.number + 1,
+          extra_data: "0x",
+          miner_hash: "0x1111111111111111111111111111111111111111"
+      }
+
+      assert [clique_result, ^pos_block] = Enum.map([@block, pos_block], &Clique.transform/1)
+      assert clique_result.miner_hash == "0xfc18cbc391de84dbd87db83b20935d3e89f5dd91"
+    end
   end
 end

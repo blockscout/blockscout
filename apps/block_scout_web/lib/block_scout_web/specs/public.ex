@@ -36,7 +36,7 @@ defmodule BlockScoutWeb.Specs.Public do
   # todo: if new chain type is covered with OpenAPI specs
   # modify this to support proper ordering:
   # 1. default endpoints
-  # 2. chain-type specific endpoints (e.g. optimism, celo, scroll, zilliqa)
+  # 2. chain-type specific endpoints (e.g. optimism, celo, scroll, zksync)
   # 3. legacy endpoints
   case @chain_identity do
     {:optimism, :celo} ->
@@ -48,7 +48,11 @@ defmodule BlockScoutWeb.Specs.Public do
         [%Tag{name: "optimism"}]
       end
 
-    {chain_type, nil} when chain_type in [:arbitrum, :scroll, :shibarium, :stability, :zilliqa, :zksync] ->
+    {:ethereum, nil} ->
+      @chain_type_category_tags [%Tag{name: "blobs"}]
+      defp chain_type_category_tags, do: @chain_type_category_tags
+
+    {chain_type, nil} when chain_type in [:arbitrum, :blackfort, :scroll, :shibarium, :stability, :zksync] ->
       @chain_type_category_tags [%Tag{name: to_string(chain_type)}]
       defp chain_type_category_tags, do: @chain_type_category_tags
 

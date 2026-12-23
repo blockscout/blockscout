@@ -3,6 +3,8 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionControllerTest do
   use BlockScoutWeb.ConnCase
   use EthereumJSONRPC.Case, async: false
 
+  alias Explorer.Market.MarketHistory
+
   # Helper function to create complete user operation data
   defp create_user_op_data(operation_hash, block_hash, transaction_hash) do
     %{
@@ -249,5 +251,206 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionControllerTest do
 
       assert %{"message" => "Transaction Interpretation Service is disabled"} = json_response(request, 403)
     end
+  end
+
+  describe "exchange rates of user operations" do
+    setup do
+      original_aa_config = Application.get_env(:explorer, Explorer.MicroserviceInterfaces.AccountAbstraction)
+      original_tesla_adapter = Application.get_env(:tesla, :adapter)
+      Application.put_env(:tesla, :adapter, Tesla.Adapter.Mint)
+
+      aa_bypass = Bypass.open()
+
+      Application.put_env(:explorer, Explorer.MicroserviceInterfaces.AccountAbstraction,
+        enabled: true,
+        service_url: "http://localhost:#{aa_bypass.port}"
+      )
+
+      on_exit(fn ->
+        Application.put_env(:explorer, Explorer.MicroserviceInterfaces.AccountAbstraction, original_aa_config)
+        Application.put_env(:tesla, :adapter, original_tesla_adapter)
+        Bypass.down(aa_bypass)
+      end)
+
+      # The response schemas expect the addresses to be known
+      for address_hash <- [
+            "0xc9f2b9AF320D92A7c9CD67BBbF0f3055F81B6d31",
+            "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+            "0x92613ef2DF071255D6ccd554651e7e445e939A32",
+            "0x2cc0c7981D846b9F2a16276556f6e8cb52BfB633",
+            "0x47C4442562280196b54c640acD3AF9F45c981F0C"
+          ] do
+        insert(:address, hash: address_hash)
+      end
+
+      %{aa_bypass: aa_bypass}
+    end
+
+    test "user operation has the current and the historic exchange rate", %{conn: conn, aa_bypass: aa_bypass} do
+      operation_hash = "0xcfb9123a6591d9f80ded2aec7e9842c2258c8e2a0d3c88f3a38a060aa10e9869"
+      rate = insert(:market_history, date: ~D[2025-09-15], closing_price: Decimal.new("1.25"))
+
+      expect_user_op(aa_bypass, operation_hash, create_user_op_data(operation_hash, nil, nil))
+
+      response =
+        conn
+        |> get("/api/v2/proxy/account-abstraction/operations/#{operation_hash}")
+        |> json_response(200)
+
+      assert response["hash"] == operation_hash
+      assert response["historic_exchange_rate"] == Decimal.to_string(rate.closing_price)
+      assert Map.has_key?(response, "exchange_rate")
+    end
+
+    test "historic exchange rate is null for a user operation of the current date", %{conn: conn, aa_bypass: aa_bypass} do
+      operation_hash = "0xcfb9123a6591d9f80ded2aec7e9842c2258c8e2a0d3c88f3a38a060aa10e9869"
+      now = DateTime.utc_now()
+      insert(:market_history, date: DateTime.to_date(now), closing_price: Decimal.new("1.25"))
+
+      user_op =
+        operation_hash
+        |> create_user_op_data(nil, nil)
+        |> Map.put("timestamp", DateTime.to_iso8601(now))
+
+      expect_user_op(aa_bypass, operation_hash, user_op)
+
+      response =
+        conn
+        |> get("/api/v2/proxy/account-abstraction/operations/#{operation_hash}")
+        |> json_response(200)
+
+      assert Map.fetch!(response, "historic_exchange_rate") == nil
+    end
+
+    test "historic exchange rate is null for a user operation without a timestamp", %{
+      conn: conn,
+      aa_bypass: aa_bypass
+    } do
+      operation_hash = "0xcfb9123a6591d9f80ded2aec7e9842c2258c8e2a0d3c88f3a38a060aa10e9869"
+
+      user_op =
+        operation_hash
+        |> create_user_op_data(nil, nil)
+        |> Map.put("timestamp", nil)
+
+      expect_user_op(aa_bypass, operation_hash, user_op)
+
+      response =
+        conn
+        |> get("/api/v2/proxy/account-abstraction/operations/#{operation_hash}")
+        |> json_response(200)
+
+      assert Map.fetch!(response, "historic_exchange_rate") == nil
+      assert Map.has_key?(response, "exchange_rate")
+    end
+
+    test "not found response has no exchange rates", %{conn: conn, aa_bypass: aa_bypass} do
+      operation_hash = "0x" <> String.duplicate("0", 64)
+
+      Bypass.expect_once(aa_bypass, "GET", "/api/v1/userOps/#{operation_hash}", fn conn ->
+        Plug.Conn.resp(conn, 404, Utils.JSON.encode!(%{"error" => "Not found"}))
+      end)
+
+      response =
+        conn
+        |> get("/api/v2/proxy/account-abstraction/operations/#{operation_hash}")
+        |> json_response(404)
+
+      assert response == %{"error" => "Not found"}
+    end
+
+    test "user operations list has exchange rates loaded with a single query", %{conn: conn, aa_bypass: aa_bypass} do
+      first_rate = insert(:market_history, date: ~D[2025-09-15], closing_price: Decimal.new("1.25"))
+      second_rate = insert(:market_history, date: ~D[2025-09-16], closing_price: Decimal.new("2.50"))
+
+      items = [
+        create_user_op_in_list_data("0x" <> String.duplicate("1", 64), "2025-09-15T13:52:12.000000Z"),
+        create_user_op_in_list_data("0x" <> String.duplicate("2", 64), "2025-09-15T23:59:59.000000Z"),
+        create_user_op_in_list_data("0x" <> String.duplicate("3", 64), "2025-09-16T00:00:00.000000Z"),
+        create_user_op_in_list_data("0x" <> String.duplicate("4", 64), "2025-09-17T10:00:00.000000Z"),
+        create_user_op_in_list_data("0x" <> String.duplicate("5", 64), nil)
+      ]
+
+      Bypass.expect_once(aa_bypass, "GET", "/api/v1/userOps", fn conn ->
+        Plug.Conn.resp(conn, 200, Utils.JSON.encode!(%{"items" => items, "next_page_params" => nil}))
+      end)
+
+      handler_id = {__MODULE__, make_ref()}
+
+      :ok =
+        :telemetry.attach(
+          handler_id,
+          [:explorer, :repo, :query],
+          &__MODULE__.handle_market_history_query/4,
+          self()
+        )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      response =
+        conn
+        |> get("/api/v2/proxy/account-abstraction/operations")
+        |> json_response(200)
+
+      assert Enum.map(response["items"], & &1["historic_exchange_rate"]) == [
+               Decimal.to_string(first_rate.closing_price),
+               Decimal.to_string(first_rate.closing_price),
+               Decimal.to_string(second_rate.closing_price),
+               nil,
+               nil
+             ]
+
+      assert Enum.all?(response["items"], &Map.has_key?(&1, "exchange_rate"))
+
+      assert_receive :market_history_query
+      refute_receive :market_history_query
+    end
+
+    test "other account abstraction responses have no exchange rates", %{conn: conn, aa_bypass: aa_bypass} do
+      bundler = %{
+        "address" => "0x92613ef2DF071255D6ccd554651e7e445e939A32",
+        "total_bundles" => 1,
+        "total_ops" => 2
+      }
+
+      Bypass.expect_once(aa_bypass, "GET", "/api/v1/bundlers", fn conn ->
+        Plug.Conn.resp(conn, 200, Utils.JSON.encode!(%{"items" => [bundler], "next_page_params" => nil}))
+      end)
+
+      response =
+        conn
+        |> get("/api/v2/proxy/account-abstraction/bundlers")
+        |> json_response(200)
+
+      assert [item] = response["items"]
+      refute Map.has_key?(item, "exchange_rate")
+      refute Map.has_key?(item, "historic_exchange_rate")
+    end
+  end
+
+  def handle_market_history_query(_event, _measurements, metadata, test_pid) do
+    if metadata.source == MarketHistory.__schema__(:source) do
+      send(test_pid, :market_history_query)
+    end
+  end
+
+  defp expect_user_op(aa_bypass, operation_hash, user_op) do
+    Bypass.expect_once(aa_bypass, "GET", "/api/v1/userOps/#{operation_hash}", fn conn ->
+      Plug.Conn.resp(conn, 200, Utils.JSON.encode!(user_op))
+    end)
+  end
+
+  defp create_user_op_in_list_data(operation_hash, timestamp) do
+    %{
+      "hash" => operation_hash,
+      "address" => "0xc9f2b9AF320D92A7c9CD67BBbF0f3055F81B6d31",
+      "entry_point" => "0x0000000071727De22E5E9d8BAf0edAc6f37da032",
+      "entry_point_version" => "v0.7",
+      "transaction_hash" => "0xe0f96d979a2610a89a642744124e7caa087fe4771092286b763ea0d963a73fca",
+      "block_number" => "9208931",
+      "status" => true,
+      "fee" => "444912133813809",
+      "timestamp" => timestamp
+    }
   end
 end

@@ -3,8 +3,6 @@ defmodule BlockScoutWeb.Account.API.V2.UserController do
   alias Explorer.ThirdPartyIntegrations.Auth0
   use BlockScoutWeb, :controller
 
-  use Utils.RuntimeEnvHelper, chain_type: [:explorer, :chain_type]
-
   import BlockScoutWeb.Account.AuthController, only: [current_user: 1]
 
   import BlockScoutWeb.Chain,
@@ -168,23 +166,12 @@ defmodule BlockScoutWeb.Account.API.V2.UserController do
       address_hash: address_hash
     }
 
-    watchlist_params_extended =
-      if chain_type() == :zilliqa do
-        zrc2_notification_settings = Map.get(notification_settings, "ZRC-2", %{"incoming" => true, "outcoming" => true})
-
-        watchlist_params
-        |> Map.put(:watch_zrc_2_input, zrc2_notification_settings["incoming"])
-        |> Map.put(:watch_zrc_2_output, zrc2_notification_settings["outcoming"])
-      else
-        watchlist_params
-      end
-
     with {:auth, %{id: uid}} <- {:auth, current_user(conn)},
          {:identity, %Identity{} = identity} <- {:identity, Identity.find_identity(uid)},
          {:watchlist, %{watchlists: [watchlist | _]}} <-
            {:watchlist, Repo.account_repo().preload(identity, :watchlists)},
          {:ok, watchlist_address} <-
-           WatchlistAddress.create(Map.put(watchlist_params_extended, :watchlist_id, watchlist.id)) do
+           WatchlistAddress.create(Map.put(watchlist_params, :watchlist_id, watchlist.id)) do
       conn
       |> put_status(200)
       |> render(:watchlist_address, %{
@@ -231,23 +218,12 @@ defmodule BlockScoutWeb.Account.API.V2.UserController do
       address_hash: address_hash
     }
 
-    zrc2_notification_settings = Map.get(notification_settings, "ZRC-2")
-
-    watchlist_params_extended =
-      if chain_type() == :zilliqa and not is_nil(zrc2_notification_settings) do
-        watchlist_params
-        |> Map.put(:watch_zrc_2_input, zrc2_notification_settings["incoming"])
-        |> Map.put(:watch_zrc_2_output, zrc2_notification_settings["outcoming"])
-      else
-        watchlist_params
-      end
-
     with {:auth, %{id: uid}} <- {:auth, current_user(conn)},
          {:identity, %Identity{} = identity} <- {:identity, Identity.find_identity(uid)},
          {:watchlist, %{watchlists: [watchlist | _]}} <-
            {:watchlist, Repo.account_repo().preload(identity, :watchlists)},
          {:ok, watchlist_address} <-
-           WatchlistAddress.update(Map.put(watchlist_params_extended, :watchlist_id, watchlist.id)) do
+           WatchlistAddress.update(Map.put(watchlist_params, :watchlist_id, watchlist.id)) do
       conn
       |> put_status(200)
       |> render(:watchlist_address, %{

@@ -4,7 +4,7 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropUnfetchedAddressTokenBalan
   Drop the second version of the partial B-tree index on `address_token_balances`
   serving `Explorer.Chain.Address.TokenBalance.unfetched_token_balances/0`.
 
-  Its predicate lists neither ERC-8056 nor ZRC-2, so the query no longer implies
+  Its predicate does not list ERC-8056, so the query no longer implies
   it and the planner cannot use it — it only takes up space and slows writes.
 
   Waits for

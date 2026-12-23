@@ -9,7 +9,7 @@ defmodule Explorer.Etherscan.Logs do
   import Ecto.Query
 
   alias Explorer.{Chain, Repo}
-  alias Explorer.Chain.{DenormalizationHelper, Log}
+  alias Explorer.Chain.{DenormalizationHelper, Hash, Log}
 
   @base_filter %{
     from_block: nil,
@@ -28,9 +28,7 @@ defmodule Explorer.Etherscan.Logs do
   }
 
   @log_fields [
-    :data,
     :compressed_data,
-    :first_topic,
     :first_topic_id,
     :second_topic,
     :third_topic,
@@ -72,27 +70,38 @@ defmodule Explorer.Etherscan.Logs do
   @spec list_logs(map()) :: [map()]
   def list_logs(filter, paging_options \\ @default_paging_options)
 
+  # The logs of the address are ordered and limited in a single query, so it
+  # stays an ordered index scan that stops at the LIMIT. Since the LIMIT is
+  # applied there, consensus is checked before it, for the reasons given for
+  # the topic-only clause below, and the page fields are selected from the
+  # same transaction join, so each log of the page is looked up in
+  # `transactions` once.
   def list_logs(%{address_hash: address_hash} = filter, paging_options) when not is_nil(address_hash) do
     paging_options = if is_nil(paging_options), do: @default_paging_options, else: paging_options
     prepared_filter = Map.merge(@base_filter, filter)
 
     # With `union_multiple_values: true` `where_topic_match/3` may turn the
-    # query into a UNION ALL, so it must be applied last: `where/3` on a
-    # combination query would only affect its first branch.
-    logs_query =
-      Log
-      |> Log.address_match_query(address_hash)
-      |> where([log], log.block_number >= ^prepared_filter.from_block)
-      |> where([log], log.block_number <= ^prepared_filter.to_block)
-      |> page_logs(paging_options)
-      |> where_topic_match(prepared_filter, union_multiple_values: true)
-
-    logs_query
-    |> join_transaction_data()
-    |> limit(1000)
-    |> fetch_ordered()
-    |> Log.preload_block()
-    |> Log.preload_transaction([], Repo.replica())
+    # query into a UNION ALL, so it is applied last and the query is wrapped
+    # into a subquery: `where/3` and `select/3` on a combination query would
+    # only affect its first branch, and a combination can only be ordered
+    # through a subquery.
+    Log
+    |> Log.address_match_query(address_hash, api?: true)
+    |> where([log], log.block_number >= ^prepared_filter.from_block)
+    |> where([log], log.block_number <= ^prepared_filter.to_block)
+    |> join_consensus_transaction()
+    |> page_logs(paging_options)
+    |> select_page_fields(%{
+      # every log of the query belongs to the filtered address
+      address_hash: dynamic(type(^address_hash, Hash.Address)),
+      # the query is ordered by the selected block number, which is taken from
+      # the log so that an index on `logs` returns the rows in order
+      block_number: dynamic([log], log.block_number)
+    })
+    |> where_topic_match(prepared_filter, union_multiple_values: true)
+    |> Chain.wrapped_union_subquery()
+    |> order_and_limit()
+    |> fetch()
   end
 
   # Since address_hash was not present, we know that a topic filter has been
@@ -118,94 +127,103 @@ defmodule Explorer.Etherscan.Logs do
       |> where_topic_match(prepared_filter)
       |> where([log], log.block_number >= ^prepared_filter.from_block)
       |> where([log], log.block_number <= ^prepared_filter.to_block)
-      |> where_consensus()
+      |> join_consensus_transaction()
       |> page_logs(paging_options)
-      |> order_by([log], asc: log.block_number, asc: log.index)
-      |> limit(1000)
+      |> order_and_limit()
 
     logs_query
     |> join_transaction_data()
     |> fetch_ordered()
   end
 
-  # Keeps only logs whose consensus predicate matches the one applied by
-  # `join_transaction_data/1` in the current denormalization state. Logs are
-  # joined to transactions through `Log.join_transaction_query/1` in both
-  # places, so each check is a few index lookups per candidate log.
-  # `transactions.block_consensus` can diverge from `blocks.consensus` (see
+  defp order_and_limit(logs_query) do
+    logs_query
+    |> order_by([log], asc: log.block_number, asc: log.index)
+    |> limit(1000)
+  end
+
+  # Joins every log to its transaction through `Log.join_transaction_query/1`,
+  # a few index lookups per log, and keeps only consensus ones: by
+  # `transactions.block_consensus` once the transactions denormalization has
+  # finished, by `blocks.consensus` before that. `transactions.block_consensus`
+  # can diverge from `blocks.consensus` (see
   # `Explorer.Migrator.TransactionBlockConsensus`), which is why the predicate
-  # is not simply `blocks.consensus` in both states.
-  defp where_consensus(logs_query) do
+  # is not simply `blocks.consensus` in both states. The topic-only clause
+  # checks consensus inside the page subquery and again in
+  # `join_transaction_data/1` with the same join and predicate, so no row that
+  # makes it into the page is dropped by the outer join.
+  defp join_consensus_transaction(logs_query) do
+    logs_query = Log.join_transaction_query(logs_query)
+
     if DenormalizationHelper.transactions_denormalization_finished?() do
-      logs_query
-      |> Log.join_transaction_query()
-      |> where(as(:transaction).block_consensus == true)
+      where(logs_query, as(:transaction).block_consensus == true)
     else
       logs_query
-      |> Log.join_transaction_query()
       |> join(:inner, [transaction: transaction], block in assoc(transaction, :block), as: :block)
       |> where(as(:block).consensus == true)
     end
   end
 
+  # Selects the log fields and every transaction and block field that the
+  # `getLogs` and `eth_getLogs` renderers use, so the logs need no further
+  # preloads. Expects the bindings of `join_consensus_transaction/1`; the
+  # selected shape is identical in both denormalization states. `fields` adds
+  # or overrides the selected fields.
+  defp select_page_fields(query, fields) do
+    block_fields =
+      if has_named_binding?(query, :block) do
+        %{block_timestamp: dynamic(as(:block).timestamp), block_consensus: dynamic(as(:block).consensus)}
+      else
+        %{
+          block_timestamp: dynamic(as(:transaction).block_timestamp),
+          block_consensus: dynamic(as(:transaction).block_consensus)
+        }
+      end
+
+    selected_fields =
+      %{
+        gas_price: dynamic(as(:transaction).gas_price),
+        gas_used: dynamic(as(:transaction).gas_used),
+        transaction_index: dynamic(as(:transaction).index),
+        block_hash: dynamic(as(:transaction).block_hash),
+        block_number: dynamic(as(:transaction).block_number),
+        transaction_hash: dynamic(as(:transaction).hash)
+      }
+      |> Map.merge(block_fields)
+      |> Map.merge(fields)
+
+    query
+    |> select([log], map(log, ^@log_fields))
+    |> select_merge(^selected_fields)
+  end
+
   # Re-selects the joined query through an outer subquery so that fields
   # taken from the `logs` subquery are loaded with their schema types (`Hash`
-  # structs instead of raw binaries), then applies the final ordering and fills
-  # `data` and `first_topic` of logs stored with `compressed_data` and
-  # `first_topic_id` only.
+  # structs instead of raw binaries), then applies the final ordering.
   defp fetch_ordered(query) do
     query
     |> Chain.wrapped_union_subquery()
     |> order_by([log], asc: log.block_number, asc: log.index)
+    |> fetch()
+  end
+
+  # Fills `data` and `first_topic` from `compressed_data` and `first_topic_id`.
+  defp fetch(query) do
+    query
     |> Repo.replica().all()
     |> Log.prepare_data()
     |> Log.prepare_first_topic(api?: true)
   end
 
   # Wraps `logs_query` in a subquery and joins each log to its consensus
-  # transaction through `Log.join_transaction_query/1`, a few index lookups per
-  # log. The selected shape is identical in both denormalization states.
+  # transaction to select the page fields.
   defp join_transaction_data(logs_query) do
-    if DenormalizationHelper.transactions_denormalization_finished?() do
-      logs_query
-      |> subquery()
-      |> Log.join_transaction_query()
-      |> Log.join_address_mapping_query()
-      |> where(as(:transaction).block_consensus == true)
-      |> select([log], map(log, ^@log_fields))
-      |> select_merge([log], %{
-        gas_price: as(:transaction).gas_price,
-        gas_used: as(:transaction).gas_used,
-        transaction_index: as(:transaction).index,
-        block_hash: as(:transaction).block_hash,
-        block_number: as(:transaction).block_number,
-        block_timestamp: as(:transaction).block_timestamp,
-        block_consensus: as(:transaction).block_consensus,
-        transaction_hash: as(:transaction).hash,
-        address_hash: coalesce(log.address_hash, as(:address_mapping).address_hash)
-      })
-      |> order_by([log], asc: log.block_number, asc: log.index)
-    else
-      logs_query
-      |> subquery()
-      |> Log.join_transaction_query()
-      |> Log.join_address_mapping_query()
-      |> join(:inner, [l, t], block in assoc(t, :block))
-      |> where([_l, _t, _am, block], block.consensus == true)
-      |> select([log], map(log, ^@log_fields))
-      |> select_merge([log, transaction, address_mapping, block], %{
-        gas_price: transaction.gas_price,
-        gas_used: transaction.gas_used,
-        transaction_index: transaction.index,
-        block_hash: transaction.block_hash,
-        block_number: transaction.block_number,
-        block_timestamp: block.timestamp,
-        block_consensus: block.consensus,
-        transaction_hash: transaction.hash,
-        address_hash: coalesce(log.address_hash, address_mapping.address_hash)
-      })
-      |> order_by([log, _t, _am, _b], asc: log.block_number, asc: log.index)
-    end
+    logs_query
+    |> subquery()
+    |> join_consensus_transaction()
+    |> Log.join_address_mapping_query()
+    |> select_page_fields(%{address_hash: dynamic(as(:address_mapping).address_hash)})
+    |> order_by([log], asc: log.block_number, asc: log.index)
   end
 
   @topics [
@@ -300,7 +318,8 @@ defmodule Explorer.Etherscan.Logs do
 
   defp where_multiple_topics_match(query, filter, topic_operation, "or") do
     {topic_a, topic_b} = @topic_operations[topic_operation]
-    where(query, [l], ^Log.filter_by_topic_dynamic([topic_a, topic_b], [[filter[topic_a]], List.wrap(filter[topic_b])]))
+    topic_values_list = [[filter[topic_a]], List.wrap(filter[topic_b])]
+    where(query, [l], ^Log.filter_by_topic_dynamic([topic_a, topic_b], topic_values_list))
   end
 
   defp where_multiple_topics_match(query, _, _, _), do: query

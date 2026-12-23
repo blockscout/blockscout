@@ -80,7 +80,7 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
   use Indexer.Fetcher, restart: :permanent
   use Spandex.Decorators
 
-  import Indexer.Fetcher.Arbitrum.Utils.Logging, only: [log_info: 1, log_warning: 1]
+  import Indexer.Fetcher.Arbitrum.Utils.Logging, only: [log_info: 1]
 
   alias Indexer.BufferedTask
   alias Indexer.Fetcher.Arbitrum.Workers.Batches.Tasks, as: BatchesDiscoveryTasks
@@ -91,6 +91,7 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
   alias EthereumJSONRPC.Utility.RangesHelper
   alias Indexer.Fetcher.Arbitrum.Utils.Db.Messages, as: DbMessages
   alias Indexer.Fetcher.Arbitrum.Utils.Db.Settlement, as: DbSettlement
+  alias Indexer.Fetcher.Arbitrum.Utils.Helper, as: ArbitrumHelper
   alias Indexer.Fetcher.Arbitrum.Utils.Rpc
   alias Indexer.Helper, as: IndexerHelper
 
@@ -105,9 +106,6 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
   @max_concurrency 1
   # Process one task per batch
   @max_batch_size 1
-
-  # 10 minutes cooldown interval for failed tasks
-  @cooldown_interval :timer.minutes(10)
 
   # Catchup tasks (historical batches, confirmations, etc.) need to run as quickly as possible
   # since they are only needed when indexing a rollup chain that already has many blocks.
@@ -290,52 +288,9 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
     {:ok, updated_state}
   end
 
-  # Executes or returns a task back to the queue based on its timeout and failure threshold.
-  #
-  # The function evaluates three conditions in sequence:
-  # 1. Whether the task's timeout has elapsed (current time >= timeout)
-  # 2. Whether the task hasn't exceeded the failure threshold or is an initial task (timeout == 0)
-  #
-  # If all conditions are met, executes the appropriate task runner. Otherwise:
-  # - If timeout hasn't elapsed: Returns the task to the queue with the same timeout
-  # - If failure threshold exceeded: Applies a 10-minute cooldown and reschedules
-  #
-  # ## Parameters
-  # - `timeout`: Unix timestamp in milliseconds when the task should execute
-  # - `task_tag`: Atom identifying the type of task to run
-  # - `state`: Current state containing configuration and intervals
-  #
-  # ## Returns
-  # - `{:ok, state}` on successful execution
-  # - `{:retry, [{timeout, task_tag}], state}` when task needs to be rescheduled
-  def run([{timeout, task_tag}], state) do
-    now = DateTime.to_unix(DateTime.utc_now(), :millisecond)
-
-    with {:timeout_elapsed, true} <- {:timeout_elapsed, timeout <= now},
-         {:threshold_ok, true} <- {:threshold_ok, now - timeout <= state.config.failure_interval_threshold},
-         {:runner_defined, runner} when not is_nil(runner) <- {:runner_defined, Map.get(task_runners(), task_tag)} do
-      runner.(state)
-    else
-      {:timeout_elapsed, false} ->
-        # Task is scheduled for future execution, retry with same timeout
-        {:retry, [{timeout, task_tag}], state}
-
-      {:threshold_ok, false} ->
-        # Task has been failing too frequently, apply cooldown
-        new_timeout = now + @cooldown_interval
-
-        log_warning(
-          "Task #{task_tag} has been failing abnormally, applying cooldown for #{div(@cooldown_interval, 1000)} seconds"
-        )
-
-        {:retry, [{new_timeout, task_tag}], state}
-
-      {:runner_defined, nil} ->
-        # Unknown task type
-        log_warning("Unknown task type: #{inspect(task_tag)}")
-        {:ok, state}
-    end
-  end
+  # Executes the task or returns it back to the queue based on its timeout and
+  # failure threshold, see `ArbitrumHelper.run_scheduled_task/3`.
+  def run([task], state), do: ArbitrumHelper.run_scheduled_task(task, task_runners(), state)
 
   defp task_runners do
     %{
@@ -538,11 +493,13 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
 
   # Executes a worker function and conditionally reschedules the task based on its completion status.
   #
-  # The worker returns `{:ok, new_state}` or `{:no_batches, new_state}`. For
-  # `:ok`, the next run comes after the interval of the task. For `:no_batches`,
-  # the worker waits for the first batch, and the next run comes after the
-  # interval of `:new_confirmations`. Thus a task that waits does not fill the
-  # log and does not query the database often.
+  # The worker returns `{:ok, new_state}`, `{:no_batches, new_state}`, or
+  # `{:not_ready, new_state}`. For `:ok`, the next run comes after the interval
+  # of the task. For `:no_batches`, the worker waits for the first batch. For
+  # `:not_ready`, the worker waits for a batch that the batch discovery did not
+  # add yet. In both cases, the next run comes after the interval of
+  # `:new_confirmations`. Thus a task that waits does not fill the log and does
+  # not query the database often.
   #
   # ## Parameters
   # - `state`: The current state containing completed tasks and intervals
@@ -570,7 +527,7 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
 
     {status, state_after_worker_run} =
       case worker_function.(state) do
-        {status, new_state} when status in [:ok, :no_batches] -> {status, new_state}
+        {status, new_state} when status in [:ok, :no_batches, :not_ready] -> {status, new_state}
         {status, _} -> raise("Worker #{inspect(worker_function)} returned unexpected status #{inspect(status)}")
       end
 
@@ -585,15 +542,17 @@ defmodule Indexer.Fetcher.Arbitrum.TrackingBatchesStatuses do
   end
 
   # Selects the interval before the next run of a stoppable task by the status of
-  # the worker. A worker that waits for the first batch runs after the interval
-  # of `:new_confirmations`, which is the configured recheck interval.
+  # the worker. A worker that waits for a batch runs after the interval of
+  # `:new_confirmations`, which is the configured recheck interval.
   @spec select_interval_by_status(
-          :ok | :no_batches,
+          :ok | :no_batches | :not_ready,
           stoppable_fetcher_task(),
           fetcher_tasks_intervals()
         ) :: non_neg_integer()
   defp select_interval_by_status(:ok, task_tag, intervals), do: intervals[task_tag]
-  defp select_interval_by_status(:no_batches, _task_tag, intervals), do: intervals[:new_confirmations]
+
+  defp select_interval_by_status(status, _task_tag, intervals) when status in [:no_batches, :not_ready],
+    do: intervals[:new_confirmations]
 
   # Returns true if the task should be rescheduled (not marked as completed)
   @spec rescheduled?(atom(), %{:completed_tasks => completion_status(), optional(any()) => any()}) :: boolean()

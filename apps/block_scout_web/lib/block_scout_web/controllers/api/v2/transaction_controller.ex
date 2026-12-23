@@ -71,7 +71,6 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   alias Explorer.Chain.Token.Instance
   alias Explorer.Chain.ZkSync.Reader, as: ZkSyncReader
   alias Indexer.Fetcher.OnDemand.FirstTrace, as: FirstTraceOnDemand
-  alias Indexer.Fetcher.OnDemand.NeonSolanaTransactions, as: NeonSolanaTransactions
 
   action_fallback(BlockScoutWeb.API.V2.FallbackController)
 
@@ -197,7 +196,6 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
 
         :suave ->
           @transaction_necessity_by_association
-          |> Map.put(:logs, :optional)
           |> Map.put([execution_node: :names], :optional)
           |> Map.put([wrapped_to_address: :names], :optional)
 
@@ -395,47 +393,6 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   @spec arbitrum_batch(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def arbitrum_batch(conn, params) do
     handle_batch_transactions(conn, params, &ArbitrumSettlementReader.batch_transactions/2)
-  end
-
-  operation :external_transactions,
-    summary: "List external transactions linked to a transaction",
-    description:
-      "Retrieves external transactions that are linked to the specified transaction (e.g., Solana transactions in `neon` chain type).",
-    parameters: [transaction_hash_param() | base_params()],
-    responses: [
-      ok:
-        {"Linked external transactions.", "application/json",
-         %Schema{type: :array, items: %Schema{type: :string}, nullable: false}},
-      not_found: NotFoundResponse.response(),
-      unprocessable_entity: JsonErrorResponse.response()
-    ]
-
-  @doc """
-    Function to handle GET requests to `/api/v2/transactions/:transaction_hash_param/external-transactions` endpoint.
-    It renders the list of external transactions that are somehow linked (eg. preceded or initiated by) to the selected one.
-    The most common use case is for side-chains and rollups. Currently implemented only for Neon chain but could also be extended for
-    similar cases.
-  """
-  @spec external_transactions(Plug.Conn.t(), %{required(atom()) => String.t()}) :: Plug.Conn.t()
-  def external_transactions(conn, %{transaction_hash_param: transaction_hash} = _params) do
-    with {:format, {:ok, hash}} <- {:format, Chain.string_to_full_hash(transaction_hash)} do
-      case NeonSolanaTransactions.maybe_fetch(hash) do
-        {:ok, linked_transactions} ->
-          conn
-          |> put_status(200)
-          |> json(linked_transactions)
-
-        {:error, reason} ->
-          Logger.error("Fetching external linked transactions failed: #{inspect(reason)}")
-
-          conn
-          |> put_status(500)
-          |> json(%{
-            error: "Unable to fetch external linked transactions",
-            reason: "#{inspect(reason)}"
-          })
-      end
-    end
   end
 
   operation :optimism_batch,
@@ -659,10 +616,11 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   end
 
   defp render_raw_trace_response(conn, transaction) do
-    if is_nil(transaction.block_number) do
+    # post-exec transactions are not executed, so the call returned by the node for them is synthetic
+    if is_nil(transaction.block_number) or Transaction.op_stack_post_exec_transaction?(transaction) do
       conn
       |> put_status(200)
-      |> render(:raw_trace, %{internal_transactions: []})
+      |> render(:raw_trace, %{raw_traces: []})
     else
       FirstTraceOnDemand.maybe_trigger_fetch(transaction, @api_true)
 
@@ -876,7 +834,8 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
         )
       },
       not_found: NotFoundResponse.response(),
-      unprocessable_entity: JsonErrorResponse.response()
+      unprocessable_entity: JsonErrorResponse.response(),
+      internal_server_error: Schemas.ErrorResponses.InternalServerErrorResponse.response()
     ]
 
   operation :fhe_operations,
@@ -930,17 +889,15 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   """
   @spec state_changes(Plug.Conn.t(), map()) :: Plug.Conn.t() | {atom(), any()}
   def state_changes(conn, %{transaction_hash_param: transaction_hash_string} = params) do
-    with {:ok, transaction, _transaction_hash} <- validate_transaction(transaction_hash_string, params) do
-      paging_opts = paging_options(params)
-
-      state_changes_plus_next_page =
-        transaction
-        |> TransactionStateHelper.state_changes(
-          paging_opts
-          |> Keyword.merge(@api_true)
-          |> Keyword.put(:ip, AccessHelper.conn_to_ip_string(conn))
-        )
-
+    with {:ok, transaction, _transaction_hash} <- validate_transaction(transaction_hash_string, params),
+         paging_opts = paging_options(params),
+         {:ok, state_changes_plus_next_page} <-
+           TransactionStateHelper.state_changes(
+             transaction,
+             paging_opts
+             |> Keyword.merge(@api_true)
+             |> Keyword.put(:ip, AccessHelper.conn_to_ip_string(conn))
+           ) do
       {state_changes, next_page_params} =
         next_page_params_for_state_changes(state_changes_plus_next_page, params, paging_opts[:paging_options])
 

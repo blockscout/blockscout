@@ -116,6 +116,7 @@ config :explorer, Explorer.Repo.EventNotifications,
 for repo <- [
       # Chain-type dependent repos
       Explorer.Repo.Arbitrum,
+      Explorer.Repo.Bera,
       Explorer.Repo.Beacon,
       Explorer.Repo.Blackfort,
       Explorer.Repo.Celo,
@@ -127,12 +128,10 @@ for repo <- [
       Explorer.Repo.Scroll,
       Explorer.Repo.Shibarium,
       Explorer.Repo.Stability,
-      Explorer.Repo.Zilliqa,
       Explorer.Repo.ZkSync,
       # Feature dependent repos
       Explorer.Repo.BridgedTokens,
-      Explorer.Repo.ShrunkInternalTransactions,
-      Explorer.Repo.Neon
+      Explorer.Repo.ShrunkInternalTransactions
     ] do
   config :explorer, repo,
     database: database,

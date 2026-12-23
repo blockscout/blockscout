@@ -19,7 +19,6 @@ defmodule Explorer.Chain.Transaction.Schema do
     Data,
     Hash,
     InternalTransaction,
-    Log,
     PendingTransactionOperation,
     SignedAuthorization,
     TokenTransfer,
@@ -172,18 +171,6 @@ defmodule Explorer.Chain.Transaction.Schema do
                             2
                           )
 
-                        :zilliqa ->
-                          alias Explorer.Chain.Zilliqa.Zrc2.TokenTransfer, as: Zrc2TokenTransfer
-
-                          quote do
-                            [
-                              has_many(:zilliqa_zrc2_token_transfers, Zrc2TokenTransfer,
-                                foreign_key: :transaction_hash,
-                                references: :hash
-                              )
-                            ]
-                          end
-
                         _ ->
                           []
                       end)
@@ -270,8 +257,6 @@ defmodule Explorer.Chain.Transaction.Schema do
           type: Hash.Address
         )
 
-        has_many(:logs, Log, foreign_key: :transaction_hash, references: :hash)
-
         has_many(:token_transfers, TokenTransfer, foreign_key: :transaction_hash, references: :hash)
 
         belongs_to(
@@ -327,7 +312,7 @@ defmodule Explorer.Chain.Transaction do
   alias Ecto.Changeset
   alias EthereumJSONRPC
   alias EthereumJSONRPC.Transaction, as: EthereumJSONRPCTransaction
-  alias Explorer.{Chain, Helper, PagingOptions, QueryHelper, Repo, SortingHelper}
+  alias Explorer.{Chain, Helper, PagingOptions, Repo, SortingHelper}
 
   alias Explorer.Chain.{
     Address,
@@ -351,8 +336,6 @@ defmodule Explorer.Chain.Transaction do
   alias Explorer.Chain.Cache.Transactions
 
   alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
-
-  alias Explorer.Chain.Zilliqa.Helper, as: ZilliqaHelper
 
   alias Explorer.SmartContract.SigProviderInterface
 
@@ -498,7 +481,6 @@ defmodule Explorer.Chain.Transaction do
      | `:error` | Don't Care                       | Non-Empty  | Don't Care      | When `internal_transactions` are indexed. | Fetched                 | A contract call that failed.                                                                        |
      | `nil`    | Don't Care                       | Don't Care | Don't Care      | When `internal_transactions` are indexed. | Depends                 | A pending post-Byzantium transaction will only know its status from receipt.                        |
      | `nil`    | Don't Care                       | Don't Care | Don't Care      | When `internal_transactions` are indexed. | Fetched                 | A pre-Byzantium transaction requires internal transactions to determine status.                     |
-   * `logs` - events that occurred while mining the `transaction`.
    * `nonce` - the number of transaction made by the sender prior to this one
    * `r` - the R field of the signature. The (r, s) is the normal output of an ECDSA signature, where r is computed as
        the X coordinate of a point R, modulo the curve order n.
@@ -581,7 +563,7 @@ defmodule Explorer.Chain.Transaction do
       iex> changeset.valid?
       true
 
-  A collated transaction MUST have an `index` so its position in the `block` is known and the `cumulative_gas_used` and
+  A collated transaction MUST have an `index` so its position in the `block` is known and the `cumulative_gas_used`,
   `gas_used` to know its fees.
 
   Post-Byzantium, the status must be present when a block is collated.
@@ -1472,13 +1454,31 @@ defmodule Explorer.Chain.Transaction do
   end
 
   @doc """
-  Builds an `Ecto.Query` to fetch transaction by {block_number, index} pairs
+  Builds an `Ecto.Query` to fetch transactions by `{block_number, index}` pairs.
+
+  The pairs are passed as two arrays and joined through `unnest`, so the query
+  text doesn't depend on the number of pairs and each pair is one index lookup.
+  A row-value `IN` list (`Explorer.QueryHelper.tuple_in/2`) becomes an `OR` with
+  a branch per pair, which PostgreSQL may check against every row it reads.
+
+  Duplicate pairs are dropped, so each transaction is returned once.
   """
   @spec by_block_number_index_query([{non_neg_integer(), non_neg_integer()}]) :: Ecto.Query.t()
   def by_block_number_index_query(block_number_index_pairs) do
+    {block_numbers, indexes} =
+      block_number_index_pairs
+      |> Enum.uniq()
+      |> Enum.unzip()
+
     from(
       t in __MODULE__,
-      where: ^QueryHelper.tuple_in([:block_number, :index], block_number_index_pairs)
+      join:
+        pair in fragment(
+          "SELECT * FROM unnest(?::integer[], ?::integer[]) AS pair(block_number, index)",
+          ^block_numbers,
+          ^indexes
+        ),
+      on: t.block_number == pair.block_number and t.index == pair.index
     )
   end
 
@@ -1530,6 +1530,40 @@ defmodule Explorer.Chain.Transaction do
     )
     |> limit(^limit)
     |> Repo.stream_reduce(initial, reducer)
+  end
+
+  @op_stack_post_exec_type 0x7D
+
+  @doc """
+  Returns true if the transaction is an OP Stack post-exec transaction.
+
+  Such transactions have no recipient, but they are not executed and never create a contract. They also have no
+  nonce and no signature: the zeros stored in the database for these fields are placeholders and should not be
+  exposed.
+  """
+  @spec op_stack_post_exec_transaction?(__MODULE__.t()) :: boolean()
+  def op_stack_post_exec_transaction?(%__MODULE__{type: type}) do
+    type == @op_stack_post_exec_type and Application.get_env(:explorer, :chain_type) == :optimism
+  end
+
+  @doc """
+  Builds a dynamic condition matching contract creation transactions.
+
+  The transaction must be the first binding of the query. OP Stack post-exec transactions are excluded, see
+  `op_stack_post_exec_transaction?/1`.
+  """
+  @spec contract_creation_dynamic() :: Ecto.Query.dynamic_expr()
+  def contract_creation_dynamic do
+    if Application.get_env(:explorer, :chain_type) == :optimism do
+      # `type` is nullable, so a plain `!=` would drop transactions without a type
+      dynamic(
+        [transaction],
+        is_nil(transaction.to_address_hash) and
+          (is_nil(transaction.type) or transaction.type != @op_stack_post_exec_type)
+      )
+    else
+      dynamic([transaction], is_nil(transaction.to_address_hash))
+    end
   end
 
   @doc """
@@ -2035,6 +2069,49 @@ defmodule Explorer.Chain.Transaction do
   end
 
   @doc """
+  Sets the `has_token_transfers` field of already loaded transactions.
+
+  Does for a list of structs what `put_has_token_transfers_to_transaction/3`
+  does for a query: a single query checks which of the transactions have at
+  least one token transfer, and it stops at the first transfer of a
+  transaction, so its cost does not depend on the number of transfers. Use it
+  where only the fact is needed (the `token_transfer` transaction type of the
+  list items), instead of preloading `:token_transfers`.
+
+  Pending transactions have no token transfers and are not queried.
+
+  ## Parameters
+  - `transactions`: The transactions to set the field of.
+
+  ## Returns
+  - The transactions in the same order, with `has_token_transfers` set.
+  """
+  @spec put_has_token_transfers([t()]) :: [t()]
+  def put_has_token_transfers(transactions) do
+    hashes_with_token_transfers =
+      case for %{block_number: block_number, hash: hash} <- transactions, not is_nil(block_number), do: hash do
+        [] ->
+          MapSet.new()
+
+        collated_hashes ->
+          __MODULE__
+          |> where([transaction], transaction.hash in ^collated_hashes)
+          |> where(
+            [transaction],
+            fragment(
+              "(SELECT transaction_hash FROM token_transfers WHERE transaction_hash = ? LIMIT 1) IS NOT NULL",
+              transaction.hash
+            )
+          )
+          |> select([transaction], transaction.hash)
+          |> Repo.all()
+          |> MapSet.new()
+      end
+
+    Enum.map(transactions, &%{&1 | has_token_transfers: MapSet.member?(hashes_with_token_transfers, &1.hash)})
+  end
+
+  @doc """
   Return the dynamic that calculates the fee for transactions.
   """
   @spec dynamic_fee :: Ecto.Query.dynamic_expr()
@@ -2322,16 +2399,28 @@ defmodule Explorer.Chain.Transaction do
   """
   @spec where_transactions_to_from(Hash.Address.t()) :: any()
   def where_transactions_to_from(address_hash) do
+    if only_incoming_transactions?(address_hash) do
+      dynamic([transaction], transaction.to_address_hash == ^address_hash)
+    else
+      dynamic(
+        [transaction],
+        transaction.from_address_hash == ^address_hash or transaction.to_address_hash == ^address_hash
+      )
+    end
+  end
+
+  @doc """
+  Checks whether only incoming transactions are expected for the address, i.e. it is a smart contract.
+  EOAs with code (EIP-7702) are treated as regular EOAs.
+  """
+  @spec only_incoming_transactions?(Hash.Address.t()) :: boolean()
+  def only_incoming_transactions?(address_hash) do
     with {:ok, address} <- Chain.hash_to_address(address_hash),
          true <- Address.smart_contract?(address),
          false <- Address.eoa_with_code?(address) do
-      dynamic([transaction], transaction.to_address_hash == ^address_hash)
+      true
     else
-      _ ->
-        dynamic(
-          [transaction],
-          transaction.from_address_hash == ^address_hash or transaction.to_address_hash == ^address_hash
-        )
+      _ -> false
     end
   end
 
@@ -2363,6 +2452,12 @@ defmodule Explorer.Chain.Transaction do
   A transaction whose `signed_authorizations` are already loaded is returned
   as is.
 
+  A pending transaction always gets an empty list, also when its
+  `signed_authorizations` are already loaded. The pending transaction fetcher
+  does not import authorizations, so only a transaction that became pending
+  after a reorg has rows in the DB. The `status` of these rows belongs to the
+  block that lost consensus.
+
   ## Parameters
   - `transaction`: The transaction to preload.
   - `options`: Keyword list with `api?` used to pick the replica repo.
@@ -2371,6 +2466,10 @@ defmodule Explorer.Chain.Transaction do
   - The transaction with `signed_authorizations` loaded (or set to `[]`).
   """
   @spec preload_signed_authorizations(t(), Keyword.t()) :: t()
+  def preload_signed_authorizations(%__MODULE__{block_hash: nil} = transaction, _options) do
+    %{transaction | signed_authorizations: []}
+  end
+
   def preload_signed_authorizations(%__MODULE__{signed_authorizations: signed_authorizations} = transaction, _options)
       when is_list(signed_authorizations) do
     transaction
@@ -2416,12 +2515,18 @@ defmodule Explorer.Chain.Transaction do
       end)
       |> Enum.zip(transactions)
 
-    # assemble a new methods map from methods in non-decoded transactions
+    # assemble a new methods map from methods in non-decoded transactions;
+    # ids are cast to `MethodIdentifier.t()` so that the cache keys match the
+    # `identifier` of the fetched `ContractMethod.t()` records
     methods_map =
       decoded_transactions
       |> Enum.flat_map(fn
-        {nil, %{input: %{bytes: <<method_id::binary-size(4), _::binary>>}}} -> [method_id]
-        _ -> []
+        {nil, %{input: %{bytes: <<method_id::binary-size(4), _::binary>>}}} ->
+          {:ok, method_id} = MethodIdentifier.cast(method_id)
+          [method_id]
+
+        _ ->
+          []
       end)
       |> Enum.uniq()
       |> ContractMethodsCache.find_contract_methods(opts)
@@ -2448,7 +2553,6 @@ defmodule Explorer.Chain.Transaction do
   def filter_non_traceable_transactions(transactions) do
     case Application.get_env(:explorer, :chain_type) do
       :zetachain -> Enum.reject(transactions, &(Map.get(&1, :type) == @zetachain_non_traceable_type))
-      :zilliqa -> Enum.reject(transactions, &ZilliqaHelper.scilla_transaction?(Map.get(&1, :type)))
       _ -> transactions
     end
   end
@@ -2900,7 +3004,7 @@ defmodule Explorer.Chain.Transaction do
   defp apply_filter_by_type_to_transactions_inner(dynamic_query, _, query), do: {dynamic_query, query}
 
   defp filter_contract_creation_dynamic(dynamic) do
-    dynamic([transaction], ^dynamic or is_nil(transaction.to_address_hash))
+    dynamic([transaction], ^dynamic or ^contract_creation_dynamic())
   end
 
   defp filter_transaction_dynamic(dynamic) do

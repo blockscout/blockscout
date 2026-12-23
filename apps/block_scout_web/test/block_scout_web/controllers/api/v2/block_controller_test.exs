@@ -1,7 +1,10 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 defmodule BlockScoutWeb.API.V2.BlockControllerTest do
   use BlockScoutWeb.ConnCase
-  use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
+
+  use Utils.CompileTimeEnvHelper,
+    chain_type: [:explorer, :chain_type],
+    chain_identity: [:explorer, :chain_identity]
 
   alias Explorer.Chain.{Address, Block, InternalTransaction, Transaction, Withdrawal}
   alias Explorer.Chain.Beacon.Deposit, as: BeaconDeposit
@@ -665,6 +668,38 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
   end
 
   describe "/blocks/{block_hash_or_number}/transactions" do
+    # The response is validated against a schema built at compile time, so the chain type can
+    # only be switched at runtime between those that share the same transaction schema shape.
+    if @chain_type in [:default, :optimism] do
+      test "type=contract_creation excludes OP Stack post-exec transactions", %{conn: conn} do
+        initial_chain_type = Application.get_env(:explorer, :chain_type)
+        on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+        block = insert(:block)
+
+        [post_exec, creation, untyped_creation] =
+          for type <- [0x7D, 2, nil] do
+            :transaction |> insert(type: type, to_address: nil, to_address_hash: nil) |> with_block(block)
+          end
+
+        hashes = fn ->
+          conn
+          |> get("/api/v2/blocks/#{block.number}/transactions", %{"type" => "contract_creation"})
+          |> json_response(200)
+          |> Map.fetch!("items")
+          |> MapSet.new(& &1["hash"])
+        end
+
+        creations = MapSet.new([creation, untyped_creation], &to_string(&1.hash))
+
+        Application.put_env(:explorer, :chain_type, :optimism)
+        assert hashes.() == creations
+
+        Application.put_env(:explorer, :chain_type, :default)
+        assert hashes.() == MapSet.put(creations, to_string(post_exec.hash))
+      end
+    end
+
     test "return 422 on invalid parameter", %{conn: conn} do
       request_1 = get(conn, "/api/v2/blocks/0x123123/transactions")
 
@@ -991,7 +1026,7 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
       )
 
       internal_transactions =
-        51..1
+        51..1//-1
         |> Enum.map(fn index ->
           transaction =
             :transaction
@@ -1204,7 +1239,14 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
   end
 
   defp compare_item(%Withdrawal{} = withdrawal, json) do
-    assert withdrawal.index == json["index"]
+    assert expected_withdrawal_index(withdrawal) == json["index"]
+  end
+
+  if @chain_type == :bera do
+    # on Bera chain type the index is a decimal rendered as a string
+    defp expected_withdrawal_index(withdrawal), do: to_string(withdrawal.index)
+  else
+    defp expected_withdrawal_index(withdrawal), do: withdrawal.index
   end
 
   defp compare_item(%InternalTransaction{} = internal_transaction, json) do

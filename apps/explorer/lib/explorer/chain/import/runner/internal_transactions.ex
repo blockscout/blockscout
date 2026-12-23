@@ -27,7 +27,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
   alias Explorer.Migrator.DeleteZeroValueInternalTransactions
   alias Explorer.Prometheus.Instrumenter
   alias Explorer.Repo, as: ExplorerRepo
-  alias Explorer.Utility.{AddressIdToAddressHash, MissingBlockRange}
+  alias Explorer.Utility.{AddressIdToAddressHash, InternalTransactionsAddressPlaceholder, MissingBlockRange}
 
   import Ecto.Query
 
@@ -168,6 +168,18 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
         :internal_transactions
       )
     end)
+    |> Multi.run(:internal_transactions_address_placeholders, fn repo,
+                                                                 %{
+                                                                   valid_internal_transactions:
+                                                                     valid_internal_transactions
+                                                                 } ->
+      Instrumenter.block_import_stage_runner(
+        fn -> maybe_insert_address_placeholders(repo, valid_internal_transactions, insert_options) end,
+        :block_pending,
+        :internal_transactions,
+        :internal_transactions_address_placeholders
+      )
+    end)
     |> Multi.run(:update_transactions, fn repo,
                                           %{
                                             valid_internal_transactions: valid_internal_transactions,
@@ -269,6 +281,8 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
       # Reject zero-value internal transactions only here, right before the DB write,
       # so it never affects block-completeness validation (see `prepare_data/1`).
       |> maybe_reject_zero_value()
+      # Same for the internal transactions storage switch: everything else in `run/3` still uses all of them.
+      |> maybe_keep_only_contract_creations()
       |> Enum.map(fn internal_transaction ->
         Map.put(internal_transaction, :trace_address, nil)
       end)
@@ -373,7 +387,6 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
           changes_list
           |> Enum.reject(&is_nil(Map.get(&1, :transaction_index)))
           |> Enum.map(&{&1.block_number, &1.transaction_index})
-          |> Enum.uniq()
           |> Transaction.by_block_number_index_query()
           |> repo.all()
           |> Enum.map(& &1.hash)
@@ -594,6 +607,45 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
     end
   end
 
+  # With the storage disabled, only the internal transactions creating contracts are stored
+  defp maybe_keep_only_contract_creations(internal_transactions) do
+    if InternalTransaction.storage_disabled?() do
+      Enum.filter(internal_transactions, &contract_creation?/1)
+    else
+      internal_transactions
+    end
+  end
+
+  # The nested contract creations are the source of the creator and of the creation bytecode of contracts deployed by
+  # other contracts. `created_contract_address_id` is set only for successful ones: the changeset drops it for failed
+  # ones, and `Indexer.Fetcher.InternalTransaction` drops it when a parent call reverted.
+  defp contract_creation?(%{index: index, created_contract_address_id: created_contract_address_id})
+       when is_integer(index) and index > 0 and not is_nil(created_contract_address_id),
+       do: true
+
+  # The first trace of a contract creation transaction, successful or not, is listed for its addresses like the nested
+  # internal transactions (the first traces of calls are not: they are the transactions themselves), so it is stored
+  # as with the storage on. The variants not storing the first traces leave it out before.
+  defp contract_creation?(%{index: 0, type: type}), do: type in [:create, :create2, "create", "create2"]
+
+  defp contract_creation?(_internal_transaction), do: false
+
+  # With the storage disabled, the internal transactions that are not stored are fetched on demand from the node
+  # by `Indexer.Fetcher.OnDemand.InternalTransaction`. To serve an address, it traces the blocks that these
+  # placeholders point at.
+  defp maybe_insert_address_placeholders(repo, valid_internal_transactions, %{timeout: timeout}) do
+    if InternalTransaction.storage_disabled?() do
+      count =
+        valid_internal_transactions
+        |> Enum.reject(&contract_creation?/1)
+        |> then(&InternalTransactionsAddressPlaceholder.insert_for_internal_transactions(repo, &1, timeout: timeout))
+
+      {:ok, count}
+    else
+      {:ok, 0}
+    end
+  end
+
   # Makes a trace error message storable: non-printable binaries are escaped via `inspect/2`, then the
   # result is capped at `@max_error_length` code points. PostgreSQL `varchar(n)` counts code points, not
   # bytes and not graphemes, so `String.slice/3` (grapheme-based) is not enough: a grapheme made of a base
@@ -697,16 +749,26 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
           Map.put(it, :transaction_hash, transaction_hash)
         end)
 
+      # Computed once per batch: doing it per transaction made this step
+      # O(transactions * internal_transactions) and dominated CPU on large batches.
+      internal_transactions_summary = %{
+        count: Enum.count(valid_internal_transactions_with_hashes),
+        error_hashes:
+          get_trivial_transaction_hashes_with_error_in_internal_transaction(valid_internal_transactions_with_hashes)
+      }
+
+      transactions_by_hash = Map.new(transactions, &{&1.hash, &1})
+
       result =
         Enum.reduce_while(params, 0, fn first_trace, transaction_hashes_iterator ->
           transaction_hash = Map.get(first_trace, :transaction_hash)
 
-          transaction_from_db = find_transaction(transactions, transaction_hash)
+          transaction_from_db = Map.get(transactions_by_hash, transaction_hash)
 
           update_transactions_inner_wrapper(
             transaction_from_db,
             repo,
-            valid_internal_transactions_with_hashes,
+            internal_transactions_summary,
             transaction_hash,
             json_rpc_named_arguments,
             transaction_hashes,
@@ -727,18 +789,11 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
     end
   end
 
-  defp find_transaction(transactions, transaction_hash) do
-    transactions
-    |> Enum.find(fn transaction ->
-      transaction.hash == transaction_hash
-    end)
-  end
-
   # credo:disable-for-next-line
   defp update_transactions_inner_wrapper(
          transaction_from_db,
          repo,
-         valid_internal_transactions,
+         internal_transactions_summary,
          transaction_hash,
          json_rpc_named_arguments,
          transaction_hashes,
@@ -753,7 +808,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
 
         update_transactions_inner(
           repo,
-          valid_internal_transactions,
+          internal_transactions_summary,
           transaction_hashes,
           transaction_hashes_iterator,
           timeout,
@@ -766,7 +821,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
       Map.get(transaction_from_db, :cumulative_gas_used) ->
         update_transactions_inner(
           repo,
-          valid_internal_transactions,
+          internal_transactions_summary,
           transaction_hashes,
           transaction_hashes_iterator,
           timeout,
@@ -780,7 +835,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
 
         update_transactions_inner(
           repo,
-          valid_internal_transactions,
+          internal_transactions_summary,
           transaction_hashes,
           transaction_hashes_iterator,
           timeout,
@@ -830,7 +885,7 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
   # credo:disable-for-next-line
   defp update_transactions_inner(
          repo,
-         valid_internal_transactions,
+         internal_transactions_summary,
          transaction_hashes,
          transaction_hashes_iterator,
          timeout,
@@ -839,10 +894,8 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactions do
          transaction_from_db,
          transaction_receipt_from_node \\ nil
        ) do
-    valid_internal_transactions_count = Enum.count(valid_internal_transactions)
-
-    transactions_with_error_in_internal_transactions =
-      get_trivial_transaction_hashes_with_error_in_internal_transaction(valid_internal_transactions)
+    %{count: valid_internal_transactions_count, error_hashes: transactions_with_error_in_internal_transactions} =
+      internal_transactions_summary
 
     set =
       generate_transaction_set_to_update(

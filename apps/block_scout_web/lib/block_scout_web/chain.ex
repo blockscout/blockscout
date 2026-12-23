@@ -20,7 +20,7 @@ defmodule BlockScoutWeb.Chain do
 
   import BlockScoutWeb.PagingHelper, only: [delete_parameters_from_next_page_params: 1]
 
-  import Explorer.Helper, only: [parse_boolean: 1, parse_integer: 1]
+  import Explorer.Helper, only: [parse_boolean: 1, parse_decimal: 1, parse_integer: 1]
 
   alias BlockScoutWeb.PagingHelper
   alias Ecto.Association.NotLoaded
@@ -49,7 +49,6 @@ defmodule BlockScoutWeb.Chain do
 
   alias Explorer.Chain.Cache.BlockNumber
   alias Explorer.Chain.Optimism.FrameSequence, as: OptimismFrameSequence
-  alias Explorer.Chain.Optimism.InteropMessage, as: OptimismInteropMessage
   alias Explorer.Chain.Optimism.OutputRoot, as: OptimismOutputRoot
   alias Explorer.Chain.Scroll.Batch, as: ScrollBatch
   alias Explorer.Chain.Scroll.Bridge, as: ScrollBridge
@@ -510,23 +509,10 @@ defmodule BlockScoutWeb.Chain do
     [paging_options: %{@default_paging_options | key: {index}}]
   end
 
-  defp do_paging_options(%{"nonce" => nonce_string}) when is_binary(nonce_string) do
-    case Integer.parse(nonce_string) do
-      {nonce, ""} ->
-        [paging_options: %{@default_paging_options | key: {nonce}}]
+  defp do_paging_options(%{"nonce" => nonce}) when is_binary(nonce) or is_integer(nonce),
+    do: nonce_paging_options(nonce)
 
-      _ ->
-        [paging_options: @default_paging_options]
-    end
-  end
-
-  defp do_paging_options(%{"nonce" => nonce}) when is_integer(nonce) do
-    [paging_options: %{@default_paging_options | key: {nonce}}]
-  end
-
-  defp do_paging_options(%{nonce: nonce}) do
-    [paging_options: %{@default_paging_options | key: {nonce}}]
-  end
+  defp do_paging_options(%{nonce: nonce}), do: nonce_paging_options(nonce)
 
   defp do_paging_options(%{"number" => number_string}) when is_binary(number_string) do
     case Integer.parse(number_string) do
@@ -574,7 +560,7 @@ defmodule BlockScoutWeb.Chain do
     do: [paging_options: %{@default_paging_options | key: {name, type, inserted_at}}]
 
   defp do_paging_options(%{"value" => value, "address_hash" => address_hash}) do
-    [paging_options: %{@default_paging_options | key: {value, address_hash}}]
+    [paging_options: %{@default_paging_options | key: {cursor_to_decimal(value), address_hash}}]
   end
 
   defp do_paging_options(%{value: "", address_hash: address_hash}) do
@@ -586,14 +572,14 @@ defmodule BlockScoutWeb.Chain do
   end
 
   defp do_paging_options(%{value: value, address_hash: address_hash}) do
-    [paging_options: %{@default_paging_options | key: {value, address_hash}}]
+    [paging_options: %{@default_paging_options | key: {cursor_to_decimal(value), address_hash}}]
   end
 
   defp do_paging_options(%{"fiat_value" => fiat_value_string, "value" => value_string, "id" => id_string})
        when is_binary(fiat_value_string) and is_binary(value_string) and is_binary(id_string) do
     with {id, ""} <- Integer.parse(id_string),
-         {value, ""} <- Decimal.parse(value_string),
-         {_id, _value, {fiat_value, ""}} <- {id, value, Decimal.parse(fiat_value_string)} do
+         {value, ""} <- parse_decimal(value_string),
+         {_id, _value, {fiat_value, ""}} <- {id, value, parse_decimal(fiat_value_string)} do
       [paging_options: %{@default_paging_options | key: {fiat_value, value, id}}]
     else
       {id, value, :error} ->
@@ -606,8 +592,8 @@ defmodule BlockScoutWeb.Chain do
 
   defp do_paging_options(%{fiat_value: fiat_value_string, value: value_string, id: id})
        when is_binary(fiat_value_string) and is_binary(value_string) do
-    with {value, ""} <- Decimal.parse(value_string),
-         {_id, _value, {fiat_value, ""}} <- {id, value, Decimal.parse(fiat_value_string)} do
+    with {value, ""} <- parse_decimal(value_string),
+         {_id, _value, {fiat_value, ""}} <- {id, value, parse_decimal(fiat_value_string)} do
       [paging_options: %{@default_paging_options | key: {fiat_value, value, id}}]
     else
       {id, value, :error} ->
@@ -621,7 +607,7 @@ defmodule BlockScoutWeb.Chain do
   defp do_paging_options(%{"value" => value_string, "id" => id_string})
        when is_binary(value_string) and is_binary(id_string) do
     with {id, ""} <- Integer.parse(id_string),
-         {value, ""} <- Decimal.parse(value_string) do
+         {value, ""} <- parse_decimal(value_string) do
       [paging_options: %{@default_paging_options | key: {nil, value, id}}]
     else
       _ ->
@@ -630,7 +616,7 @@ defmodule BlockScoutWeb.Chain do
   end
 
   defp do_paging_options(%{value: value, id: id}) do
-    [paging_options: %{@default_paging_options | key: {nil, value, id}}]
+    [paging_options: %{@default_paging_options | key: {nil, cursor_to_decimal(value), id}}]
   end
 
   defp do_paging_options(%{"state_changes_count" => state_changes_count_string})
@@ -689,24 +675,17 @@ defmodule BlockScoutWeb.Chain do
     [paging_options: %{@default_paging_options | key: {id}}]
   end
 
-  # Clause for `Explorer.Chain.Optimism.InteropMessage`,
-  #  returned by `BlockScoutWeb.API.V2.OptimismController.interop_messages/2` (`/api/v2/optimism/interop/messages`)
-  defp do_paging_options(%{timestamp: timestamp, init_transaction_hash: init_transaction_hash}) do
-    with {ts, ""} <- Integer.parse(timestamp),
-         {:ok, transaction_hash} <- string_to_full_hash(init_transaction_hash) do
-      [paging_options: %{@default_paging_options | key: {ts, transaction_hash}}]
-    else
-      _ ->
-        [paging_options: @default_paging_options]
-    end
-  end
-
   defp do_paging_options(%{
          token_contract_address_hash: token_contract_address_hash,
          token_id: token_id,
          token_type: token_type
        }) do
-    [paging_options: %{@default_paging_options | key: {token_contract_address_hash, token_id, token_type}}]
+    [
+      paging_options: %{
+        @default_paging_options
+        | key: {token_contract_address_hash, cursor_to_decimal(token_id), token_type}
+      }
+    ]
   end
 
   defp do_paging_options(%{token_contract_address_hash: token_contract_address_hash, token_type: token_type}) do
@@ -735,22 +714,23 @@ defmodule BlockScoutWeb.Chain do
     ]
   end
 
-  # Clause for `Explorer.Chain.Blackfort.Validator`,
-  #  returned by `BlockScoutWeb.API.V2.ValidatorController.blackfort_validators_list/2` (`/api/v2/validators/blackfort`)
-  defp do_paging_options(%{
-         "address_hash" => address_hash_string
-       }) do
-    [
-      paging_options: %{
-        @default_paging_options
-        | key: %{
-            address_hash: parse_address_hash(address_hash_string)
-          }
-      }
-    ]
+  defp do_paging_options(_params), do: [paging_options: @default_paging_options]
+
+  # The cursor is converted to an integer because OP withdrawal nonces are
+  # uint256 (up to 78 digits), while a string would be cast to `Decimal` by
+  # Ecto and rejected beyond the 34 digits `Decimal.parse/1` accepts by default.
+  @spec nonce_paging_options(term()) :: [paging_options: PagingOptions.t()]
+  defp nonce_paging_options(nonce) when is_integer(nonce),
+    do: [paging_options: %{@default_paging_options | key: {nonce}}]
+
+  defp nonce_paging_options(nonce) when is_binary(nonce) do
+    case Integer.parse(nonce) do
+      {nonce, ""} -> [paging_options: %{@default_paging_options | key: {nonce}}]
+      _ -> [paging_options: @default_paging_options]
+    end
   end
 
-  defp do_paging_options(_params), do: [paging_options: @default_paging_options]
+  defp nonce_paging_options(_nonce), do: [paging_options: @default_paging_options]
 
   def hot_smart_contracts_paging_options(%{
         transactions_count: transactions_count,
@@ -874,12 +854,63 @@ defmodule BlockScoutWeb.Chain do
     {items, next_page_params}
   end
 
+  @typedoc """
+  Internal transactions fetched from the DB, and partly from the node (see
+  `t:Indexer.Fetcher.OnDemand.InternalTransaction.scan_result/1`):
+  - `{:incomplete, internal_transactions, next_block_number}` when the node is not queried for the blocks from
+    `next_block_number` on (in the scan direction) within the request: the next request goes on with that block;
+  - `{:error, {:internal_transactions_trace_failed, block_number}}` when the block fails to be traced, and nothing is
+    found before it, so going on with the next request would repeat the same request.
+  """
+  @type node_scan_result(item) ::
+          {:ok, [item]}
+          | {:incomplete, [item], next_block_number :: non_neg_integer()}
+          | {:error, {:internal_transactions_trace_failed, block_number :: non_neg_integer()}}
+
+  @doc """
+  Returns the message of a `{:error, {:internal_transactions_trace_failed, block_number}}` error, e.g. of
+  `t:node_scan_result/1`.
+  """
+  @spec internal_transactions_trace_failed_message(non_neg_integer()) :: String.t()
+  def internal_transactions_trace_failed_message(block_number),
+    do: "Failed to fetch internal transactions of block #{block_number} from the node"
+
+  @doc """
+  Returns the next page params of internal transactions (the latest ones or an address's) going on with the given
+  block: the page ended before it, e.g. when the node was not queried for the internal transactions of that block
+  and the older ones within the request. The next page takes the internal transactions older than the first one of
+  the block after it.
+  """
+  @spec internal_transactions_next_page_params_from_block(map(), non_neg_integer()) :: map()
+  def internal_transactions_next_page_params_from_block(params, block_number) do
+    paging_params = %{block_number: block_number + 1, transaction_index: 0, index: 0}
+
+    params
+    |> delete_parameters_from_next_page_params()
+    |> Map.drop(map_to_string_keys(paging_params))
+    |> Map.merge(paging_params)
+  end
+
   defp decimal_parse(input_string) do
-    case Decimal.parse(input_string) do
+    case parse_decimal(input_string) do
       {decimal, ""} -> decimal
       _ -> nil
     end
   end
+
+  # Converts a string cursor to `Decimal` before it reaches an Ecto query.
+  # Left as a string, it would be cast by Ecto with the default limit of 34
+  # significant digits, which token balances and token ids can exceed.
+  # Anything that is not a valid number is passed through unchanged.
+  @spec cursor_to_decimal(term()) :: term()
+  defp cursor_to_decimal(value) when is_binary(value) do
+    case parse_decimal(value) do
+      {decimal, ""} -> decimal
+      _ -> value
+    end
+  end
+
+  defp cursor_to_decimal(value), do: value
 
   defp address_from_param(param) do
     case string_to_address_hash(param) do
@@ -905,6 +936,16 @@ defmodule BlockScoutWeb.Chain do
     case Hash.Address.cast(address_hash_string) do
       {:ok, address_hash} -> address_hash
       _ -> nil
+    end
+  end
+
+  if @chain_type == :bera do
+    alias Explorer.Chain.Withdrawal
+
+    # On Bera chain type the withdrawal index is not unique, so withdrawals are
+    # paginated by the block number and the index.
+    def paging_params(%Withdrawal{block_number: block_number, index: index}) do
+      %{block_number: block_number, index: index}
     end
   end
 
@@ -1019,10 +1060,6 @@ defmodule BlockScoutWeb.Chain do
     %{index: index}
   end
 
-  def paging_params(%OptimismInteropMessage{timestamp: timestamp, init_transaction_hash: init_transaction_hash}) do
-    %{timestamp: DateTime.to_unix(timestamp), init_transaction_hash: init_transaction_hash}
-  end
-
   def paging_params(%SmartContract{} = smart_contract) do
     %{
       smart_contract_id: smart_contract.id,
@@ -1112,12 +1149,28 @@ defmodule BlockScoutWeb.Chain do
   end
 
   def unique_tokens_paging_options(%{"unique_token" => token_id}),
-    do: [paging_options: %{default_paging_options() | key: {token_id}}]
+    do: unique_tokens_paging_options_by_token_id(token_id)
 
   def unique_tokens_paging_options(%{unique_token: token_id}),
-    do: [paging_options: %{default_paging_options() | key: {token_id}}]
+    do: unique_tokens_paging_options_by_token_id(token_id)
 
   def unique_tokens_paging_options(_params), do: [paging_options: default_paging_options()]
+
+  # The cursor is converted to an integer because token ids go up to uint256
+  # (78 digits), while a string would be cast to `Decimal` by Ecto and rejected
+  # beyond the 34 digits `Decimal.parse/1` accepts by default.
+  @spec unique_tokens_paging_options_by_token_id(term()) :: [paging_options: PagingOptions.t()]
+  defp unique_tokens_paging_options_by_token_id(token_id) when is_integer(token_id),
+    do: [paging_options: %{default_paging_options() | key: {token_id}}]
+
+  defp unique_tokens_paging_options_by_token_id(token_id) when is_binary(token_id) do
+    case Integer.parse(token_id) do
+      {token_id, ""} -> [paging_options: %{default_paging_options() | key: {token_id}}]
+      _ -> [paging_options: default_paging_options()]
+    end
+  end
+
+  defp unique_tokens_paging_options_by_token_id(_token_id), do: [paging_options: default_paging_options()]
 
   def unique_tokens_next_page([], _list, _params), do: nil
 
@@ -1267,7 +1320,8 @@ defmodule BlockScoutWeb.Chain do
     When internal transactions are present in the database (for recent blocks
     within the storage period), they are fetched from the DB. For older blocks
     where zero-value internal transactions have been deleted, the function
-    falls back to fetching on-demand from the JSON-RPC node.
+    falls back to fetching on-demand from the JSON-RPC node. When the internal
+    transactions storage is disabled, they are always fetched on-demand.
 
     ## Parameters
     - `options`: Keyword list with optional keys:
@@ -1275,9 +1329,10 @@ defmodule BlockScoutWeb.Chain do
       - `:transaction_hash` - filter by specific transaction option
 
     ## Returns
-    - List of InternalTransaction structs
+    - `t:node_scan_result/1` with InternalTransaction structs, see
+      `Indexer.Fetcher.OnDemand.InternalTransaction.fetch_latest/1` on the internal transactions fetched from the node
   """
-  @spec fetch_internal_transactions(Keyword.t()) :: [InternalTransaction.t()]
+  @spec fetch_internal_transactions(Keyword.t()) :: node_scan_result(InternalTransaction.t())
   # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def fetch_internal_transactions(options) do
     paging_options = Keyword.get(options, :paging_options, @default_paging_options)
@@ -1299,36 +1354,43 @@ defmodule BlockScoutWeb.Chain do
     cond do
       match?(%PagingOptions{key: {0, 0, 0}}, paging_options) or
           match?(%PagingOptions{key: %{transaction_index: 0, index: 0}}, paging_options) ->
-        []
+        {:ok, []}
 
       not is_nil(transaction_hash) ->
         case hash_to_transaction(transaction_hash) do
           {:ok, transaction} ->
-            transaction_to_internal_transactions(transaction, options_with_necessity)
+            {:ok, transaction_to_internal_transactions(transaction, options_with_necessity)}
 
           {:error, :not_found} ->
-            []
+            {:ok, []}
         end
+
+      InternalTransaction.storage_disabled?() ->
+        options_with_necessity
+        |> InternalTransactionOnDemand.fetch_latest()
+        |> settle_node_scan()
 
       match?(%PagingOptions{key: {_, _, _}}, paging_options) and
         include_zero_value? and
           not InternalTransaction.present_in_db?(elem(paging_options.key, 0)) ->
-        InternalTransactionOnDemand.fetch_latest(options_with_necessity)
+        options_with_necessity
+        |> InternalTransactionOnDemand.fetch_latest()
+        |> settle_node_scan()
 
       Application.get_env(:explorer, DeleteZeroValueInternalTransactions)[:enabled] ->
         from_db = InternalTransaction.fetch(options_with_necessity)
 
         from_node =
-          if include_zero_value? and InternalTransactionOnDemand.should_fetch?(from_db, paging_options.page_size) do
+          if InternalTransactionOnDemand.should_fetch?(from_db, paging_options.page_size, include_zero_value?) do
             InternalTransactionOnDemand.fetch_latest(options_with_necessity)
           else
-            []
+            {:ok, []}
           end
 
-        merge_internal_transactions(from_db, from_node, paging_options.page_size)
+        merge_with_node_scan(from_db, from_node, paging_options.page_size, :desc)
 
       true ->
-        InternalTransaction.fetch(options_with_necessity)
+        {:ok, InternalTransaction.fetch(options_with_necessity)}
     end
   end
 
@@ -1337,14 +1399,16 @@ defmodule BlockScoutWeb.Chain do
 
     When internal transactions are present in the database (for recent blocks
     within the storage period), they are fetched from the DB. For older blocks
-    where zero-value internal transactions have been deleted, the function
-    falls back to fetching on-demand from the JSON-RPC node.
+    where zero-value internal transactions have been deleted, or when the internal
+    transactions storage is disabled, the function falls back to fetching on-demand
+    from the JSON-RPC node.
 
     ## Parameters
     - `transaction`: The transaction struct to fetch internal transactions for
     - `options`: Keyword list with optional keys:
       - `:necessity_by_association` - associations to preload as required or optional
       - `:paging_options` - pagination options including page_size and key
+      - `:include_zero_value` - whether to include zero-value calls (default: true)
 
     ## Returns
     - List of InternalTransaction structs for the given transaction
@@ -1353,7 +1417,7 @@ defmodule BlockScoutWeb.Chain do
   def transaction_to_internal_transactions(transaction, options \\ []) do
     include_zero_value? = Keyword.get(options, :include_zero_value, true)
 
-    if InternalTransaction.present_in_db?(transaction.block_number) or not include_zero_value? do
+    if InternalTransaction.present_in_db?(transaction.block_number, include_zero_value?) do
       InternalTransaction.transaction_to_internal_transactions(transaction.hash, options)
     else
       InternalTransactionOnDemand.fetch_by_transaction(transaction, options)
@@ -1365,8 +1429,9 @@ defmodule BlockScoutWeb.Chain do
 
     When internal transactions are present in the database (for recent blocks
     within the storage period), they are fetched from the DB. For older blocks
-    where zero-value internal transactions have been deleted, the function
-    falls back to fetching on-demand from the JSON-RPC node.
+    where zero-value internal transactions have been deleted, or when the internal
+    transactions storage is disabled, the function falls back to fetching on-demand
+    from the JSON-RPC node.
 
     ## Parameters
     - `block`: The block struct to fetch internal transactions for
@@ -1376,6 +1441,7 @@ defmodule BlockScoutWeb.Chain do
       - `:paging_options` - pagination options including page_size and key
       - `:type` - filter by transaction type
       - `:call_type` - filter by call type
+      - `:include_zero_value` - whether to include zero-value calls (default: true)
 
     ## Returns
     - List of InternalTransaction structs for the given block
@@ -1384,7 +1450,7 @@ defmodule BlockScoutWeb.Chain do
   def block_to_internal_transactions(block, options \\ []) do
     include_zero_value? = Keyword.get(options, :include_zero_value, true)
 
-    if InternalTransaction.present_in_db?(block.number) or not include_zero_value? do
+    if InternalTransaction.present_in_db?(block.number, include_zero_value?) do
       InternalTransaction.block_to_internal_transactions(block.number, options)
     else
       InternalTransactionOnDemand.fetch_by_block(block, options)
@@ -1404,17 +1470,21 @@ defmodule BlockScoutWeb.Chain do
       - `:paging_options` - pagination options including page_size and key
       - `:necessity_by_association` - associations to preload as required or optional
       - `:address_preloads` - addresses to preload with nested associations
+      - `:include_zero_value` - whether to include zero-value calls (default: true)
 
     ## Returns
-    - List of InternalTransaction structs for the given address
+    - `t:node_scan_result/1` with InternalTransaction structs for the given address, see
+      `Indexer.Fetcher.OnDemand.InternalTransaction.fetch_by_address/2` on the internal transactions fetched from the
+      node
   """
-  @spec address_to_internal_transactions(Hash.Address.t(), Keyword.t()) :: [InternalTransaction.t()]
+  @spec address_to_internal_transactions(Hash.Address.t(), Keyword.t()) ::
+          node_scan_result(InternalTransaction.t())
   def address_to_internal_transactions(address_hash, options \\ []) do
     paging_options = Keyword.get(options, :paging_options, default_paging_options())
 
     case paging_options do
       %PagingOptions{key: {0, 0, 0}} ->
-        []
+        {:ok, []}
 
       _ ->
         include_zero_value? = Keyword.get(options, :include_zero_value, true)
@@ -1422,13 +1492,13 @@ defmodule BlockScoutWeb.Chain do
         from_db = InternalTransaction.fetch_from_db_by_address(address_hash, options)
 
         from_node =
-          if include_zero_value? and InternalTransactionOnDemand.should_fetch?(from_db, paging_options.page_size) do
+          if InternalTransactionOnDemand.should_fetch?(from_db, paging_options.page_size, include_zero_value?) do
             InternalTransactionOnDemand.fetch_by_address(address_hash, options)
           else
-            []
+            {:ok, []}
           end
 
-        merge_internal_transactions(from_db, from_node, paging_options.page_size)
+        merge_with_node_scan(from_db, from_node, paging_options.page_size, :desc)
     end
   end
 
@@ -1438,76 +1508,173 @@ defmodule BlockScoutWeb.Chain do
 
     When internal transactions are present in the database (for recent blocks
     within the storage period), they are fetched from the DB. For older blocks
-    where zero-value internal transactions have been deleted, the function
-    falls back to fetching on-demand from the JSON-RPC node.
+    where zero-value internal transactions have been deleted, or when the internal
+    transactions storage is disabled, the function falls back to fetching on-demand
+    from the JSON-RPC node.
 
     ## Parameters
     - `transaction_or_address_hash_param_or_no_param`: Transaction or address hash or `:all` as a source to fetching internal transactions
     - `options`: Map of options
 
     ## Returns
-    - List of InternalTransaction fields maps for the given param
+    - `t:node_scan_result/1` with InternalTransaction fields maps for the given param, see
+      `Indexer.Fetcher.OnDemand.InternalTransaction.etherscan_fetch_by_address/2` and
+      `Indexer.Fetcher.OnDemand.InternalTransaction.etherscan_fetch_latest/1` on the internal transactions fetched
+      from the node
+    - `{:error, :startblock_required}` for `:all` in ascending order without `startblock` when the node is traced for
+      the internal transactions (their storage is disabled, or the deleted zero-value calls are requested): it would be
+      traced from the genesis block
   """
-  @spec list_internal_transactions(Hash.Full.t() | Hash.Address.t() | :all, map()) :: [map()]
+  @spec list_internal_transactions(Hash.Full.t() | Hash.Address.t() | :all, map()) ::
+          node_scan_result(map()) | {:error, :startblock_required}
   def list_internal_transactions(%Hash{byte_count: unquote(Hash.Full.byte_count())} = transaction_hash, raw_options) do
     options = Map.merge(Etherscan.default_options(), raw_options)
 
     case hash_to_transaction(transaction_hash) do
       {:ok, transaction} ->
-        if not options.include_zero_value or InternalTransaction.present_in_db?(transaction.block_number) do
-          Etherscan.list_internal_transactions(transaction.hash, options)
+        if InternalTransaction.present_in_db?(transaction.block_number, options.include_zero_value) do
+          {:ok, Etherscan.list_internal_transactions(transaction.hash, options)}
         else
-          InternalTransactionOnDemand.etherscan_fetch_by_transaction(transaction, options)
+          {:ok, InternalTransactionOnDemand.etherscan_fetch_by_transaction(transaction, options)}
         end
 
       {:error, :not_found} ->
-        []
+        {:ok, []}
     end
   end
 
   def list_internal_transactions(%Hash{byte_count: unquote(Hash.Address.byte_count())} = address_hash, raw_options) do
-    from_db = Etherscan.list_internal_transactions(address_hash, raw_options)
-
     options = Map.merge(Etherscan.default_options(), raw_options)
 
-    from_node =
-      if options.include_zero_value and InternalTransactionOnDemand.should_fetch?(from_db, options.page_size) do
-        InternalTransactionOnDemand.etherscan_fetch_by_address(address_hash, options)
-      else
-        []
-      end
+    from_db = Etherscan.list_internal_transactions(address_hash, options)
 
-    merge_internal_transactions(from_db, from_node, options.page_size, options.order_by_direction)
+    if InternalTransactionOnDemand.should_fetch?(from_db, options.page_size, options.include_zero_value) do
+      merge_address_internal_transactions_page(address_hash, from_db, options)
+    else
+      {:ok, from_db}
+    end
   end
 
   def list_internal_transactions(:all, raw_options) do
     options = Map.merge(Etherscan.default_options(), raw_options)
 
     cond do
+      InternalTransaction.storage_disabled?() ->
+        node_all_internal_transactions_page(options)
+
       not options.include_zero_value ->
-        Etherscan.list_internal_transactions(:all, options)
+        {:ok, Etherscan.list_internal_transactions(:all, options)}
 
       not is_nil(options[:endblock]) and not InternalTransaction.present_in_db?(options[:endblock]) ->
-        InternalTransactionOnDemand.etherscan_fetch_latest(options)
+        node_all_internal_transactions_page(options)
 
       Application.get_env(:explorer, DeleteZeroValueInternalTransactions)[:enabled] ->
         from_db = Etherscan.list_internal_transactions(:all, options)
 
-        from_node =
-          if InternalTransactionOnDemand.should_fetch?(from_db, options.page_size) do
-            InternalTransactionOnDemand.etherscan_fetch_latest(options)
-          else
-            []
-          end
-
-        merge_internal_transactions(from_db, from_node, options.page_size, options.order_by_direction)
+        if InternalTransactionOnDemand.should_fetch?(from_db, options.page_size) do
+          merge_all_internal_transactions_page(from_db, options)
+        else
+          {:ok, from_db}
+        end
 
       true ->
-        Etherscan.list_internal_transactions(:all, options)
+        {:ok, Etherscan.list_internal_transactions(:all, options)}
     end
   end
 
-  defp merge_internal_transactions(first_list, second_list, limit, sort_direction \\ :desc) do
+  # In the ascending order, the node is scanned from `startblock`: without it, the scan would start at the genesis block,
+  # and the whole chain would be traced request by request
+  defp merge_all_internal_transactions_page(_page_from_db, %{order_by_direction: :asc, startblock: nil}),
+    do: {:error, :startblock_required}
+
+  # The node scan can stop before the requested page (see `merge_with_node_scan/4`), so the page is cut out
+  # of the merged items like in `merge_address_internal_transactions_page/3`
+  defp merge_all_internal_transactions_page(page_from_db, %{page_number: page_number, page_size: page_size} = options) do
+    leading_options = %{options | page_number: 1, page_size: page_number * page_size}
+
+    leading_from_db =
+      if page_number == 1,
+        do: page_from_db,
+        else: Etherscan.list_internal_transactions(:all, leading_options)
+
+    leading_from_db
+    |> merge_with_node_scan(
+      InternalTransactionOnDemand.etherscan_fetch_latest(leading_options),
+      leading_options.page_size,
+      options.order_by_direction
+    )
+    |> map_scan_items(&Enum.drop(&1, (page_number - 1) * page_size))
+  end
+
+  # The internal transactions are fetched from the node only, see `merge_all_internal_transactions_page/2` on the
+  # ascending order without `startblock`
+  defp node_all_internal_transactions_page(%{order_by_direction: :asc, startblock: nil}),
+    do: {:error, :startblock_required}
+
+  # The page is cut out of the leading items like in `merge_all_internal_transactions_page/2`: the scan result is
+  # settled on all of them
+  defp node_all_internal_transactions_page(%{page_number: page_number, page_size: page_size} = options) do
+    %{options | page_number: 1, page_size: page_number * page_size}
+    |> InternalTransactionOnDemand.etherscan_fetch_latest()
+    |> settle_node_scan()
+    |> map_scan_items(&Enum.drop(&1, (page_number - 1) * page_size))
+  end
+
+  # Merges the DB items with the ones of a node scan. When the scan stopped before `next_block_number`, the
+  # internal transactions of that block and the following ones (in the scan order) that are not in the DB (not
+  # stored, or deleted zero-value calls) are not fetched yet, so their DB items are left for the next request, and
+  # the result stays incomplete unless it fills the page.
+  defp merge_with_node_scan(from_db, {:ok, from_node}, limit, sort_direction),
+    do: {:ok, merge_internal_transactions(from_db, from_node, limit, sort_direction)}
+
+  defp merge_with_node_scan(from_db, {status, from_node, next_block_number}, limit, sort_direction)
+       when status in [:incomplete, :failed] do
+    merged =
+      from_db
+      |> Enum.filter(&scanned_block_number?(&1.block_number, next_block_number, sort_direction))
+      |> merge_internal_transactions(from_node, limit, sort_direction)
+
+    if Enum.count(merged) >= limit, do: {:ok, merged}, else: settle_node_scan({status, merged, next_block_number})
+  end
+
+  # A scan stopped at a block that fails to be traced goes on with that block in the next request. When nothing is
+  # found before it, the next request would be the same as this one, so the failure is reported instead.
+  defp settle_node_scan({:failed, [], failed_block_number}),
+    do: {:error, {:internal_transactions_trace_failed, failed_block_number}}
+
+  defp settle_node_scan({:failed, items, failed_block_number}), do: {:incomplete, items, failed_block_number}
+  defp settle_node_scan(result), do: result
+
+  defp map_scan_items({:error, _} = error, _fun), do: error
+  defp map_scan_items(result, fun), do: InternalTransactionOnDemand.map_scan_result(result, fun)
+
+  defp scanned_block_number?(block_number, next_block_number, :asc), do: block_number < next_block_number
+  defp scanned_block_number?(block_number, next_block_number, _desc), do: block_number > next_block_number
+
+  # The DB and the node have different items, so their pages don't match: both are read from the first item up to the
+  # end of the requested page, and the page is cut out of their merged items
+  defp merge_address_internal_transactions_page(
+         address_hash,
+         page_from_db,
+         %{page_number: page_number, page_size: page_size} = options
+       ) do
+    leading_options = %{options | page_number: 1, page_size: page_number * page_size}
+
+    leading_from_db =
+      if page_number == 1,
+        do: page_from_db,
+        else: Etherscan.list_internal_transactions(address_hash, leading_options)
+
+    leading_from_db
+    |> merge_with_node_scan(
+      InternalTransactionOnDemand.etherscan_fetch_by_address(address_hash, leading_options),
+      leading_options.page_size,
+      options.order_by_direction
+    )
+    |> map_scan_items(&Enum.drop(&1, (page_number - 1) * page_size))
+  end
+
+  defp merge_internal_transactions(first_list, second_list, limit, sort_direction) do
     sort_func =
       case sort_direction do
         :asc -> &<=/2

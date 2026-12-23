@@ -3,18 +3,19 @@ defmodule Indexer.Fetcher.Beacon.DepositTest do
   use EthereumJSONRPC.Case
   use Explorer.DataCase, async: false
 
-  import ExUnit.CaptureLog, only: [capture_log: 1]
   import Mox
-  import Ecto.Query
-
-  alias Explorer.Chain.Beacon.Deposit
-  alias Indexer.Fetcher.Beacon.Deposit.Supervisor, as: DepositSupervisor
-  alias Indexer.Fetcher.Beacon.Deposit, as: DepositFetcher
 
   setup :verify_on_exit!
   setup :set_mox_global
 
   if Application.compile_env(:explorer, :chain_type) == :ethereum do
+    import ExUnit.CaptureLog, only: [capture_log: 1]
+    import Ecto.Query
+
+    alias Explorer.Chain.Beacon.Deposit
+    alias Indexer.Fetcher.Beacon.Deposit.Supervisor, as: DepositSupervisor
+    alias Indexer.Fetcher.Beacon.Deposit, as: DepositFetcher
+
     setup do
       initial_supervisor_env = Application.get_env(:indexer, DepositSupervisor)
       initial_chain_id = Application.get_env(:indexer, :chain_id)
@@ -390,10 +391,11 @@ defmodule Indexer.Fetcher.Beacon.DepositTest do
         log_from_node =
           build(:beacon_deposit_log,
             address: deposit_contract_address,
-            deposit_index: 0
+            deposit_index: 0,
+            transaction: build(:transaction)
           )
 
-        deposit_signature = log_from_node.first_topic
+        deposit_signature = Deposit.event_signature()
         log_from_node_block_number_quantity = EthereumJSONRPC.integer_to_quantity(log_from_node.block_number)
         log_from_node_transaction_hash = log_from_node.transaction.hash
 
@@ -551,7 +553,7 @@ defmodule Indexer.Fetcher.Beacon.DepositTest do
             block: transaction_with_missing_logs.block
           )
 
-        deposit_signature = log_from_node.first_topic
+        deposit_signature = Deposit.event_signature()
         log_from_node_block_number_quantity = EthereumJSONRPC.integer_to_quantity(log_from_node.block_number)
         log_from_node_transaction_hash = log_from_node.transaction.hash
 
@@ -637,10 +639,11 @@ defmodule Indexer.Fetcher.Beacon.DepositTest do
         log_from_node =
           build(:beacon_deposit_log,
             address: deposit_contract_address,
-            deposit_index: 0
+            deposit_index: 0,
+            transaction: build(:transaction)
           )
 
-        deposit_signature = log_from_node.first_topic
+        deposit_signature = Deposit.event_signature()
         log_from_node_block_number_quantity = EthereumJSONRPC.integer_to_quantity(log_from_node.block_number)
         log_from_node_transaction_hash = log_from_node.transaction.hash
 
@@ -787,10 +790,11 @@ defmodule Indexer.Fetcher.Beacon.DepositTest do
         log_from_node =
           build(:beacon_deposit_log,
             address: deposit_contract_address,
-            deposit_index: 1
+            deposit_index: 1,
+            transaction: build(:transaction)
           )
 
-        deposit_signature = log_from_node.first_topic
+        deposit_signature = Deposit.event_signature()
         log_from_node_block_number_quantity = EthereumJSONRPC.integer_to_quantity(log_from_node.block_number)
         log_from_node_transaction_hash = log_from_node.transaction.hash
 

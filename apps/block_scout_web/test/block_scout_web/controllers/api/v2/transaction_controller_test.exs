@@ -10,11 +10,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
   import Mox
 
   alias Explorer.Account.{Identity, WatchlistAddress}
-  alias Explorer.Chain.{Address, FheOperation, InternalTransaction, Log, Token, TokenTransfer, Transaction, Wei}
+  alias Explorer.Chain.{Address, InternalTransaction, Log, Token, TokenTransfer, Transaction, Wei}
   alias Explorer.Chain.Beacon.Deposit, as: BeaconDeposit
   alias Explorer.{Repo, TestHelper}
-
-  require Logger
 
   setup do
     Supervisor.terminate_child(Explorer.Supervisor, Explorer.Chain.Cache.Transactions.child_id())
@@ -285,6 +283,20 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       assert address_hash == Address.checksum(authorization.address)
       assert authority == Address.checksum(authorization.authority)
+      assert "set_code_transaction" in response["transaction_types"]
+    end
+
+    test "returns empty authorization list for pending EIP-7702 (type 4) transaction that has authorizations in the DB",
+         %{conn: conn} do
+      # A transaction that became pending after a reorg keeps the rows that the
+      # import of the lost block wrote.
+      transaction = insert(:transaction, type: 4)
+      insert(:signed_authorization, transaction: transaction, index: 0, status: :ok)
+
+      request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+      response = json_response(request, 200)
+
+      assert response["authorization_list"] == []
       assert "set_code_transaction" in response["transaction_types"]
     end
 
@@ -571,7 +583,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       assert Enum.count(response["token_transfers"]) == 1
       assert is_map(Enum.at(response["token_transfers"], 0)["total"])
-      assert compare_item(%TokenTransfer{tt | amount: 2}, Enum.at(response["token_transfers"], 0))
+      assert compare_item(%{tt | amount: 2}, Enum.at(response["token_transfers"], 0))
     end
 
     test "return transaction with input starting with 0x", %{conn: conn} do
@@ -617,8 +629,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         {bid_contract, transaction} = insert_suave_bid_transaction()
 
         insert(:log,
-          transaction_hash: transaction.hash,
           transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
           address: bid_contract,
           first_topic: "0x83481d5b04dea534715acad673a8177a46fc93882760f36bdc16ccac439d504e",
           data:
@@ -636,8 +649,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         # `address_hash`, `first_topic` and `data` are kept only in `address_id`,
         # `first_topic_id` and `compressed_data` since v12
         insert(:log,
-          transaction_hash: transaction.hash,
           transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
           address: bid_contract,
           address_hash: nil,
           first_topic: nil,
@@ -651,22 +665,6 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         request = get(conn, "/api/v2/transactions/#{transaction.hash}")
 
         assert %{"allowed_peekers" => ["0x3078505152535455565758595a5b5C5D5E5f6061"]} = json_response(request, 200)
-      end
-    end
-
-    if @chain_type == :optimism do
-      test "returns transaction with interop message", %{conn: conn} do
-        transaction = insert(:transaction)
-
-        insert(:op_interop_message,
-          init_transaction_hash: transaction.hash,
-          payload: "0x30787849009c24f10a91a327a9f2ed94ebc49ee9"
-        )
-
-        request = get(conn, "/api/v2/transactions/#{transaction.hash}")
-
-        assert %{"op_interop_messages" => [%{"payload" => "0x30787849009c24f10a91a327a9f2ed94ebc49ee9"}]} =
-                 json_response(request, 200)
       end
     end
   end
@@ -749,6 +747,62 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       assert Enum.count(response["items"]) == 1
       assert response["next_page_params"] == nil
       compare_item(internal_transaction, Enum.at(response["items"], 0))
+    end
+
+    # `EthereumJSONRPC.RSK` and `EthereumJSONRPC.Filecoin` variants trace whole blocks instead of transactions
+    if Application.compile_env(:explorer, :chain_type) not in [:rsk, :filecoin] do
+      test "returns internal transactions fetched from the node when their storage is disabled", %{conn: conn} do
+        put_internal_transactions_storage_disabled(false)
+
+        transaction =
+          :transaction
+          |> insert()
+          |> with_block()
+
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, params: _}], _ ->
+          {:ok,
+           [
+             %{
+               id: id,
+               result: %{
+                 "type" => "CALL",
+                 "from" => "0x117b358218da5a4f647072ddb50ded038ed63d17",
+                 "to" => "0x205a6b72ce16736c9d87172568a9c0cb9304de0d",
+                 "value" => "0x0",
+                 "gas" => "0x106f5",
+                 "gasUsed" => "0x106f5",
+                 "input" => "0x",
+                 "output" => "0x",
+                 "calls" => [
+                   %{
+                     "type" => "CALL",
+                     "from" => "0x205a6b72ce16736c9d87172568a9c0cb9304de0d",
+                     "to" => "0x4200000000000000000000000000000000000015",
+                     "value" => "0x1",
+                     "gas" => "0xe9a3c",
+                     "gasUsed" => "0x4a28",
+                     "input" => "0x",
+                     "output" => "0x"
+                   }
+                 ]
+               }
+             }
+           ]}
+        end)
+
+        request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/internal-transactions")
+
+        assert %{
+                 "items" => [
+                   %{
+                     "index" => 1,
+                     "value" => "1",
+                     "to" => %{"hash" => "0x4200000000000000000000000000000000000015"}
+                   }
+                 ],
+                 "next_page_params" => nil
+               } = json_response(request, 200)
+      end
     end
 
     test "return list with next_page_params", %{conn: conn} do
@@ -1424,7 +1478,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers =
         for i <- tt do
-          %TokenTransfer{i | token_ids: [id], amount: Decimal.new(1275)}
+          %{i | token_ids: [id], amount: Decimal.new(1275)}
         end
 
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/token-transfers")
@@ -1490,7 +1544,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers =
         for i <- 0..50 do
-          %TokenTransfer{tt | token_ids: [i], amount: i}
+          %{tt | token_ids: [i], amount: i}
         end
 
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/token-transfers")
@@ -1526,7 +1580,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_1 =
         for i <- 0..24 do
-          %TokenTransfer{tt_1 | token_ids: [i], amount: i}
+          %{tt_1 | token_ids: [i], amount: i}
         end
 
       tt_2 =
@@ -1542,7 +1596,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_2 =
         for i <- 25..49 do
-          %TokenTransfer{tt_2 | token_ids: [i], amount: i}
+          %{tt_2 | token_ids: [i], amount: i}
         end
 
       tt_3 =
@@ -1585,7 +1639,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_1 =
         for i <- 0..24 do
-          %TokenTransfer{tt_1 | token_ids: [i], amount: i}
+          %{tt_1 | token_ids: [i], amount: i}
         end
 
       tt_2 =
@@ -1601,7 +1655,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       token_transfers_2 =
         for i <- 25..50 do
-          %TokenTransfer{tt_2 | token_ids: [i], amount: i}
+          %{tt_2 | token_ids: [i], amount: i}
         end
 
       request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/token-transfers")
@@ -2492,6 +2546,137 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       assert response = json_response(request, 200)
       assert Enum.count(response["items"]) == 5
     end
+
+    # `EthereumJSONRPC.RSK` and `EthereumJSONRPC.Filecoin` variants trace blocks with `trace_block`
+    if @chain_type not in [:rsk, :filecoin] do
+      test "takes the internal transactions traced on the node into account when their storage is disabled", %{
+        conn: conn
+      } do
+        put_internal_transactions_storage_disabled(true)
+
+        block_before = insert(:block)
+
+        transaction =
+          :transaction
+          |> insert()
+          |> with_block(status: :ok)
+          |> Repo.preload(block: :miner)
+
+        recipient = insert(:address)
+        contract = insert(:contract_address)
+
+        for address <- [transaction.from_address, transaction.to_address, transaction.block.miner, recipient, contract] do
+          insert(:address_coin_balance,
+            address: address,
+            address_hash: address.hash,
+            block_number: block_before.number,
+            value: %Wei{value: Decimal.new(1000)}
+          )
+        end
+
+        block_quantity = EthereumJSONRPC.integer_to_quantity(transaction.block_number)
+
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, params: [^block_quantity, _]}], _ ->
+          {:ok, [%{id: id, error: %{code: -32_000, message: "tracing failed"}}]}
+        end)
+
+        request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/state-changes")
+
+        # the coin balance changes would miss the value moved by the internal transactions
+        assert %{"message" => message} = json_response(request, 500)
+        assert message == "Failed to fetch internal transactions of block #{transaction.block_number} from the node"
+
+        # `debug_traceBlockByNumber` result with the transaction transferring value in nested calls: to the recipient,
+        # and to the contract it creates, which is credited like the created contract stored in the DB
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, params: [^block_quantity, _]}], _ ->
+          {:ok,
+           [
+             %{
+               id: id,
+               result: [
+                 %{
+                   "result" => %{
+                     "calls" => [
+                       %{
+                         "from" => to_string(transaction.to_address_hash),
+                         "gas" => "0xe9a3c",
+                         "gasUsed" => "0x4a28",
+                         "input" => "0x",
+                         "output" => "0x",
+                         "to" => to_string(recipient.hash),
+                         "type" => "CALL",
+                         "value" => "0x7"
+                       },
+                       %{
+                         "from" => to_string(transaction.to_address_hash),
+                         "gas" => "0xe9a3c",
+                         "gasUsed" => "0x4a28",
+                         "input" => "0x6080604052",
+                         "output" => "0x6080604052",
+                         "to" => to_string(contract.hash),
+                         "type" => "CREATE",
+                         "value" => "0x5"
+                       }
+                     ],
+                     "from" => to_string(transaction.from_address_hash),
+                     "gas" => "0xf4240",
+                     "gasUsed" => "0xb6f9",
+                     "input" => "0x",
+                     "output" => "0x",
+                     "to" => to_string(transaction.to_address_hash),
+                     "type" => "CALL",
+                     "value" => "0x0"
+                   },
+                   "txHash" => to_string(transaction.hash)
+                 }
+               ]
+             }
+           ]}
+        end)
+
+        request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/state-changes")
+
+        assert %{"items" => items} = json_response(request, 200)
+        changes = Map.new(items, &{&1["address"]["hash"], &1["change"]})
+        assert changes[Address.checksum(recipient.hash)] == "7"
+        assert changes[Address.checksum(contract.hash)] == "5"
+      end
+
+      test "traces the transactions of the block up to the requested one when their storage is disabled", %{
+        conn: conn
+      } do
+        put_internal_transactions_storage_disabled(false)
+
+        block = insert(:block)
+        transaction = :transaction |> insert() |> with_block(block, status: :ok)
+        # the later transaction of the block is not traced
+        :transaction |> insert() |> with_block(block, status: :ok)
+        transaction_hash_str = to_string(transaction.hash)
+
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, params: [^transaction_hash_str, _]}], _ ->
+          {:ok,
+           [
+             %{
+               id: id,
+               result: %{
+                 "from" => to_string(transaction.from_address_hash),
+                 "gas" => "0xf4240",
+                 "gasUsed" => "0xb6f9",
+                 "input" => "0x",
+                 "output" => "0x",
+                 "to" => to_string(transaction.to_address_hash),
+                 "type" => "CALL",
+                 "value" => "0x0"
+               }
+             }
+           ]}
+        end)
+
+        request = get(conn, "/api/v2/transactions/#{transaction_hash_str}/state-changes")
+
+        assert %{"items" => _} = json_response(request, 200)
+      end
+    end
   end
 
   if @chain_identity == {:optimism, :celo} do
@@ -2673,6 +2858,18 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
     end
   end
 
+  if Application.compile_env(:explorer, :chain_type) == :optimism do
+    describe "OP Stack post-exec transaction" do
+      test "has no nonce", %{conn: conn} do
+        post_exec = :transaction |> insert(type: 0x7D, nonce: 0, to_address: nil) |> with_block(status: :ok)
+        regular = :transaction |> insert(type: 2, nonce: 0) |> with_block(status: :ok)
+
+        assert %{"nonce" => nil} = conn |> get("/api/v2/transactions/#{post_exec.hash}") |> json_response(200)
+        assert %{"nonce" => 0} = conn |> get("/api/v2/transactions/#{regular.hash}") |> json_response(200)
+      end
+    end
+  end
+
   describe "/transactions/{transaction_hash}/raw-trace" do
     test "returns raw trace from node", %{conn: conn} do
       transaction =
@@ -2719,6 +2916,27 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       assert response = json_response(request, 500)
       assert response == "Error while raw trace fetching"
+    end
+
+    test "returns empty trace for a pending transaction", %{conn: conn} do
+      transaction = insert(:transaction)
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/raw-trace")
+
+      assert json_response(request, 200) == []
+    end
+
+    test "returns empty trace for an OP Stack post-exec transaction without requesting the node", %{conn: conn} do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      Application.put_env(:explorer, :chain_type, :optimism)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      transaction = :transaction |> insert(type: 0x7D, to_address: nil) |> with_block(status: :ok)
+
+      # no `EthereumJSONRPC.Mox` expectation is set, so a request to the node would fail the test
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/raw-trace")
+
+      assert json_response(request, 200) == []
     end
   end
 
@@ -2880,6 +3098,43 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         check_paginated_response(response, response_2nd_page, deposits)
       end
     end
+
+    describe "transactions/{transaction_hash}/blobs" do
+      test "get 404 on non-existing transaction", %{conn: conn} do
+        transaction = build(:transaction)
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}/blobs")
+        assert %{"message" => "Not found"} = json_response(request, 404)
+      end
+
+      test "get blobs in the order the transaction references them", %{conn: conn} do
+        fetched_blob = insert(:blob)
+        not_fetched_blob = build(:blob)
+        transaction = insert(:transaction, type: 3) |> with_block()
+
+        insert(:blob_transaction,
+          hash: transaction.hash,
+          blob_versioned_hashes: [not_fetched_blob.hash, fetched_blob.hash]
+        )
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}/blobs")
+        assert %{"items" => [not_fetched_item, fetched_item]} = json_response(request, 200)
+
+        assert not_fetched_item == %{
+                 "hash" => to_string(not_fetched_blob.hash),
+                 "blob_data" => nil,
+                 "kzg_commitment" => nil,
+                 "kzg_proof" => nil
+               }
+
+        assert fetched_item == %{
+                 "hash" => to_string(fetched_blob.hash),
+                 "blob_data" => to_string(fetched_blob.blob_data),
+                 "kzg_commitment" => to_string(fetched_blob.kzg_commitment),
+                 "kzg_proof" => to_string(fetched_blob.kzg_proof)
+               }
+      end
+    end
   end
 
   defp compare_item(%Transaction{} = transaction, json) do
@@ -3025,6 +3280,26 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
   end
 
   defp check_total(_, _, _), do: true
+
+  # The internal transactions are traced on the node by the Geth variant: by blocks, or by transactions when the blocks
+  # are not traceable
+  defp put_internal_transactions_storage_disabled(block_traceable?) do
+    initial_config = Application.get_env(:explorer, InternalTransaction)
+    initial_geth_config = Application.get_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth)
+
+    Application.put_env(:explorer, InternalTransaction, Keyword.merge(initial_config || [], storage_disabled?: true))
+
+    Application.put_env(
+      :ethereum_jsonrpc,
+      EthereumJSONRPC.Geth,
+      Keyword.merge(initial_geth_config || [], tracer: "call_tracer", block_traceable?: block_traceable?)
+    )
+
+    on_exit(fn ->
+      Application.put_env(:explorer, InternalTransaction, initial_config)
+      Application.put_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth, initial_geth_config)
+    end)
+  end
 
   # An ERC-8056 token that doubled on 2026-06-01, and a transaction that moved
   # it a month before, while the multiplier was still 1.0.
@@ -3629,6 +3904,26 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       Bypass.down(bypass)
     end
 
+    test "returns no summaries for an OP Stack post-exec transaction without requesting the interpreter", %{conn: conn} do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      Application.put_env(:explorer, :chain_type, :optimism)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      # no expectations are set, so any request, including the one to the cache, would fail the test
+      bypass = Bypass.open()
+
+      Application.put_env(:block_scout_web, BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation,
+        enabled: true,
+        service_url: "http://localhost:#{bypass.port}"
+      )
+
+      transaction = :transaction |> insert(type: 0x7D, to_address: nil) |> with_block(status: :ok)
+
+      request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/summary")
+
+      assert json_response(request, 200) == %{"success" => true, "data" => %{"summaries" => []}}
+    end
+
     test "returns an error when the interpreter response can't be decoded", %{conn: conn} do
       bypass = Bypass.open()
 
@@ -3760,95 +4055,6 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
       assert address_json["is_scam"] == true
 
       Bypass.down(bypass)
-    end
-  end
-
-  if @chain_type == :neon do
-    import Ecto.Query, only: [from: 2]
-
-    describe "neon linked transactions service" do
-      test "fetches data from the node and caches in the db", %{conn: conn} do
-        transaction = insert(:transaction)
-        transaction_hash = to_string(transaction.hash)
-
-        dummy_response =
-          Enum.map(1..:rand.uniform(10), fn _ ->
-            :crypto.strong_rand_bytes(64) |> Base.encode64()
-          end)
-
-        EthereumJSONRPC.Mox
-        |> expect(
-          :json_rpc,
-          fn
-            %{id: 1, params: [^transaction_hash], method: "neon_getSolanaTransactionByNeonTransaction", jsonrpc: "2.0"},
-            _options ->
-              {:ok, dummy_response}
-          end
-        )
-
-        request = get(conn, "/api/v2/transactions/#{transaction_hash}/external-transactions")
-        assert response = json_response(request, 200)
-        assert ^response = dummy_response
-
-        records =
-          from(
-            solanaTransaction in Explorer.Chain.Neon.LinkedSolanaTransactions,
-            where: solanaTransaction.neon_transaction_hash == ^transaction.hash.bytes,
-            select: solanaTransaction.solana_transaction_hash
-          )
-          |> Repo.all()
-
-        assert length(dummy_response) == length(records) and
-                 Enum.all?(dummy_response, fn dummy -> Enum.member?(records, dummy) end)
-
-        EthereumJSONRPC.Mox
-        |> expect(:json_rpc, fn _, _ -> {:error, "must use DB cache"} end)
-
-        request = get(conn, "/api/v2/transactions/#{transaction_hash}/external-transactions")
-        assert response = json_response(request, 200)
-
-        assert length(response) == length(dummy_response) and
-                 Enum.all?(dummy_response, fn dummy -> Enum.member?(response, dummy) end)
-      end
-
-      test "returns an error when RPC node request fails", %{conn: conn} do
-        transaction = insert(:transaction)
-
-        EthereumJSONRPC.Mox
-        |> expect(:json_rpc, fn _, _ -> {:error, "must fail"} end)
-
-        request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/external-transactions")
-        assert response = json_response(request, 500)
-
-        assert response == %{
-                 "error" => "Unable to fetch external linked transactions",
-                 "reason" => "\"Unable to fetch data from the node: \\\"must fail\\\"\""
-               }
-      end
-
-      test "returns empty list when RPC returns empty list", %{conn: conn} do
-        transaction = insert(:transaction)
-
-        EthereumJSONRPC.Mox
-        |> expect(:json_rpc, fn _, _ -> {:ok, []} end)
-
-        request = get(conn, "/api/v2/transactions/#{to_string(transaction.hash)}/external-transactions")
-        assert response = json_response(request, 200)
-        assert ^response = []
-      end
-
-      test "returns 422 for invalid transaction hash", %{conn: conn} do
-        request = get(conn, "/api/v2/transactions/invalid_hash/external-transactions")
-        assert response = json_response(request, 422)
-
-        assert response["errors"] == [
-                 %{
-                   "detail" => "Invalid format. Expected ~r/^0x([A-Fa-f0-9]{64})$/",
-                   "source" => %{"pointer" => "/transaction_hash_param"},
-                   "title" => "Invalid value"
-                 }
-               ]
-      end
     end
   end
 
@@ -4293,8 +4499,10 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
         Application.put_env(:explorer, Transaction, old_env)
       end)
 
+      # logs are matched by the transaction position, so the transaction is collated
       transaction =
-        insert(:transaction,
+        :transaction
+        |> insert(
           to_address_hash: bid_contract.hash,
           to_address: bid_contract,
           execution_node_hash: bid_contract.hash,
@@ -4303,6 +4511,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
           wrapped_input: "0x",
           wrapped_hash: transaction_hash()
         )
+        |> with_block()
 
       {bid_contract, transaction}
     end

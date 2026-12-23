@@ -38,7 +38,6 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
   alias Explorer.Chain.Import.Runner.Address.CurrentTokenBalances
   alias Explorer.Chain.Import.Runner.{Addresses, TokenInstances, Tokens}
   alias Explorer.Chain.InternalTransaction.DeleteQueue, as: InternalTransactionDeleteQueue
-  alias Explorer.Chain.Zilliqa.Zrc2.TokenTransfer, as: Zrc2TokenTransfer
   alias Explorer.Prometheus.Instrumenter
   alias Explorer.Repo, as: ExplorerRepo
   alias Explorer.Utility.{CountersRefetchBlock, MissingBlockRange}
@@ -47,7 +46,6 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
   alias Explorer.Chain.Celo.ElectionReward, as: CeloElectionReward
   alias Explorer.Chain.Celo.Epoch, as: CeloEpoch
   alias Explorer.Chain.Celo.EpochReward, as: CeloEpochReward
-  alias Explorer.Utility.LogHelper
 
   @behaviour Runner
 
@@ -80,6 +78,17 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
       |> Map.put(:timestamps, timestamps)
 
     hashes = Enum.map(changes_list, & &1.hash)
+
+    # Bind only what the Multi closures need: `options` carries every runner's raw params,
+    # and capturing it copies all of them into each import task.
+    second_degree_relations_timeout =
+      options[Runner.Block.SecondDegreeRelations.option_key()][:timeout] ||
+        Runner.Block.SecondDegreeRelations.timeout()
+
+    fork_transactions_timeout = options[Runner.Transactions.option_key()][:timeout] || Runner.Transactions.timeout()
+
+    transaction_forks_timeout =
+      options[Runner.Transaction.Forks.option_key()][:timeout] || Runner.Transaction.Forks.timeout()
 
     # Enforce ShareLocks tables order (see docs: sharelocks.md)
     run_func = fn repo ->
@@ -137,9 +146,7 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
       Instrumenter.block_import_stage_runner(
         fn ->
           update_block_second_degree_relations(repo, hashes, %{
-            timeout:
-              options[Runner.Block.SecondDegreeRelations.option_key()][:timeout] ||
-                Runner.Block.SecondDegreeRelations.timeout(),
+            timeout: second_degree_relations_timeout,
             timestamps: timestamps
           })
         end,
@@ -161,7 +168,7 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
         fn ->
           fork_transactions(%{
             repo: repo,
-            timeout: options[Runner.Transactions.option_key()][:timeout] || Runner.Transactions.timeout(),
+            timeout: fork_transactions_timeout,
             timestamps: timestamps,
             blocks_changes: changes_list
           })
@@ -176,7 +183,7 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
         fn ->
           derive_transaction_forks(%{
             repo: repo,
-            timeout: options[Runner.Transaction.Forks.option_key()][:timeout] || Runner.Transaction.Forks.timeout(),
+            timeout: transaction_forks_timeout,
             timestamps: timestamps,
             transactions: transactions
           })
@@ -533,9 +540,6 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
             index: nil,
             status: nil,
             error: nil,
-            max_priority_fee_per_gas: nil,
-            max_fee_per_gas: nil,
-            type: nil,
             updated_at: ^updated_at
           ]
         ],
@@ -663,6 +667,17 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
         )
       )
 
+    # `updated_at` tells when the block was last imported:
+    # `Explorer.Chain.Address.CoinBalance.min_block_number_without_miner_coin_balance/3`
+    # relies on it to find the blocks whose import is not finished. So a block
+    # whose fields are all the same is still written when it was last written
+    # more than an hour ago. Below that the write is skipped as before, so that
+    # the same head block imported twice in a row is not written twice.
+    stale_updated_at_condition =
+      dynamic([block], fragment("? < EXCLUDED.updated_at - interval '1 hour'", block.updated_at))
+
+    base_condition = dynamic(^base_condition or ^stale_updated_at_condition)
+
     case on_conflict_chain_type_extension(chain_type) do
       {chain_type_fields, chain_type_condition} ->
         base_with_chain_type_fields = Keyword.merge(base_fields, chain_type_fields)
@@ -738,21 +753,6 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
           block.send_count,
           block.send_root,
           block.l1_block_number
-        )
-      )
-    }
-  end
-
-  defp on_conflict_chain_type_extension(:zilliqa) do
-    {
-      [
-        zilliqa_view: dynamic(fragment("EXCLUDED.zilliqa_view"))
-      ],
-      dynamic(
-        [block],
-        fragment(
-          "EXCLUDED.zilliqa_view IS DISTINCT FROM ?",
-          block.zilliqa_view
         )
       )
     }
@@ -912,16 +912,6 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
       )
     end
 
-    if Application.get_env(:explorer, :chain_type) == :zilliqa do
-      repo.delete_all(
-        from(
-          zrc2_token_transfer in Zrc2TokenTransfer,
-          where: zrc2_token_transfer.block_number in ^block_numbers and zrc2_token_transfer.block_hash in ^block_hashes
-        ),
-        timeout: timeout
-      )
-    end
-
     :ok
   end
 
@@ -1037,28 +1027,44 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
 
     filtered_address_hashes = repo.all(filtered_address_hashes_query)
 
-    last_balances_query =
-      from(cb in Address.CoinBalance,
-        where: cb.address_hash in ^filtered_address_hashes,
-        where: not is_nil(cb.value),
-        distinct: cb.address_hash,
-        order_by: [asc: cb.address_hash, desc: cb.block_number],
-        select: %{
-          hash: cb.address_hash,
-          fetched_coin_balance: cb.value,
-          fetched_coin_balance_block_number: cb.block_number
-        }
-      )
-
     addresses_params =
-      last_balances_query
-      |> repo.all()
+      filtered_address_hashes
+      |> last_coin_balances_query()
+      |> repo.all(timeout: options.timeout)
       |> Enum.sort_by(& &1.hash)
 
     addresses_options =
       Map.put(options, :on_conflict, {:replace, [:fetched_coin_balance, :fetched_coin_balance_block_number]})
 
     Addresses.insert(repo, addresses_params, addresses_options)
+  end
+
+  # Reads only the latest non-NULL coin balance of each address with a backward
+  # scan of the (address_hash, block_number) primary key. `DISTINCT ON` over all
+  # rows of the addresses read and sorted the whole balance history instead,
+  # which takes tens of minutes for block builder fee recipients and holds the
+  # import transaction's row locks for that time.
+  defp last_coin_balances_query(address_hashes) do
+    last_balance_query =
+      from(cb in Address.CoinBalance,
+        where: cb.address_hash == parent_as(:address).hash,
+        where: not is_nil(cb.value),
+        order_by: [desc: cb.block_number],
+        limit: 1,
+        select: %{value: cb.value, block_number: cb.block_number}
+      )
+
+    from(
+      address in fragment("SELECT unnest(?) AS hash", type(^address_hashes, {:array, Hash.Address})),
+      as: :address,
+      inner_lateral_join: cb in subquery(last_balance_query),
+      on: true,
+      select: %{
+        hash: type(address.hash, Hash.Address),
+        fetched_coin_balance: cb.value,
+        fetched_coin_balance_block_number: cb.block_number
+      }
+    )
   end
 
   defp delete_address_token_balances(_, [], _), do: {:ok, []}
@@ -1276,13 +1282,7 @@ defmodule Explorer.Chain.Import.Runner.Blocks do
       Log
       |> where([l], l.block_number in ^non_consensus_block_numbers)
       |> select([l], select_ctid(l))
-      |> then(fn query ->
-        if LogHelper.primary_key_updated?() do
-          order_by(query, [l], [l.transaction_index, l.index, l.block_number])
-        else
-          order_by(query, [l], [l.transaction_hash, l.index, l.block_hash])
-        end
-      end)
+      |> order_by([l], [l.transaction_index, l.index, l.block_number])
       |> lock("FOR UPDATE")
 
     query =

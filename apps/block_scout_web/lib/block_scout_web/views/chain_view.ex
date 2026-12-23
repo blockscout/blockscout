@@ -3,9 +3,9 @@ defmodule BlockScoutWeb.ChainView do
   use BlockScoutWeb, :view
 
   require Decimal
-  import Number.Currency, only: [number_to_currency: 2]
   import BlockScoutWeb.API.V2.Helper, only: [market_cap: 2]
 
+  alias BlockScoutWeb.Cldr.Number, as: CldrNumber
   alias BlockScoutWeb.LayoutView
   alias Explorer.Chain.Cache.GasPriceOracle
 
@@ -42,11 +42,11 @@ defmodule BlockScoutWeb.ChainView do
   end
 
   def format_currency_value(value, symbol) when is_float(value) and value < 1 do
-    "#{number_to_currency(value, unit: symbol, precision: 6)}"
+    delimited_currency(value, symbol, "#,##0.000000")
   end
 
   def format_currency_value(value, symbol) when is_float(value) and value < 100_000 do
-    "#{number_to_currency(value, unit: symbol)}"
+    delimited_currency(value, symbol, "#,##0.00")
   end
 
   def format_currency_value(value, _symbol) when value >= 1_000_000 and value <= 999_000_000 do
@@ -55,7 +55,14 @@ defmodule BlockScoutWeb.ChainView do
   end
 
   def format_currency_value(value, symbol) when is_float(value) do
-    "#{number_to_currency(value, unit: symbol, precision: 0)}"
+    delimited_currency(round(value), symbol, "#,##0")
+  end
+
+  # Formats a non-negative number with thousands delimiters and a fixed number of
+  # fraction digits, prefixed with an arbitrary (not necessarily ISO) symbol.
+  @spec delimited_currency(number(), String.t(), String.t()) :: String.t()
+  defp delimited_currency(value, symbol, format) do
+    symbol <> CldrNumber.to_string!(value, format: format, rounding_mode: :half_up)
   end
 
   defp gas_prices do

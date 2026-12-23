@@ -3,17 +3,18 @@ defmodule Indexer.Fetcher.Beacon.Deposit.StatusTest do
   use Explorer.DataCase, async: false
 
   import Mox
-  import Ecto.Query
-
-  alias Explorer.Chain.Beacon.Deposit
-  alias Explorer.Chain.Wei
-  alias Indexer.Fetcher.Beacon.Deposit.Status, as: StatusFetcher
-  alias Indexer.Fetcher.Beacon.Deposit.Status.Supervisor, as: StatusSupervisor
 
   setup :verify_on_exit!
   setup :set_mox_global
 
   if Application.compile_env(:explorer, :chain_type) == :ethereum do
+    import Ecto.Query
+
+    alias Explorer.Chain.Beacon.Deposit
+    alias Explorer.Chain.Wei
+    alias Indexer.Fetcher.Beacon.Deposit.Status, as: StatusFetcher
+    alias Indexer.Fetcher.Beacon.Deposit.Status.Supervisor, as: StatusSupervisor
+
     @epoch_duration 384
 
     setup do

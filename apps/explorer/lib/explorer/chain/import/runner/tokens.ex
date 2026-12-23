@@ -94,6 +94,10 @@ defmodule Explorer.Chain.Import.Runner.Tokens do
       |> Map.put_new(:timeout, @timeout)
       |> Map.put(:timestamps, timestamps)
 
+    # Bind only what the Multi closures need: `options` carries every runner's raw params,
+    # and capturing it copies all of them into each import task.
+    fields_to_update = options[option_key()][:fields_to_update] || @default_fields_to_replace
+
     multi
     |> Multi.run(:filter_token_params, fn repo, _ ->
       Instrumenter.block_import_stage_runner(
@@ -101,7 +105,7 @@ defmodule Explorer.Chain.Import.Runner.Tokens do
           filter_token_params(
             repo,
             changes_list,
-            options[option_key()][:fields_to_update] || @default_fields_to_replace
+            fields_to_update
           )
         end,
         :block_referencing,
@@ -186,7 +190,16 @@ defmodule Explorer.Chain.Import.Runner.Tokens do
             symbol: fragment("COALESCE(EXCLUDED.symbol, ?)", token.symbol),
             total_supply: fragment("COALESCE(EXCLUDED.total_supply, ?)", token.total_supply),
             decimals: fragment("COALESCE(EXCLUDED.decimals, ?)", token.decimals),
-            type: fragment("COALESCE(EXCLUDED.type, ?)", token.type),
+            # the block fetcher derives the type from the one it read before the
+            # import, so it may still be the legacy type of a token retyped to
+            # ERC-404 meanwhile, see `Explorer.Chain.Token.Erc404`
+            type:
+              fragment(
+                "CASE WHEN ? = 'ERC-404' AND EXCLUDED.type IN ('ERC-20', 'ERC-721') THEN ? ELSE COALESCE(EXCLUDED.type, ?) END",
+                token.type,
+                token.type,
+                token.type
+              ),
             cataloged: fragment("COALESCE(EXCLUDED.cataloged, ?)", token.cataloged),
             bridged: fragment("COALESCE(EXCLUDED.bridged, ?)", token.bridged),
             skip_metadata: fragment("COALESCE(EXCLUDED.skip_metadata, ?)", token.skip_metadata),
@@ -221,7 +234,16 @@ defmodule Explorer.Chain.Import.Runner.Tokens do
             symbol: fragment("COALESCE(EXCLUDED.symbol, ?)", token.symbol),
             total_supply: fragment("COALESCE(EXCLUDED.total_supply, ?)", token.total_supply),
             decimals: fragment("COALESCE(EXCLUDED.decimals, ?)", token.decimals),
-            type: fragment("COALESCE(EXCLUDED.type, ?)", token.type),
+            # the block fetcher derives the type from the one it read before the
+            # import, so it may still be the legacy type of a token retyped to
+            # ERC-404 meanwhile, see `Explorer.Chain.Token.Erc404`
+            type:
+              fragment(
+                "CASE WHEN ? = 'ERC-404' AND EXCLUDED.type IN ('ERC-20', 'ERC-721') THEN ? ELSE COALESCE(EXCLUDED.type, ?) END",
+                token.type,
+                token.type,
+                token.type
+              ),
             cataloged: fragment("COALESCE(EXCLUDED.cataloged, ?)", token.cataloged),
             skip_metadata: fragment("COALESCE(EXCLUDED.skip_metadata, ?)", token.skip_metadata),
             # `holder_count`, `transfer_count` and `counters_updated_at` are not updated: pre-existing tokens are maintained by

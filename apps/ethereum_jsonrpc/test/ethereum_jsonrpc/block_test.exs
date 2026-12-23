@@ -86,10 +86,6 @@ defmodule EthereumJSONRPC.BlockTest do
             l1_block_number: nil
           }
 
-      :zilliqa ->
-        defp chain_type_fields,
-          do: %{zilliqa_view: nil}
-
       _ ->
         defp chain_type_fields, do: %{}
     end

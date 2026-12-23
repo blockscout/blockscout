@@ -35,6 +35,13 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Tasks do
     that the backfill process finds confirms almost all indexed rollup blocks
     before the main process reads the head of the parent chain.
 
+    An event can name a block hash that the rollup node does not have. The
+    discovery then needs the batches from the database to decide if the event is
+    orphaned, see `Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery`. If
+    the batch discovery did not add the necessary batch yet, the window is not
+    ready. The process imports nothing, keeps its cursor, and reads the same
+    window again in its next run. The other tasks of the tracker run in between.
+
     On the canonical parent chain, each `top` has one event. Thus the order of
     the events does not change the result, and the final table does not depend
     on which process found an event, or when.
@@ -80,6 +87,7 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Tasks do
              :historical_confirmations => historical_confirmations_data_map(),
              optional(any()) => any()
            },
+           :completed_tasks => %{optional(atom()) => boolean()},
            optional(any()) => any()
          }
 
@@ -97,12 +105,16 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Tasks do
     - The table of the confirmations is empty and the backfill cursor is above
       `l1_rollup_init_block`. The main process waits for the backfill process.
     - The block after the cursor is above the upper limit of the parent chain.
+    - The window is not ready: it holds an event that the discovery cannot handle
+      before the batch discovery adds a batch. The function keeps the cursor, and
+      the next run reads the same window.
 
     ## Parameters
     - `state`: A map containing:
       - `config`: Configuration map with the outbox address, the RPC settings, the
         first rollup block, and `l1_rollup_init_block`
       - `task_data`: Task-related data including the cursors of both processes
+      - `completed_tasks`: The completion flags of the tasks of the tracker
 
     ## Returns
     - `{:ok, new_state}`
@@ -120,9 +132,7 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Tasks do
          %{
            config: %{
              l1_rpc: l1_rpc_config,
-             l1_outbox_address: outbox_address,
-             l1_rollup_init_block: l1_rollup_init_block,
-             rollup_rpc: rollup_rpc_config
+             l1_rollup_init_block: l1_rollup_init_block
            },
            task_data: %{
              new_confirmations: %{cursor: cursor},
@@ -139,15 +149,40 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Tasks do
       if start_block <= end_block do
         log_info("Block range for new rollup confirmations discovery: #{start_block}..#{end_block}")
 
-        discovered =
-          ConfirmationsDiscovery.perform(outbox_address, start_block, end_block, l1_rpc_config, rollup_rpc_config)
-
-        :ok = DbSettlement.import_confirmations(discovered, :main, end_block)
-
-        {:ok, ArbitrumHelper.update_fetcher_task_data(state, :new_confirmations, %{cursor: end_block})}
+        discover_new_in_window(state, start_block, end_block)
       else
         {:ok, state}
       end
+    end
+  end
+
+  # Reads one window of the main process and imports its confirmations. If the
+  # window is not ready, the function imports nothing and keeps the cursor.
+  @spec discover_new_in_window(confirmations_related_state(), non_neg_integer(), non_neg_integer()) ::
+          {:ok, confirmations_related_state()}
+  defp discover_new_in_window(
+         %{config: %{l1_rpc: l1_rpc_config, l1_outbox_address: outbox_address, rollup_rpc: rollup_rpc_config}} = state,
+         start_block,
+         end_block
+       ) do
+    case ConfirmationsDiscovery.perform(
+           outbox_address,
+           start_block,
+           end_block,
+           l1_rpc_config,
+           rollup_rpc_config,
+           historical_batches_completed?(state)
+         ) do
+      {:ok, discovered} ->
+        # A skipped event below the indexed range changes nothing here: the
+        # main process imports the other rows of the window and moves on.
+        :ok = DbSettlement.import_confirmations(discovered, :main, end_block)
+
+        {:ok, ArbitrumHelper.update_fetcher_task_data(state, :new_confirmations, %{cursor: end_block})}
+
+      :not_ready ->
+        log_info("New rollup confirmations discovery keeps its cursor: the window is not ready")
+        {:ok, state}
     end
   end
 
@@ -216,23 +251,37 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Tasks do
     does not change. If the first indexed rollup block is 0, this condition
     never occurs, and the first condition stops the backfill.
 
+    A skipped event below the batches that the instance indexes also stops the
+    backfill, as the second condition does. The discovery skips such an event
+    only after the discovery of historical batches is complete, see
+    `Indexer.Fetcher.Arbitrum.Workers.Confirmations.Discovery`. The function
+    imports the other rows of the window and sets the cursor to
+    `l1_rollup_init_block`.
+
     The function does nothing if no batch exists, or if the cursor is at
     `l1_rollup_init_block` or below it. If no batch exists, the function returns
     the status `:no_batches`, so the caller can run the next check after a longer
     interval.
+
+    If the window is not ready, the function imports nothing and keeps the
+    cursor. It returns the status `:not_ready`, so the caller can run the next
+    check after a longer interval. A window is not ready when it holds an event
+    that the discovery cannot handle before the batch discovery adds a batch.
 
     ## Parameters
     - `state`: A map containing:
       - `config`: Configuration map with the outbox address, the RPC settings, the
         first rollup block, and `l1_rollup_init_block`
       - `task_data`: Task-related data including the cursors of both processes
+      - `completed_tasks`: The completion flags of the tasks of the tracker
 
     ## Returns
     - `{:ok, new_state}` after a window, or when the backfill is complete
     - `{:no_batches, state}` if no cursor and no batch exist
+    - `{:not_ready, state}` if the window is not ready
   """
   @spec check_historical(confirmations_related_state()) ::
-          {:ok | :no_batches, confirmations_related_state()}
+          {:ok | :no_batches | :not_ready, confirmations_related_state()}
   def check_historical(state) do
     case load_cursors(state) do
       {:ok, state} -> discover_historical(state)
@@ -240,7 +289,8 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Tasks do
     end
   end
 
-  @spec discover_historical(confirmations_related_state()) :: {:ok, confirmations_related_state()}
+  @spec discover_historical(confirmations_related_state()) ::
+          {:ok | :not_ready, confirmations_related_state()}
   defp discover_historical(
          %{
            config: %{
@@ -264,32 +314,76 @@ defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.Tasks do
 
       log_info("Block range for historical rollup confirmations discovery: #{start_block}..#{end_block}")
 
-      discovered =
-        ConfirmationsDiscovery.perform(outbox_address, start_block, end_block, l1_rpc_config, rollup_rpc_config)
+      case ConfirmationsDiscovery.perform(
+             outbox_address,
+             start_block,
+             end_block,
+             l1_rpc_config,
+             rollup_rpc_config,
+             historical_batches_completed?(state)
+           ) do
+        {:ok, discovered} ->
+          new_cursor = historical_cursor_after_window(discovered, start_block, l1_rollup_init_block, rollup_first_block)
 
-      # The second stop condition. The events below an event with a `top` below
-      # the first indexed rollup block usually confirm only the rollup blocks
-      # that the instance does not index. In the inverted order, an older block
-      # below the window can hold an event with a higher `top`. The process does
-      # not read it. Then the main process gives the confirmation of these rollup
-      # blocks to a later event, and the status of the blocks does not change.
-      # If the first indexed rollup block is 0, this condition never occurs, and
-      # the first condition stops the backfill.
-      new_cursor =
-        if not is_nil(discovered.lowest_top) and discovered.lowest_top < rollup_first_block do
-          log_info(
-            "A confirmation of the rollup block ##{discovered.lowest_top} is below the first indexed rollup block, historical rollup confirmations discovery is complete"
-          )
+          :ok = DbSettlement.import_confirmations(discovered, :backfill, new_cursor)
 
-          l1_rollup_init_block
-        else
-          start_block
-        end
+          {:ok, ArbitrumHelper.update_fetcher_task_data(state, :historical_confirmations, %{cursor: new_cursor})}
 
-      :ok = DbSettlement.import_confirmations(discovered, :backfill, new_cursor)
-
-      {:ok, ArbitrumHelper.update_fetcher_task_data(state, :historical_confirmations, %{cursor: new_cursor})}
+        :not_ready ->
+          log_info("Historical rollup confirmations discovery keeps its cursor: the window is not ready")
+          {:not_ready, state}
+      end
     end
+  end
+
+  # Computes the cursor of the backfill process after a window.
+  #
+  # The cursor moves to the first block of the window, unless the window
+  # completes the backfill. Then the cursor is `l1_rollup_init_block`.
+  #
+  # The second stop condition completes the backfill. The events below an event
+  # with a `top` below the first indexed rollup block usually confirm only the
+  # rollup blocks that the instance does not index. In the inverted order, an
+  # older block below the window can hold an event with a higher `top`. The
+  # process does not read it. Then the main process gives the confirmation of
+  # these rollup blocks to a later event, and the status of the blocks does not
+  # change. If the first indexed rollup block is 0, this condition never occurs,
+  # and the first condition stops the backfill.
+  #
+  # A skipped event below the batches that the instance indexes completes the
+  # backfill by the same rule.
+  @spec historical_cursor_after_window(
+          ConfirmationsDiscovery.discovered(),
+          non_neg_integer(),
+          non_neg_integer(),
+          non_neg_integer()
+        ) :: non_neg_integer()
+  defp historical_cursor_after_window(discovered, start_block, l1_rollup_init_block, rollup_first_block) do
+    cond do
+      not is_nil(discovered.lowest_top) and discovered.lowest_top < rollup_first_block ->
+        log_info(
+          "A confirmation of the rollup block ##{discovered.lowest_top} is below the first indexed rollup block, historical rollup confirmations discovery is complete"
+        )
+
+        l1_rollup_init_block
+
+      discovered.below_indexed_range? ->
+        log_info(
+          "A confirmation is below the batches that the instance indexes, historical rollup confirmations discovery is complete"
+        )
+
+        l1_rollup_init_block
+
+      true ->
+        start_block
+    end
+  end
+
+  # Gets the completion flag of the discovery of historical batches from the
+  # state of the tracker.
+  @spec historical_batches_completed?(confirmations_related_state()) :: boolean()
+  defp historical_batches_completed?(%{completed_tasks: completed_tasks}) do
+    Map.get(completed_tasks, :historical_batches, false)
   end
 
   @doc """

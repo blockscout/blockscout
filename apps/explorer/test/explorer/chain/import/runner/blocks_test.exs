@@ -12,7 +12,7 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
   alias Ecto.Multi
   alias Explorer.Chain.Import.Runner.{Blocks, Transactions}
   alias Explorer.Chain.InternalTransaction.DeleteQueue, as: InternalTransactionDeleteQueue
-  alias Explorer.Chain.{Address, Block, PendingBlockOperation, SmartContract, Token, TokenTransfer, Transaction}
+  alias Explorer.Chain.{Address, Block, SmartContract, Token, TokenTransfer, Transaction, Wei}
   alias Explorer.Chain.Cache.BlockNumber
   alias Explorer.{Chain, Repo}
   alias Explorer.Utility.{CountersRefetchBlock, MissingBlockRange}
@@ -269,6 +269,41 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
               }} = run_block_consensus_change(block, true, options)
 
       assert %{value: ^prev_value, block_number: ^prev_block_number} = Repo.one(Address.CoinBalance)
+    end
+
+    test "derive_address_fetched_coin_balances skips newer unfetched coin balances",
+         %{consensus_block: %{number: block_number} = block, options: options} do
+      %{hash: address_hash} = address = insert(:address, fetched_coin_balance_block_number: block_number)
+      %{hash: address_1_hash} = address_1 = insert(:address, fetched_coin_balance_block_number: block_number)
+
+      insert(:address_coin_balance, address: address, block_number: block_number)
+      insert(:address_coin_balance, address: address, block_number: block_number - 1, value: nil)
+      %{value: prev_value} = insert(:address_coin_balance, address: address, block_number: block_number - 2)
+      insert(:address_coin_balance, address: address, block_number: block_number - 3)
+
+      insert(:address_coin_balance, address: address_1, block_number: block_number)
+      %{value: prev_value_1} = insert(:address_coin_balance, address: address_1, block_number: block_number - 1)
+
+      insert(:block, number: block_number, consensus: true)
+
+      prev_block_number = block_number - 2
+      prev_block_number_1 = block_number - 1
+
+      assert {:ok, %{derive_address_fetched_coin_balances: derived}} =
+               run_block_consensus_change(block, true, options)
+
+      assert [
+               %{
+                 hash: ^address_hash,
+                 fetched_coin_balance: ^prev_value,
+                 fetched_coin_balance_block_number: ^prev_block_number
+               },
+               %{
+                 hash: ^address_1_hash,
+                 fetched_coin_balance: ^prev_value_1,
+                 fetched_coin_balance_block_number: ^prev_block_number_1
+               }
+             ] = Enum.sort_by(derived, &(&1.hash == address_1_hash))
     end
 
     test "derive_address_fetched_coin_balances only updates addresses if its fetched_coin_balance_block_number lost consensus",
@@ -663,6 +698,27 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
       assert %{block_number: ^block_number} = Repo.one(InternalTransactionDeleteQueue)
     end
 
+    test "forked transactions keep their type and fee fields",
+         %{consensus_block: %{number: block_number} = block, options: options} do
+      max_priority_fee_per_gas = %Wei{value: Decimal.new(1_000_000_000)}
+      max_fee_per_gas = %Wei{value: Decimal.new(3_000_000_000)}
+
+      old_block = insert(:block, number: block_number, consensus: true)
+
+      %Transaction{hash: transaction_hash} =
+        :transaction
+        |> insert(type: 2, max_priority_fee_per_gas: max_priority_fee_per_gas, max_fee_per_gas: max_fee_per_gas)
+        |> with_block(old_block)
+
+      assert {:ok, %{fork_transactions: [%{hash: ^transaction_hash}]}} =
+               run_block_consensus_change(block, true, options)
+
+      # the transaction of the block that lost consensus becomes pending, but the fields of the signed transaction stay
+      assert %{block_hash: nil, type: 2} = pending_transaction = Repo.get_by(Transaction, hash: transaction_hash)
+      assert Decimal.eq?(pending_transaction.max_priority_fee_per_gas.value, max_priority_fee_per_gas.value)
+      assert Decimal.eq?(pending_transaction.max_fee_per_gas.value, max_fee_per_gas.value)
+    end
+
     # Regression test for https://github.com/poanetwork/blockscout/issues/1644
     test "discards neighboring blocks if they aren't related to the current one because of reorg and/or import timeout",
          %{consensus_block: %{number: block_number, hash: block_hash, miner_hash: miner_hash}, options: options} do
@@ -724,6 +780,33 @@ defmodule Explorer.Chain.Import.Runner.BlocksTest do
         |> Repo.transaction()
 
       assert {:ok, %{blocks: [%{hash: _block_hash, consensus: true}]}} = result
+    end
+
+    test "re-import of an unchanged block that was last written long ago refreshes its updated_at",
+         %{consensus_block: block_params, options: options} do
+      two_days_ago = DateTime.add(DateTime.utc_now(), -2, :day)
+      old_options = %{timestamps: %{inserted_at: two_days_ago, updated_at: two_days_ago}}
+
+      assert {:ok, %{blocks: [_]}} = insert_block(block_params, old_options)
+      assert %Block{updated_at: ^two_days_ago} = Repo.get(Block, block_params.hash)
+
+      # the block is fetched again and nothing in it differs from what is stored
+      assert {:ok, %{blocks: [%{hash: hash}]}} = insert_block(block_params, options)
+      assert hash == block_params.hash
+
+      assert %Block{inserted_at: ^two_days_ago, updated_at: updated_at} = Repo.get(Block, block_params.hash)
+      assert updated_at == options.timestamps.updated_at
+    end
+
+    test "re-import of an unchanged block that was written recently does not write it again",
+         %{consensus_block: block_params, options: options} do
+      a_minute_ago = DateTime.add(options.timestamps.updated_at, -1, :minute)
+      recent_options = %{timestamps: %{inserted_at: a_minute_ago, updated_at: a_minute_ago}}
+
+      assert {:ok, %{blocks: [_]}} = insert_block(block_params, recent_options)
+      assert {:ok, %{blocks: []}} = insert_block(block_params, options)
+
+      assert %Block{updated_at: ^a_minute_ago} = Repo.get(Block, block_params.hash)
     end
 
     test "inserts missing ranges if there are blocks that lost consensus",

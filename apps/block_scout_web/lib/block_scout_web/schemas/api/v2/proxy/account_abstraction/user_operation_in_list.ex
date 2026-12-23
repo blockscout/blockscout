@@ -24,7 +24,9 @@ defmodule BlockScoutWeb.Schemas.API.V2.Proxy.AccountAbstraction.UserOperationInL
       block_number: General.IntegerString,
       status: %Schema{type: :boolean, nullable: false},
       fee: General.IntegerString,
-      timestamp: General.TimestampNullable
+      timestamp: General.TimestampNullable,
+      exchange_rate: General.FloatStringNullable,
+      historic_exchange_rate: General.FloatStringNullable
     },
     required: [
       :hash,
@@ -35,7 +37,9 @@ defmodule BlockScoutWeb.Schemas.API.V2.Proxy.AccountAbstraction.UserOperationInL
       :block_number,
       :status,
       :fee,
-      :timestamp
+      :timestamp,
+      :exchange_rate,
+      :historic_exchange_rate
     ],
     nullable: false,
     additionalProperties: false

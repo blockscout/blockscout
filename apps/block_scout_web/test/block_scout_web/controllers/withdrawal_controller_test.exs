@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 defmodule BlockScoutWeb.WithdrawalControllerTest do
   use BlockScoutWeb.ConnCase
+  use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
 
   import BlockScoutWeb.Routers.WebRouter.Helpers, only: [withdrawal_path: 2, withdrawal_path: 3]
 
@@ -23,10 +24,7 @@ defmodule BlockScoutWeb.WithdrawalControllerTest do
       withdrawal = insert(:withdrawal)
 
       conn =
-        get(conn, withdrawal_path(conn, :index), %{
-          "type" => "JSON",
-          "index" => Integer.to_string(withdrawal.index)
-        })
+        get(conn, withdrawal_path(conn, :index), Map.put(paging_params(withdrawal), "type", "JSON"))
 
       items = Map.get(json_response(conn, 200), "items")
 
@@ -34,16 +32,33 @@ defmodule BlockScoutWeb.WithdrawalControllerTest do
     end
 
     test "next_page_path exist if not on last page", %{conn: conn} do
-      %Withdrawal{index: index} =
+      withdrawal =
         60
         |> insert_list(:withdrawal)
         |> Enum.fetch!(10)
 
       conn = get(conn, withdrawal_path(conn, :index), %{"type" => "JSON"})
 
-      expected_path = withdrawal_path(conn, :index, index: index)
+      %URI{path: path, query: query} = conn |> json_response(200) |> Map.get("next_page_path") |> URI.parse()
 
-      assert Map.get(json_response(conn, 200), "next_page_path") == expected_path
+      assert path == withdrawal_path(conn, :index)
+      assert URI.decode_query(query) == paging_params(withdrawal)
+    end
+
+    test "returns the next page for a cursor without the block number", %{conn: conn} do
+      insert_list(50, :withdrawal)
+
+      withdrawal = insert(:withdrawal)
+
+      conn =
+        get(conn, withdrawal_path(conn, :index), %{
+          "type" => "JSON",
+          "index" => to_string(withdrawal.index)
+        })
+
+      items = Map.get(json_response(conn, 200), "items")
+
+      assert length(items) == 50
     end
 
     test "next_page_path is empty if on last page", %{conn: conn} do
@@ -53,5 +68,14 @@ defmodule BlockScoutWeb.WithdrawalControllerTest do
 
       refute conn |> json_response(200) |> Map.get("next_page_path")
     end
+  end
+
+  # The cursor the app builds for the next page
+  if @chain_type == :bera do
+    defp paging_params(%Withdrawal{} = withdrawal) do
+      %{"index" => to_string(withdrawal.index), "block_number" => to_string(withdrawal.block_number)}
+    end
+  else
+    defp paging_params(%Withdrawal{} = withdrawal), do: %{"index" => to_string(withdrawal.index)}
   end
 end

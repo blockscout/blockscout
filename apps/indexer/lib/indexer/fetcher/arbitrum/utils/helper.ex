@@ -3,11 +3,13 @@ defmodule Indexer.Fetcher.Arbitrum.Utils.Helper do
   alias Explorer.Chain.Arbitrum.LifecycleTransaction
 
   import EthereumJSONRPC, only: [quantity_to_integer: 1]
-  import Indexer.Fetcher.Arbitrum.Utils.Logging, only: [log_info: 1]
+  import Indexer.Fetcher.Arbitrum.Utils.Logging, only: [log_info: 1, log_warning: 1]
 
   @moduledoc """
   Provides utility functions to support the handling of Arbitrum-specific data fetching and processing in the indexer.
   """
+
+  @task_cooldown_interval :timer.minutes(10)
 
   @doc """
     Updates the data for a task of the batches fetcher.
@@ -37,6 +39,61 @@ defmodule Indexer.Fetcher.Arbitrum.Utils.Helper do
   def update_fetcher_task_data(%{task_data: data} = state, task_tag, updates)
       when is_atom(task_tag) and is_map(updates) do
     %{state | task_data: %{data | task_tag => Map.merge(data[task_tag], updates)}}
+  end
+
+  @doc """
+    Executes a scheduled fetcher task or returns it back to the queue.
+
+    The task runs only when its timeout has elapsed, the task has not been failing
+    longer than `failure_interval_threshold`, and a runner is defined for `task_tag`.
+    Otherwise:
+    - if the timeout has not elapsed, the task is returned with the same timeout;
+    - if the failure threshold is exceeded, the task is rescheduled after a
+      10-minute cooldown;
+    - if no runner is defined for the tag, a warning is logged and the task is dropped.
+
+    ## Parameters
+    - `task`: `{timeout, task_tag}`, where `timeout` is a Unix timestamp in milliseconds
+    - `task_runners`: Map from task tag to a 1-arity runner function taking the state
+    - `state`: The fetcher state; must contain `config.failure_interval_threshold`
+
+    ## Returns
+    - The runner's result on execution
+    - `{:retry, [{timeout, task_tag}], state}` when the task needs to be rescheduled
+    - `{:ok, state}` for an unknown task tag
+  """
+  @spec run_scheduled_task(
+          {non_neg_integer(), atom()},
+          %{optional(atom()) => (map() -> {:ok, map()} | {:retry, list(), map()})},
+          %{
+            :config => %{:failure_interval_threshold => non_neg_integer(), optional(any()) => any()},
+            optional(any()) => any()
+          }
+        ) :: {:ok, map()} | {:retry, list(), map()}
+  def run_scheduled_task({timeout, task_tag}, task_runners, state) do
+    now = DateTime.to_unix(DateTime.utc_now(), :millisecond)
+
+    with {:timeout_elapsed, true} <- {:timeout_elapsed, timeout <= now},
+         {:threshold_ok, true} <- {:threshold_ok, now - timeout <= state.config.failure_interval_threshold},
+         {:runner_defined, runner} when not is_nil(runner) <- {:runner_defined, Map.get(task_runners, task_tag)} do
+      runner.(state)
+    else
+      {:timeout_elapsed, false} ->
+        # Task is scheduled for future execution, retry with same timeout
+        {:retry, [{timeout, task_tag}], state}
+
+      {:threshold_ok, false} ->
+        # Task has been failing too frequently, apply cooldown
+        log_warning(
+          "Task #{task_tag} has been failing abnormally, applying cooldown for #{div(@task_cooldown_interval, 1000)} seconds"
+        )
+
+        {:retry, [{now + @task_cooldown_interval, task_tag}], state}
+
+      {:runner_defined, nil} ->
+        log_warning("Unknown task type: #{inspect(task_tag)}")
+        {:ok, state}
+    end
   end
 
   @doc """

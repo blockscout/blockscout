@@ -56,7 +56,6 @@ jobs:
             "blockscout-rsk"
             "blockscout-scroll"
             "blockscout-zetachain"
-            "blockscout-zilliqa"
             "blockscout-zksync"
           )
 
@@ -98,7 +97,6 @@ jobs:
             "blockscout-rsk"
             "blockscout-scroll"
             "blockscout-zetachain"
-            "blockscout-zilliqa"
             "blockscout-zksync"
           )
 

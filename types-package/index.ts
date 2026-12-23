@@ -80,11 +80,11 @@ export type paths = {
 /** Chain-specific public API (`CHAIN_TYPE` set). */
 export * as arbitrum from "./dist/chains/arbitrum.schema";
 export * as arc from "./dist/chains/arc.schema";
+export * as bera from "./dist/chains/bera.schema";
 export * as blackfort from "./dist/chains/blackfort.schema";
 export * as eden from "./dist/chains/eden.schema";
 export * as ethereum from "./dist/chains/ethereum.schema";
 export * as filecoin from "./dist/chains/filecoin.schema";
-export * as neon from "./dist/chains/neon.schema";
 export * as optimism from "./dist/chains/optimism.schema";
 export * as optimismCelo from "./dist/chains/optimism-celo.schema";
 export * as rsk from "./dist/chains/rsk.schema";
@@ -93,5 +93,4 @@ export * as shibarium from "./dist/chains/shibarium.schema";
 export * as stability from "./dist/chains/stability.schema";
 export * as suave from "./dist/chains/suave.schema";
 export * as zetachain from "./dist/chains/zetachain.schema";
-export * as zilliqa from "./dist/chains/zilliqa.schema";
 export * as zksync from "./dist/chains/zksync.schema";

@@ -14,8 +14,9 @@ defmodule Indexer.MixProject do
       elixir: "~> 1.19",
       elixirc_paths: elixirc_paths(Mix.env()),
       lockfile: "../../mix.lock",
+      package: package(),
       start_permanent: Mix.env() == :prod,
-      version: "12.0.4",
+      version: "12.2.0",
       elixirc_options: [
         no_warn_undefined: [
           Explorer.Chain.Optimism.Deposit,
@@ -63,7 +64,7 @@ defmodule Indexer.MixProject do
       # ex_secp256k1 crypto functions
       {:ex_secp256k1, "~> 0.8.0"},
       # Log errors and application output to separate files
-      {:logger_file_backend, "~> 0.0.10"},
+      {:logger_file_backend, "~> 0.1.1"},
       {:logger_json, "~> 7.0"},
       # Mocking `EthereumJSONRPC.Transport`, so we avoid hitting real chains for local testing
       {:mox, "~> 1.3.2"},
@@ -81,4 +82,12 @@ defmodule Indexer.MixProject do
   # Specifies which paths to compile per environment.
   defp elixirc_paths(:test), do: ["test/support" | elixirc_paths(:dev)]
   defp elixirc_paths(_), do: ["lib"]
+
+  defp package do
+    [
+      maintainers: ["Blockscout"],
+      licenses: ["Blockscout Software Licence"],
+      links: %{"GitHub" => "https://github.com/blockscout/blockscout"}
+    ]
+  end
 end

@@ -12,7 +12,7 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterController do
   alias BlockScoutWeb.AccessHelper
   alias BlockScoutWeb.API.V2.CsvExportController
   alias BlockScoutWeb.Schemas.API.V2.General
-  alias Explorer.{Chain, PagingOptions}
+  alias Explorer.{Chain, Helper, PagingOptions}
   alias Explorer.Chain.{Address.Reputation, AdvancedFilter, ContractMethod, Data, Token, Transaction}
   alias Explorer.Chain.CsvExport.AdvancedFilter, as: CsvExportAdvancedFilter
   alias Explorer.Chain.CsvExport.AsyncHelper, as: AsyncCsvHelper
@@ -77,8 +77,8 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterController do
       required: false,
       description:
         "Comma-separated list of transaction types to include. Allowed values: `COIN_TRANSFER`, " <>
-          "`CONTRACT_INTERACTION`, `CONTRACT_CREATION`, `ERC-20`, `ERC-404`, `ERC-721`, `ERC-1155`, `ERC-7984`, `ERC-8056` " <>
-          "(plus `ZRC-2` on Zilliqa). Values are matched case-insensitively; unknown entries are silently dropped.",
+          "`CONTRACT_INTERACTION`, `CONTRACT_CREATION`, `ERC-20`, `ERC-404`, `ERC-721`, `ERC-1155`, `ERC-7984`, `ERC-8056`. " <>
+          "Values are matched case-insensitively; unknown entries are silently dropped.",
       example: "COIN_TRANSFER,ERC-20"
     },
     %OpenApiSpex.Parameter{
@@ -327,8 +327,9 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterController do
     summary: "Export advanced-filter results as CSV",
     description:
       "Streams the items matching the advanced filter criteria as a CSV file. " <>
-        "When asynchronous CSV export is enabled on the deployment, returns `202 Accepted` with a `request_id` " <>
-        "that can be polled via `/api/v2/csv-exports/{request_id}`; otherwise the CSV body is streamed inline.",
+        "When CSV export storage is configured on the deployment (the default for advanced filters), returns " <>
+        "`202 Accepted` with a `request_id` that can be polled via `/api/v2/csv-exports/{request_id}`; " <>
+        "otherwise the CSV body is streamed inline.",
     parameters: base_params() ++ @advanced_filter_query_params ++ @advanced_filter_keyset_params,
     responses: [
       ok: {"CSV file (sync export).", "application/csv", nil},
@@ -349,7 +350,7 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterController do
   def list_csv(conn, params) do
     full_options = build_csv_export_options(params)
 
-    if CsvHelper.async_enabled?() do
+    if CsvHelper.advanced_filters_async_enabled?() do
       handle_async_csv_export(conn, full_options)
     else
       stream_csv_to_conn(conn, CsvExportAdvancedFilter.export(full_options))
@@ -544,15 +545,7 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterController do
     ]
   end
 
-  @default_allowed_transaction_types ~w(COIN_TRANSFER CONTRACT_INTERACTION CONTRACT_CREATION ERC-20 ERC-404 ERC-721 ERC-1155 ERC-7984 ERC-8056)
-
-  if @chain_type == :zilliqa do
-    @chain_type_allowed_transaction_types ~w(ZRC-2)
-  else
-    @chain_type_allowed_transaction_types ~w()
-  end
-
-  @allowed_transaction_types @default_allowed_transaction_types ++ @chain_type_allowed_transaction_types
+  @allowed_transaction_types ~w(COIN_TRANSFER CONTRACT_INTERACTION CONTRACT_CREATION ERC-20 ERC-404 ERC-721 ERC-1155 ERC-7984 ERC-8056)
 
   defp prepare_transaction_types(transaction_types) when is_binary(transaction_types) do
     transaction_types
@@ -648,7 +641,7 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterController do
   defp prepare_amount(from, to), do: [from: parse_decimal(from), to: parse_decimal(to)]
 
   defp parse_decimal(string_decimal) do
-    case string_decimal && Decimal.parse(string_decimal) do
+    case string_decimal && Helper.parse_decimal(string_decimal) do
       {decimal, ""} -> decimal
       _ -> nil
     end

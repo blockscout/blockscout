@@ -102,6 +102,51 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
       refute_receive {:rpc, _}, 100
     end
 
+    test "reads at the latest block and clears the block when the node cannot answer for the pinned one" do
+      token = stale_token()
+      hash = token.contract_address_hash
+      hash_string = to_string(hash)
+
+      expect_total_supply(hash_string, fn id ->
+        {:ok, [%{id: id, error: %{code: -32000, message: "header not found"}}]}
+      end)
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call", params: [params, "latest"]}], _opts ->
+        assert params.data == @total_supply_selector
+        assert params.to == hash_string
+        {:ok, [%{id: id, result: @total_supply_hex}]}
+      end)
+
+      assert :ok = Fetcher.trigger_fetch(token)
+
+      assert_receive {:chain_event, :token_total_supply, :on_demand, [%Token{contract_address_hash: ^hash}]}, 1_000
+
+      reloaded = Repo.get_by!(Token, contract_address_hash: hash)
+      assert Decimal.equal?(reloaded.total_supply, Decimal.new(1_000_000_000_000_000_000))
+      assert is_nil(reloaded.total_supply_updated_at_block)
+
+      # the token has no block, so the block of the read is kept as its freshness mark
+      read_block = BlockNumber.get_max()
+      wait_until(fn -> :ets.lookup(@table, key(token)) == [{key(token), :unpinned, read_block}] end)
+
+      # still stale by its missing block, but not read again within the same blocks
+      assert :ok = Fetcher.trigger_fetch(reloaded)
+      sync()
+      assert :ets.lookup(@table, key(token)) == [{key(token), :unpinned, read_block}]
+
+      # read again once the head has moved past the freshness window
+      BlockNumber.set_max(read_block + 2)
+      on_exit(fn -> BlockNumber.set_max(read_block) end)
+
+      expect_total_supply(hash_string, fn id -> {:ok, [%{id: id, result: @total_supply_hex}]} end)
+
+      assert :ok = Fetcher.trigger_fetch(reloaded)
+      assert_receive {:chain_event, :token_total_supply, :on_demand, [%Token{contract_address_hash: ^hash}]}, 1_000
+
+      wait_until(fn -> :ets.lookup(@table, key(token)) == [] end)
+      assert Repo.get_by!(Token, contract_address_hash: hash).total_supply_updated_at_block == read_block + 2
+    end
+
     test "records a failed attempt and backs off until the threshold passes" do
       token = stale_token()
       hash_string = to_string(token.contract_address_hash)
@@ -198,6 +243,48 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
     end
   end
 
+  describe "trigger_refresh/1" do
+    test "fetches total supply of a fresh token", %{max_block: max_block} do
+      token = insert(:token, total_supply_updated_at_block: max_block)
+      hash = token.contract_address_hash
+      expect_total_supply(to_string(hash), fn id -> {:ok, [%{id: id, result: @total_supply_hex}]} end)
+
+      assert :ok = Fetcher.trigger_refresh(token)
+
+      assert_receive {:chain_event, :token_total_supply, :on_demand, [%Token{contract_address_hash: ^hash}]}, 1_000
+
+      reloaded = Repo.get_by!(Token, contract_address_hash: hash)
+      assert Decimal.equal?(reloaded.total_supply, Decimal.new(1_000_000_000_000_000_000))
+      assert reloaded.total_supply_updated_at_block == BlockNumber.get_max()
+    end
+
+    test "does not enqueue a token that is already in flight", %{max_block: max_block} do
+      token = insert(:token, total_supply_updated_at_block: max_block)
+      true = :ets.insert_new(@table, {key(token), :in_flight, System.monotonic_time(:millisecond)})
+
+      assert :ok = Fetcher.trigger_refresh(token)
+      sync()
+
+      assert %{running: running} = :sys.get_state(Fetcher)
+      assert running == %{}
+      refute_receive {:rpc, _}, 100
+    end
+
+    test "does nothing when the fetcher is disabled" do
+      initial = Application.get_env(:indexer, Fetcher.Supervisor)
+      Application.put_env(:indexer, Fetcher.Supervisor, disabled?: true)
+      on_exit(fn -> Application.put_env(:indexer, Fetcher.Supervisor, initial) end)
+
+      token = stale_token()
+
+      assert :ok = Fetcher.trigger_refresh(token)
+      sync()
+
+      assert :ets.lookup(@table, key(token)) == []
+      refute_receive {:rpc, _}, 100
+    end
+  end
+
   describe "sweep" do
     test "removes expired failures and orphaned in-flight markers" do
       now = System.monotonic_time(:millisecond)
@@ -208,6 +295,10 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
       :ets.insert(@table, {"orphaned_in_flight", :in_flight, now - 2 * threshold - 1})
       :ets.insert(@table, {"fresh_in_flight", :in_flight, now})
 
+      max_block = BlockNumber.get_max()
+      :ets.insert(@table, {"outdated_unpinned", :unpinned, max_block - 2})
+      :ets.insert(@table, {"fresh_unpinned", :unpinned, max_block - 1})
+
       send(Fetcher, :sweep)
       sync()
 
@@ -215,6 +306,8 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
       assert :ets.lookup(@table, "orphaned_in_flight") == []
       assert [{"fresh_failed", :failed, _}] = :ets.lookup(@table, "fresh_failed")
       assert [{"fresh_in_flight", :in_flight, _}] = :ets.lookup(@table, "fresh_in_flight")
+      assert :ets.lookup(@table, "outdated_unpinned") == []
+      assert [{"fresh_unpinned", :unpinned, _}] = :ets.lookup(@table, "fresh_unpinned")
     end
   end
 
@@ -243,7 +336,8 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
   defp expect_total_supply(hash_string, reply) do
     test_pid = self()
 
-    expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call", params: [params, "latest"]}], _opts ->
+    expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call", params: [params, block_tag]}], _opts ->
+      assert block_tag == EthereumJSONRPC.integer_to_quantity(BlockNumber.get_max())
       assert params.data == @total_supply_selector
       assert params.to == hash_string
       send(test_pid, {:rpc, hash_string})
@@ -254,7 +348,8 @@ defmodule Indexer.Fetcher.OnDemand.TokenTotalSupplyTest do
   defp expect_blocking_total_supply(hash_string) do
     test_pid = self()
 
-    expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call", params: [params, "latest"]}], _opts ->
+    expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "eth_call", params: [params, block_tag]}], _opts ->
+      assert block_tag == EthereumJSONRPC.integer_to_quantity(BlockNumber.get_max())
       assert params.to == hash_string
       send(test_pid, {:rpc, hash_string})
       send(test_pid, {:blocked, self()})

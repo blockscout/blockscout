@@ -15,7 +15,8 @@ defmodule BlockScoutWeb.API.V2.AddressController do
       current_filter: 1,
       paging_params_with_fiat_value: 1,
       fetch_scam_token_toggle: 2,
-      address_to_internal_transactions: 2
+      address_to_internal_transactions: 2,
+      internal_transactions_next_page_params_from_block: 2
     ]
 
   import BlockScoutWeb.PagingHelper,
@@ -348,11 +349,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     end
   end
 
-  if @chain_type == :zilliqa do
-    @token_balances_operation_description "Retrieves all token balances held by a specific address, including ERC-20, ERC-721, ERC-1155, ERC-404, ERC-8056, and ZRC-2 tokens."
-  else
-    @token_balances_operation_description "Retrieves all token balances held by a specific address, including ERC-20, ERC-721, ERC-1155, ERC-404, and ERC-8056 tokens."
-  end
+  @token_balances_operation_description "Retrieves all token balances held by a specific address, including ERC-20, ERC-721, ERC-1155, ERC-404, and ERC-8056 tokens."
 
   operation :token_balances,
     summary: "List all token balances held by a specific address",
@@ -638,7 +635,8 @@ defmodule BlockScoutWeb.API.V2.AddressController do
            }
          )},
       unprocessable_entity: JsonErrorResponse.response(),
-      forbidden: ForbiddenResponse.response()
+      forbidden: ForbiddenResponse.response(),
+      internal_server_error: Schemas.ErrorResponses.InternalServerErrorResponse.response()
     ]
 
   @doc """
@@ -653,9 +651,15 @@ defmodule BlockScoutWeb.API.V2.AddressController do
 
     - `{:format, :error}` if provided address_hash is invalid.
     - `{:restricted_access, true}` if access is restricted.
+    - `{:error, {:internal_transactions_trace_failed, block_number}}` if the node fails to trace a block, and no
+      internal transactions are found before it.
     - `Plug.Conn.t()` if the request is successful.
   """
-  @spec internal_transactions(Plug.Conn.t(), map()) :: {:format, :error} | {:restricted_access, true} | Plug.Conn.t()
+  @spec internal_transactions(Plug.Conn.t(), map()) ::
+          {:format, :error}
+          | {:restricted_access, true}
+          | {:error, {:internal_transactions_trace_failed, non_neg_integer()}}
+          | Plug.Conn.t()
   def internal_transactions(conn, %{address_hash_param: address_hash_string} = params) do
     with {:ok, address_hash} <- validate_address_hash(address_hash_string, params) do
       case Address.check_address_exists(address_hash, @api_true) do
@@ -673,32 +677,12 @@ defmodule BlockScoutWeb.API.V2.AddressController do
             |> Keyword.merge(@api_true)
             |> Keyword.put(:include_zero_value, Map.get(params, :include_zero_value, true))
 
-          results_plus_one = address_to_internal_transactions(address_hash, full_options)
-
-          {internal_transactions, next_page_params} =
-            paginate_list(results_plus_one, params, full_options[:paging_options])
-
-          pending_status? =
-            InternalTransactionsPendingStatusHelper.address_internal_transactions_pending?(internal_transactions)
-
-          conn
-          |> put_status(200)
-          |> put_view(TransactionView)
-          |> render(:internal_transactions, %{
-            internal_transactions:
-              internal_transactions
-              |> Chain.preload_address_participants(
-                @internal_transaction_address_fields,
-                @internal_transaction_participant_necessity_by_association,
-                @api_true
-              )
-              |> maybe_preload_ens_and_metadata(),
-            next_page_params: next_page_params,
-            pending_status?: pending_status?
-          })
+          address_hash
+          |> address_to_internal_transactions(full_options)
+          |> render_internal_transactions(conn, params, full_options)
 
         _ ->
-          pending_status? = InternalTransactionsPendingStatusHelper.address_internal_transactions_pending?([])
+          pending_status? = InternalTransactionsPendingStatusHelper.address_internal_transactions_pending?([], nil)
 
           conn
           |> put_status(200)
@@ -711,6 +695,42 @@ defmodule BlockScoutWeb.API.V2.AddressController do
       end
     end
   end
+
+  defp render_internal_transactions({:error, _reason} = error, _conn, _params, _full_options), do: error
+
+  defp render_internal_transactions(result, conn, params, full_options) do
+    {internal_transactions, next_page_params} =
+      paginate_internal_transactions(result, params, full_options[:paging_options])
+
+    pending_status? =
+      InternalTransactionsPendingStatusHelper.address_internal_transactions_pending?(
+        internal_transactions,
+        full_options[:paging_options]
+      )
+
+    conn
+    |> put_status(200)
+    |> put_view(TransactionView)
+    |> render(:internal_transactions, %{
+      internal_transactions:
+        internal_transactions
+        |> Chain.preload_address_participants(
+          @internal_transaction_address_fields,
+          @internal_transaction_participant_necessity_by_association,
+          @api_true
+        )
+        |> maybe_preload_ens_and_metadata(),
+      next_page_params: next_page_params,
+      pending_status?: pending_status?
+    })
+  end
+
+  defp paginate_internal_transactions({:ok, results_plus_one}, params, paging_options),
+    do: paginate_list(results_plus_one, params, paging_options)
+
+  # fetched from the node, and the request stopped before `next_block_number`: the next page goes on with it
+  defp paginate_internal_transactions({:incomplete, internal_transactions, next_block_number}, params, _paging_options),
+    do: {internal_transactions, internal_transactions_next_page_params_from_block(params, next_block_number)}
 
   operation :logs,
     summary: "List event logs emitted by or involving a specific address",
@@ -1041,14 +1061,17 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     summary: "List validator withdrawals involving a specific address",
     description:
       "Retrieves withdrawals involving a specific address, typically for proof-of-stake networks supporting validator withdrawals.",
-    parameters: base_params() ++ [address_hash_param()] ++ define_paging_params(["index"]),
+    parameters:
+      base_params() ++
+        [address_hash_param()] ++
+        define_paging_params(Schemas.Withdrawal.ChainTypeCustomizations.paging_params_names()),
     responses: [
       ok:
         {"Withdrawals for the specified address, with pagination. Note that receiver field is not included in this endpoint.",
          "application/json",
          paginated_response(
            items: Schemas.Withdrawal,
-           next_page_params_example: %{"index" => 88_192_653}
+           next_page_params_example: Schemas.Withdrawal.ChainTypeCustomizations.next_page_params_example()
          )},
       unprocessable_entity: JsonErrorResponse.response(),
       forbidden: ForbiddenResponse.response()
@@ -1393,7 +1416,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     ]
 
   @doc """
-  Handles GET requests to `/api/v2/addresses/:address_hash_param/election-rewards` endpoint.
+  Handles GET requests to `/api/v2/addresses/:address_hash_param/celo/election-rewards` endpoint.
   """
   @spec celo_election_rewards(Plug.Conn.t(), map()) :: {:format, :error} | {:restricted_access, true} | Plug.Conn.t()
   def celo_election_rewards(conn, %{address_hash_param: address_hash_string} = params) do

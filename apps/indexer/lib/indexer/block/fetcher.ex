@@ -16,7 +16,7 @@ defmodule Indexer.Block.Fetcher do
 
   alias EthereumJSONRPC.{Blocks, FetchedBeneficiaries}
   alias Explorer.{Chain, Repo}
-  alias Explorer.Chain.{Block, Hash, Import, Log, Transaction, Wei, Withdrawal}
+  alias Explorer.Chain.{Block, Hash, Import, Transaction, Wei, Withdrawal}
   alias Explorer.Chain.Block.Reward
   alias Explorer.Chain.Cache.{Accounts, BlockNumber, Transactions, Uncles}
   alias Explorer.Chain.Cache.Blocks, as: BlocksCache
@@ -35,7 +35,6 @@ defmodule Indexer.Block.Fetcher do
   alias Indexer.Fetcher.TokenBalance.Current, as: TokenBalanceCurrent
   alias Indexer.Fetcher.TokenBalance.Historical, as: TokenBalanceHistorical
   alias Indexer.Fetcher.TokenInstance.Realtime, as: TokenInstanceRealtime
-  alias Indexer.Fetcher.Zilliqa.Zrc2Tokens
 
   alias Indexer.{Prometheus, TokenBalances, Tracer}
 
@@ -180,7 +179,7 @@ defmodule Indexer.Block.Fetcher do
            withdrawals_params: withdrawals_params,
            block_second_degree_relations_params: block_second_degree_relations_params,
            errors: blocks_errors
-         } = filtered_fetched_blocks = process_massive_blocks(fetched_blocks, callback_module),
+         } = process_massive_blocks(fetched_blocks, callback_module),
          blocks = TransformBlocks.transform_blocks(blocks_params),
          {:receipts, {:ok, receipt_params}} <- {:receipts, Receipts.fetch(state, transactions_params_without_receipts)},
          %{logs: receipt_logs, receipts: receipts} = receipt_params,
@@ -255,19 +254,17 @@ defmodule Indexer.Block.Fetcher do
            signed_authorizations: %{params: SignedAuthorizations.parse(transactions_with_receipts)},
            fhe_operations: %{params: fhe_operations}
          },
-         chain_type_import_options =
-           %{
-             transactions_with_receipts: transactions_with_receipts,
-             optimism_withdrawals: optimism_withdrawals,
-             scroll_l1_fee_params: scroll_l1_fee_params,
-             shibarium_bridge_operations: shibarium_bridge_operations,
-             celo_gas_tokens: celo_gas_tokens,
-             celo_epochs: celo_l1_epochs ++ celo_l2_epochs,
-             celo_pending_account_operations: celo_pending_account_operations,
-             arbitrum_messages: arbitrum_xlevel_messages,
-             stability_validators: stability_validators
-           }
-           |> extend_with_zilliqa_import_options(filtered_fetched_blocks),
+         chain_type_import_options = %{
+           transactions_with_receipts: transactions_with_receipts,
+           optimism_withdrawals: optimism_withdrawals,
+           scroll_l1_fee_params: scroll_l1_fee_params,
+           shibarium_bridge_operations: shibarium_bridge_operations,
+           celo_gas_tokens: celo_gas_tokens,
+           celo_epochs: celo_l1_epochs ++ celo_l2_epochs,
+           celo_pending_account_operations: celo_pending_account_operations,
+           arbitrum_messages: arbitrum_xlevel_messages,
+           stability_validators: stability_validators
+         },
          {:ok, inserted} <-
            __MODULE__.import(
              state,
@@ -293,20 +290,6 @@ defmodule Indexer.Block.Fetcher do
       Task.Supervisor.start_child(task_supervisor, fn -> update_caches(inserted_for_caches) end)
 
       async_match_arbitrum_messages_to_l2(arbitrum_transactions_for_further_handling)
-
-      if chain_type() == :zilliqa do
-        inserted_logs =
-          inserted
-          |> Map.get(:logs, [])
-          |> Log.preload_block()
-          |> Log.preload_transaction()
-          |> Log.preload_address()
-          |> Log.prepare_data()
-          |> Log.prepare_first_topic()
-
-        inserted_transactions = Map.get(inserted, :transactions, [])
-        Zrc2Tokens.fetch_zrc2_token_transfers_and_adapters(inserted_logs, inserted_transactions, range, callback_module)
-      end
 
       result
     else
@@ -391,17 +374,6 @@ defmodule Indexer.Block.Fetcher do
     |> Map.put_new(:arbitrum_messages, %{params: arbitrum_xlevel_messages})
   end
 
-  defp do_import_options(:zilliqa, basic_import_options, %{
-         zilliqa_quorum_certificates: zilliqa_quorum_certificates,
-         zilliqa_aggregate_quorum_certificates: zilliqa_aggregate_quorum_certificates,
-         zilliqa_nested_quorum_certificates: zilliqa_nested_quorum_certificates
-       }) do
-    basic_import_options
-    |> Map.put_new(:zilliqa_quorum_certificates, %{params: zilliqa_quorum_certificates})
-    |> Map.put_new(:zilliqa_aggregate_quorum_certificates, %{params: zilliqa_aggregate_quorum_certificates})
-    |> Map.put_new(:zilliqa_nested_quorum_certificates, %{params: zilliqa_nested_quorum_certificates})
-  end
-
   defp do_import_options(:stability, basic_import_options, %{stability_validators: stability_validators}) do
     basic_import_options
     |> Map.put_new(:stability_validators, %{params: stability_validators})
@@ -447,15 +419,6 @@ defmodule Indexer.Block.Fetcher do
 
   defp do_chain_identity_import_options(_, basic_import_options, _chain_specific_import_options) do
     basic_import_options
-  end
-
-  defp extend_with_zilliqa_import_options(chain_type_import_options, fetched_blocks) do
-    chain_type_import_options
-    |> Map.merge(%{
-      zilliqa_quorum_certificates: Map.get(fetched_blocks, :zilliqa_quorum_certificates_params, []),
-      zilliqa_aggregate_quorum_certificates: Map.get(fetched_blocks, :zilliqa_aggregate_quorum_certificates_params, []),
-      zilliqa_nested_quorum_certificates: Map.get(fetched_blocks, :zilliqa_nested_quorum_certificates_params, [])
-    })
   end
 
   defp merge_options(left, right) when is_map(left) and is_map(right) do
@@ -610,13 +573,13 @@ defmodule Indexer.Block.Fetcher do
         )
       end
 
-    {import_time, result} = :timer.tc(fn -> callback_module.import(state, options_with_broadcast) end)
+    {full_import_time, result} = :timer.tc(fn -> callback_module.import(state, options_with_broadcast) end)
 
     no_blocks_to_import = length(options_with_broadcast.blocks.params)
 
-    if no_blocks_to_import != 0 do
-      Prometheus.Instrumenter.set_block_import(import_time / no_blocks_to_import, callback_module)
-    end
+    import_time = if no_blocks_to_import > 0, do: full_import_time / no_blocks_to_import, else: nil
+
+    if import_time, do: Prometheus.Instrumenter.set_block_import(import_time, callback_module)
 
     result
   end

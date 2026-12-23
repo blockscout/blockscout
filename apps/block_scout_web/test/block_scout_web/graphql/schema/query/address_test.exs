@@ -2,6 +2,9 @@
 defmodule BlockScoutWeb.GraphQL.Schema.Query.AddressTest do
   use BlockScoutWeb.ConnCase
 
+  alias Explorer.Chain.{SmartContract, TokenTransfer}
+  alias Explorer.Utility.AddressIdToAddressHash
+
   describe "address field" do
     test "with valid argument 'hash', returns all expected fields", %{conn: conn} do
       address = insert(:address, fetched_coin_balance: 100)
@@ -98,39 +101,6 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.AddressTest do
              }
     end
 
-    test "smart_contract language field returns all supported languages", %{conn: conn} do
-      for language <- [:solidity, :vyper, :yul, :geas] do
-        address = insert(:address, fetched_coin_balance: 100)
-        insert(:smart_contract, address_hash: address.hash, contract_code_md5: "123", language: language)
-
-        query = """
-        query ($hash: AddressHash!) {
-          address(hash: $hash) {
-            smart_contract {
-              language
-            }
-          }
-        }
-        """
-
-        variables = %{"hash" => to_string(address.hash)}
-
-        conn = get(conn, "/api/v1/graphql", query: query, variables: variables)
-
-        expected = language |> to_string() |> String.upcase()
-
-        assert %{
-                 "data" => %{
-                   "address" => %{
-                     "smart_contract" => %{
-                       "language" => ^expected
-                     }
-                   }
-                 }
-               } = json_response(conn, 200)
-      end
-    end
-
     test "errors for non-existent address hash", %{conn: conn} do
       address = build(:address)
 
@@ -182,6 +152,26 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.AddressTest do
 
       assert %{"errors" => [error]} = json_response(conn, 200)
       assert error["message"] =~ ~s(Argument "hash" has invalid value)
+    end
+  end
+
+  describe "smart_contract language enum" do
+    test "lists exactly the languages of SmartContract schema" do
+      enum_values = Absinthe.Schema.lookup_type(BlockScoutWeb.GraphQL.Schema, :language).values
+
+      assert enum_values |> Map.keys() |> Enum.sort() == SmartContract |> Ecto.Enum.values(:language) |> Enum.sort()
+    end
+
+    test "serializes a language beyond solidity/vyper/yul", %{conn: conn} do
+      contract = insert(:smart_contract, contract_code_md5: "123", language: :geas)
+      query = "query ($hash: AddressHash!) { address(hash: $hash) { smart_contract { language } } }"
+
+      response =
+        conn
+        |> get("/api/v1/graphql", query: query, variables: %{"hash" => to_string(contract.address_hash)})
+        |> json_response(200)
+
+      assert get_in(response, ["data", "address", "smart_contract", "language"]) == "GEAS"
     end
   end
 
@@ -628,6 +618,70 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.AddressTest do
     end
   end
 
+  describe "address transactions field with several address roles" do
+    setup do
+      address = insert(:address)
+
+      newest_first =
+        for attrs <- [
+              [from_address: address],
+              [to_address: address],
+              [created_contract_address: address],
+              [from_address: address, to_address: address]
+            ] do
+          transaction = :transaction |> insert(attrs) |> with_block(insert(:block))
+          to_string(transaction.hash)
+        end
+        |> Enum.reverse()
+
+      %{address: address, newest_first: newest_first}
+    end
+
+    test "paginates backward with 'last' and 'before' arguments", %{
+      conn: conn,
+      address: address,
+      newest_first: newest_first
+    } do
+      query = """
+      query ($hash: AddressHash!, $first: Int, $last: Int, $before: String) {
+        address(hash: $hash) {
+          transactions(first: $first, last: $last, before: $before) {
+            page_info { has_next_page has_previous_page }
+            edges { cursor node { hash } }
+          }
+        }
+      }
+      """
+
+      request = fn variables ->
+        variables = Map.put(variables, "hash", to_string(address.hash))
+        response = conn |> post("/api/v1/graphql", query: query, variables: variables) |> json_response(200)
+        response["data"]["address"]["transactions"]
+      end
+
+      all = request.(%{"first" => 10})
+      assert Enum.map(all["edges"], & &1["node"]["hash"]) == newest_first
+      assert all["page_info"] == %{"has_next_page" => false, "has_previous_page" => false}
+
+      page = request.(%{"last" => 2, "before" => List.last(all["edges"])["cursor"]})
+      assert page["edges"] == Enum.slice(all["edges"], 1, 2)
+      assert page["page_info"] == %{"has_next_page" => true, "has_previous_page" => true}
+    end
+
+    test "returns an error for 'last' without 'count' or 'before'", %{conn: conn, address: address} do
+      query = """
+      query ($hash: AddressHash!) {
+        address(hash: $hash) { transactions(last: 1) { edges { cursor } } }
+      }
+      """
+
+      conn = post(conn, "/api/v1/graphql", query: query, variables: %{"hash" => to_string(address.hash)})
+
+      assert %{"errors" => [%{"message" => message}]} = json_response(conn, 200)
+      assert message =~ "You must supply a count"
+    end
+  end
+
   describe "address token_transfers field" do
     setup do
       # the global GraphQL rate limit (10 req/s by default) is shared by all GraphQL tests
@@ -726,5 +780,243 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.AddressTest do
 
       assert Enum.map(edges, & &1["node"]["transaction_hash"]) == Enum.take(newest_first, -2)
     end
+  end
+
+  describe "address fields added to the schema" do
+    test "returns token, verified and smart contract fields", %{conn: conn} do
+      address = insert(:contract_address, verified: true)
+      token = insert(:token, contract_address: address)
+      insert(:smart_contract, address_hash: address.hash, contract_code_md5: "123", license_type: :mit, certified: true)
+
+      query = """
+      query ($hash: AddressHash!) {
+        address(hash: $hash) {
+          verified
+          token { name contract_address_hash }
+          smart_contract { license_type certified is_blueprint verified_via_verifier_alliance }
+        }
+      }
+      """
+
+      conn = post(conn, "/api/v1/graphql", query: query, variables: %{"hash" => to_string(address.hash)})
+
+      assert %{
+               "data" => %{
+                 "address" => %{"verified" => true, "token" => found_token, "smart_contract" => smart_contract}
+               }
+             } = json_response(conn, 200)
+
+      assert found_token == %{"name" => token.name, "contract_address_hash" => to_string(address.hash)}
+      assert %{"license_type" => "MIT", "certified" => true} = smart_contract
+    end
+
+    test "returns no token for an address which is not a token", %{conn: conn} do
+      query = "query ($hash: AddressHash!) { address(hash: $hash) { token { name } } }"
+      conn = post(conn, "/api/v1/graphql", query: query, variables: %{"hash" => to_string(insert(:address).hash)})
+
+      assert json_response(conn, 200) == %{"data" => %{"address" => %{"token" => nil}}}
+    end
+  end
+
+  describe "address logs field" do
+    setup do
+      # the global GraphQL rate limit (10 req/s by default) is shared by all GraphQL tests
+      graphql_config = Application.get_env(:block_scout_web, Api.GraphQL)
+      Application.put_env(:block_scout_web, Api.GraphQL, Keyword.put(graphql_config, :rate_limit_disabled?, true))
+      on_exit(fn -> Application.put_env(:block_scout_web, Api.GraphQL, graphql_config) end)
+
+      address = insert(:contract_address)
+
+      newest_first =
+        for _ <- 1..5 do
+          transaction = :transaction |> insert() |> with_block(insert(:block))
+
+          insert(:log,
+            address: address,
+            transaction: transaction,
+            block: transaction.block,
+            block_number: transaction.block_number,
+            first_topic: TokenTransfer.constant()
+          )
+        end
+        |> Enum.reverse()
+
+      %{address: address, newest_first: newest_first}
+    end
+
+    test "returns all expected fields", %{conn: conn, address: address, newest_first: [log | _]} do
+      query = """
+      query ($hash: AddressHash!) {
+        address(hash: $hash) {
+          logs(first: 1) {
+            edges {
+              node {
+                address_hash block_hash block_number data first_topic second_topic third_topic fourth_topic index
+                transaction_hash transaction_index
+              }
+            }
+          }
+        }
+      }
+      """
+
+      assert %{"edges" => [%{"node" => node}]} = request_connection(conn, query, address, "logs")
+
+      assert node == %{
+               "address_hash" => to_string(address.hash),
+               "block_hash" => to_string(log.block_hash),
+               "block_number" => log.block_number,
+               "data" => to_string(log.data),
+               "first_topic" => TokenTransfer.constant(),
+               "second_topic" => nil,
+               "third_topic" => nil,
+               "fourth_topic" => nil,
+               "index" => log.index,
+               "transaction_hash" => to_string(log.transaction_hash),
+               "transaction_index" => log.transaction_index
+             }
+    end
+
+    test "paginates forward and backward", %{conn: conn, address: address, newest_first: newest_first} do
+      assert_paginated(conn, address, "logs", "index", Enum.map(newest_first, & &1.index))
+    end
+
+    test "returns no logs for an address without them", %{conn: conn} do
+      query = "query ($hash: AddressHash!) { address(hash: $hash) { logs(first: 1) { edges { cursor } } } }"
+
+      assert request_connection(conn, query, insert(:address), "logs") == %{"edges" => []}
+    end
+
+    test "complexity correlates to the 'first' argument", %{conn: conn, address: address} do
+      query = "query ($hash: AddressHash!) { address(hash: $hash) { logs(first: 67) { edges { node { index } } } } }"
+      conn = post(conn, "/api/v1/graphql", query: query, variables: %{"hash" => to_string(address.hash)})
+
+      assert %{"errors" => [%{"message" => message} | _]} = json_response(conn, 200)
+      assert message =~ "logs is too complex"
+    end
+  end
+
+  describe "address internal_transactions field" do
+    setup do
+      # the global GraphQL rate limit (10 req/s by default) is shared by all GraphQL tests
+      graphql_config = Application.get_env(:block_scout_web, Api.GraphQL)
+      Application.put_env(:block_scout_web, Api.GraphQL, Keyword.put(graphql_config, :rate_limit_disabled?, true))
+      on_exit(fn -> Application.put_env(:block_scout_web, Api.GraphQL, graphql_config) end)
+
+      address = insert(:address)
+
+      newest_first =
+        for {participant, type} <- [
+              {:from_address, :call},
+              {:to_address, :call},
+              {:from_address, :create2},
+              {:to_address, "stop"},
+              {:from_address, :call}
+            ] do
+          transaction = :transaction |> insert() |> with_block(insert(:block))
+
+          insert(:internal_transaction, [
+            {participant, address},
+            transaction: transaction,
+            transaction_index: transaction.index,
+            block_number: transaction.block_number,
+            index: 1,
+            type: type,
+            # the way call types are stored now
+            call_type: nil,
+            call_type_enum: if(type == :call, do: :staticcall)
+          ])
+        end
+        |> Enum.reverse()
+
+      %{address: address, newest_first: newest_first}
+    end
+
+    test "returns types, call types and hashes", %{conn: conn, address: address, newest_first: newest_first} do
+      query = """
+      query ($hash: AddressHash!) {
+        address(hash: $hash) {
+          internal_transactions(first: 5) {
+            edges { node { block_number type call_type transaction_hash } }
+          }
+        }
+      }
+      """
+
+      %{"edges" => edges} = request_connection(conn, query, address, "internal_transactions")
+
+      assert Enum.map(edges, & &1["node"]) ==
+               Enum.map(newest_first, fn internal_transaction ->
+                 %{
+                   "block_number" => internal_transaction.block_number,
+                   "type" => internal_transaction.type |> to_string() |> String.upcase(),
+                   "call_type" => if(internal_transaction.type == :call, do: "STATICCALL"),
+                   "transaction_hash" => to_string(internal_transaction.transaction.hash)
+                 }
+               end)
+    end
+
+    test "paginates forward and backward", %{conn: conn, address: address, newest_first: newest_first} do
+      assert_paginated(
+        conn,
+        address,
+        "internal_transactions",
+        "block_number",
+        Enum.map(newest_first, & &1.block_number)
+      )
+    end
+
+    test "returns an error if some internal transactions are not stored", %{conn: conn, address: address} do
+      insert(:deleted_internal_transactions_address_placeholder,
+        address_id: AddressIdToAddressHash.hash_to_id(address.hash),
+        block_number: 0
+      )
+
+      query = """
+      query ($hash: AddressHash!) {
+        address(hash: $hash) { internal_transactions(first: 5) { edges { cursor } } }
+      }
+      """
+
+      conn = post(conn, "/api/v1/graphql", query: query, variables: %{"hash" => to_string(address.hash)})
+
+      assert %{"errors" => [%{"message" => message}]} = json_response(conn, 200)
+      assert message =~ "not stored in the database"
+    end
+  end
+
+  defp assert_paginated(conn, address, connection, field, expected) do
+    query = """
+    query ($hash: AddressHash!, $first: Int, $after: String, $last: Int, $before: String) {
+      address(hash: $hash) {
+        #{connection}(first: $first, after: $after, last: $last, before: $before) {
+          page_info { has_next_page has_previous_page }
+          edges { cursor node { #{field} } }
+        }
+      }
+    }
+    """
+
+    values = fn page -> Enum.map(page["edges"], & &1["node"][field]) end
+
+    page1 = request_connection(conn, query, address, connection, %{"first" => 3})
+    assert values.(page1) == Enum.take(expected, 3)
+    assert page1["page_info"] == %{"has_next_page" => true, "has_previous_page" => false}
+
+    cursor = List.last(page1["edges"])["cursor"]
+
+    page2 = request_connection(conn, query, address, connection, %{"first" => 3, "after" => cursor})
+    assert values.(page2) == Enum.drop(expected, 3)
+    assert page2["page_info"] == %{"has_next_page" => false, "has_previous_page" => true}
+
+    page = request_connection(conn, query, address, connection, %{"last" => 1, "before" => cursor})
+    assert values.(page) == Enum.slice(expected, 1, 1)
+  end
+
+  defp request_connection(conn, query, address, connection, variables \\ %{}) do
+    conn
+    |> post("/api/v1/graphql", query: query, variables: Map.put(variables, "hash", to_string(address.hash)))
+    |> json_response(200)
+    |> get_in(["data", "address", connection])
   end
 end

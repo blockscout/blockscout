@@ -7,6 +7,7 @@ defmodule BlockScoutWeb.API.V2.ConfigController do
     chain_type: [:explorer, :chain_type],
     chain_identity: [:explorer, :chain_identity]
 
+  alias BlockScoutWeb.Notifiers.TransactionFeed
   alias Explorer.Chain.CsvExport.Helper, as: CsvHelper
   alias Explorer.Chain.SmartContract
   alias Explorer.Migrator.MigrationStatus
@@ -27,7 +28,16 @@ defmodule BlockScoutWeb.API.V2.ConfigController do
            type: :object,
            properties: %{
              chain_type: %Schema{type: :string, nullable: true},
-             openapi_spec_folder_name: %Schema{type: :string, nullable: true}
+             openapi_spec_folder_name: %Schema{type: :string, nullable: true},
+             transaction_broadcast_type: %Schema{
+               type: :string,
+               enum: ["count", "transaction"],
+               description:
+                 "What the instance pushes about new transactions over websocket: `count` - only their number " <>
+                   "(`transactions:new_transaction` and `transactions:new_pending_transaction` topics), " <>
+                   "`transaction` - also the transactions themselves (`transactions:new_transaction_feed` and " <>
+                   "`transactions:new_pending_transaction_feed` topics)."
+             }
            }
          }},
       unprocessable_entity: JsonErrorResponse.response()
@@ -44,7 +54,8 @@ defmodule BlockScoutWeb.API.V2.ConfigController do
     |> put_status(200)
     |> json(%{
       "chain_type" => chain_type,
-      "openapi_spec_folder_name" => chain_type_translate_to_openapi_spec_folder_name()
+      "openapi_spec_folder_name" => chain_type_translate_to_openapi_spec_folder_name(),
+      "transaction_broadcast_type" => to_string(TransactionFeed.broadcast_type())
     })
   end
 
@@ -83,17 +94,29 @@ defmodule BlockScoutWeb.API.V2.ConfigController do
     responses: [
       ok:
         {"CSV export limits.", "application/json",
-         %Schema{type: :object, properties: %{limit: %Schema{type: :integer}, async_enabled: %Schema{type: :boolean}}}},
+         %Schema{
+           type: :object,
+           properties: %{
+             limit: %Schema{type: :integer},
+             async_enabled: %Schema{type: :boolean},
+             advanced_filters_async_enabled: %Schema{type: :boolean}
+           }
+         }},
       unprocessable_entity: JsonErrorResponse.response()
     ]
 
   def csv_export(conn, _params) do
     limit = CsvHelper.limit()
     async_enabled? = CsvHelper.async_enabled?()
+    advanced_filters_async_enabled? = CsvHelper.advanced_filters_async_enabled?()
 
     conn
     |> put_status(200)
-    |> json(%{limit: limit, async_enabled: async_enabled?})
+    |> json(%{
+      limit: limit,
+      async_enabled: async_enabled?,
+      advanced_filters_async_enabled: advanced_filters_async_enabled?
+    })
   end
 
   operation :indexer,

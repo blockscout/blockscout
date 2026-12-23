@@ -80,6 +80,11 @@ defmodule BlockScoutWeb.API.RPC.AddressView do
     RPCView.render("pending_internal_transaction.json", Map.put(assigns, :data, prepared_internal_transactions))
   end
 
+  def render("incomplete_internal_transactions.json", %{data: data} = assigns) do
+    prepared_internal_transactions = Enum.map(data, &prepare_internal_transaction/1)
+    RPCView.render("incomplete_internal_transactions.json", Map.put(assigns, :data, prepared_internal_transactions))
+  end
+
   def render("error.json", assigns) do
     RPCView.render("error.json", assigns)
   end
@@ -230,12 +235,6 @@ defmodule BlockScoutWeb.API.RPC.AddressView do
 
   defp prepare_token_transfer(%{token_type: token_type} = token_transfer, max_block_number, decoded_input)
        when token_type in ["ERC-20", "ERC-8056"] do
-    token_transfer
-    |> prepare_common_token_transfer(max_block_number, decoded_input)
-    |> Map.put_new(:value, to_string(token_transfer.amount))
-  end
-
-  defp prepare_token_transfer(%{token_type: "ZRC-2"} = token_transfer, max_block_number, decoded_input) do
     token_transfer
     |> prepare_common_token_transfer(max_block_number, decoded_input)
     |> Map.put_new(:value, to_string(token_transfer.amount))

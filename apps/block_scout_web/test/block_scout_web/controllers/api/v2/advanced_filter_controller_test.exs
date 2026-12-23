@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 defmodule BlockScoutWeb.API.V2.AdvancedFilterControllerTest do
   use BlockScoutWeb.ConnCase
+  use Oban.Testing, repo: Explorer.Repo
 
   alias Explorer.Chain.Cache.BackgroundMigrations
+  alias Explorer.Chain.CsvExport.{Request, Worker}
   alias Explorer.Chain.SmartContract
   alias Explorer.Chain.{Address, AdvancedFilter, Data, Hash}
   alias Explorer.{Factory, TestHelper}
@@ -530,6 +532,40 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterControllerTest do
         response["items"],
         response_2nd_page["items"]
       )
+    end
+
+    test "does not treat OP Stack post-exec transactions as contract creations", %{conn: conn} do
+      initial_chain_type = Application.get_env(:explorer, :chain_type)
+      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
+
+      [post_exec, creation, untyped_creation] =
+        for type <- [0x7D, 2, nil] do
+          :transaction |> insert(type: type, value: 0, to_address: nil, to_address_hash: nil) |> with_block()
+        end
+
+      items = fn params ->
+        conn
+        |> get("/api/v2/advanced-filters", params)
+        |> json_response(200)
+        |> Map.fetch!("items")
+        |> Map.new(&{&1["hash"], &1["type"]})
+      end
+
+      [post_exec_hash, creation_hash, untyped_creation_hash] =
+        Enum.map([post_exec, creation, untyped_creation], &to_string(&1.hash))
+
+      creations = %{creation_hash => "contract_creation", untyped_creation_hash => "contract_creation"}
+
+      Application.put_env(:explorer, :chain_type, :optimism)
+
+      assert items.(%{"transaction_types" => "contract_creation"}) == creations
+      assert items.(%{"transaction_types" => "contract_creation,coin_transfer"}) == creations
+      assert items.(%{}) == Map.put(creations, post_exec_hash, "coin_transfer")
+
+      Application.put_env(:explorer, :chain_type, :default)
+
+      assert items.(%{"transaction_types" => "contract_creation"}) ==
+               Map.put(creations, post_exec_hash, "contract_creation")
     end
 
     test "filter by methods", %{conn: conn} do
@@ -1685,6 +1721,69 @@ defmodule BlockScoutWeb.API.V2.AdvancedFilterControllerTest do
           response_2nd_page["items"]
         )
       end
+    end
+  end
+
+  describe "/advanced-filters/csv" do
+    setup do
+      original_config = Application.get_env(:explorer, Explorer.Chain.CsvExport)
+
+      on_exit(fn ->
+        if original_config do
+          Application.put_env(:explorer, Explorer.Chain.CsvExport, original_config)
+        else
+          Application.delete_env(:explorer, Explorer.Chain.CsvExport)
+        end
+      end)
+
+      put_csv_export_config = fn overrides ->
+        Application.put_env(
+          :explorer,
+          Explorer.Chain.CsvExport,
+          Keyword.merge(original_config || [], overrides)
+        )
+      end
+
+      {:ok, put_csv_export_config: put_csv_export_config}
+    end
+
+    test "queues an async export when advanced-filters async export is enabled, even if the other exports are sync",
+         %{conn: conn, put_csv_export_config: put_csv_export_config} do
+      put_csv_export_config.(async?: false, advanced_filters_async?: true, max_pending_tasks_per_ip: 3)
+
+      insert(:transaction) |> with_block()
+
+      request = get(conn, "/api/v2/advanced-filters/csv")
+
+      assert %{"request_id" => request_id} = json_response(request, 202)
+      assert %Request{status: :pending} = Request.get_by_uuid(request_id)
+
+      assert [%Oban.Job{args: %{"request_id" => ^request_id, "advanced_filters_params" => params}}] =
+               all_enqueued(worker: Worker)
+
+      assert is_binary(params)
+    end
+
+    test "returns 409 when the client has too many pending export requests",
+         %{conn: conn, put_csv_export_config: put_csv_export_config} do
+      put_csv_export_config.(async?: false, advanced_filters_async?: true, max_pending_tasks_per_ip: 1)
+
+      assert %{"request_id" => _} = conn |> get("/api/v2/advanced-filters/csv") |> json_response(202)
+      assert %{"error" => _} = conn |> get("/api/v2/advanced-filters/csv") |> json_response(409)
+    end
+
+    test "streams the CSV inline when advanced-filters async export is disabled, even if the other exports are async",
+         %{conn: conn, put_csv_export_config: put_csv_export_config} do
+      put_csv_export_config.(async?: true, advanced_filters_async?: false)
+
+      transaction = insert(:transaction) |> with_block()
+
+      request = get(conn, "/api/v2/advanced-filters/csv")
+
+      assert response = response(request, 200)
+      assert response =~ "TxHash"
+      assert response =~ to_string(transaction.hash)
+      assert all_enqueued(worker: Worker) == []
     end
   end
 

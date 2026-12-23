@@ -8,9 +8,13 @@ defmodule BlockScoutWeb.CsvExport.Address.InternalTransactions do
 
   alias Explorer.Chain.{Address, Hash, InternalTransaction, Transaction, Wei}
   alias Explorer.Chain.CsvExport.{AsyncHelper, Helper}
+  alias Explorer.PagingOptions
 
   @doc """
   Streams the internal transactions of `address_hash` within the given period as CSV rows.
+
+  The internal transactions missing in the DB are fetched from the node. When the node fails to trace a block of
+  the period, it raises instead of exporting the internal transactions partly.
 
   ## Options
 
@@ -38,7 +42,6 @@ defmodule BlockScoutWeb.CsvExport.Address.InternalTransactions do
     |> Helper.dump_to_stream()
   end
 
-  # sobelow_skip ["DOS.StringToAtom"]
   defp fetch_all_internal_transactions(
          address_hash,
          from_block,
@@ -55,13 +58,45 @@ defmodule BlockScoutWeb.CsvExport.Address.InternalTransactions do
       |> Keyword.put(:to_block, to_block)
       |> Keyword.put(:include_zero_value, include_zero_value?)
       |> Keyword.put(:timeout, AsyncHelper.db_timeout())
-      |> (&if(Helper.valid_filter?(filter_type, filter_value, "internal_transactions"),
-            do: &1 |> Keyword.put(:direction, String.to_atom(filter_value)),
-            else: &1
-          )).()
+      # a failed on-demand trace batch must fail the export instead of
+      # silently producing a partial or header-only file
+      |> Keyword.put(:raise_on_fetch_error, true)
+      |> maybe_put_direction(filter_type, filter_value)
 
-    address_to_internal_transactions(address_hash, options)
+    fetch_internal_transactions_of_period(address_hash, options)
   end
+
+  # The internal transactions missing in the DB are fetched from the node within a limited scan (see
+  # `BlockScoutWeb.Chain.address_to_internal_transactions/2`), so the export goes on with the block where the scan
+  # stopped until the period or the export limit is covered. Each scan gets past the block it goes on with: a block
+  # that fails to be traced raises (`raise_on_fetch_error`), so the scan stops only when its rounds are over.
+  defp fetch_internal_transactions_of_period(address_hash, options, fetched \\ []) do
+    case address_to_internal_transactions(address_hash, options) do
+      {:ok, internal_transactions} ->
+        fetched ++ internal_transactions
+
+      {:incomplete, internal_transactions, next_block_number} ->
+        %PagingOptions{page_size: page_size} = paging_options = Keyword.fetch!(options, :paging_options)
+
+        next_options =
+          options
+          |> Keyword.put(:to_block, next_block_number)
+          |> Keyword.put(:paging_options, %{paging_options | page_size: page_size - length(internal_transactions)})
+
+        fetch_internal_transactions_of_period(address_hash, next_options, fetched ++ internal_transactions)
+    end
+  end
+
+  defp maybe_put_direction(options, filter_type, filter_value) do
+    if Helper.valid_filter?(filter_type, filter_value, "internal-transactions") do
+      Keyword.put(options, :direction, direction_atom(filter_value))
+    else
+      options
+    end
+  end
+
+  defp direction_atom("to"), do: :to
+  defp direction_atom("from"), do: :from
 
   defp to_csv_format(internal_transactions) do
     row_names = [

@@ -22,8 +22,7 @@ defmodule Explorer.Chain.Import.Stage.ChainTypeSpecific do
       Runner.Optimism.Deposits,
       Runner.Optimism.Withdrawals,
       Runner.Optimism.WithdrawalEvents,
-      Runner.Optimism.EIP1559ConfigUpdates,
-      Runner.Optimism.InteropMessages
+      Runner.Optimism.EIP1559ConfigUpdates
     ],
     zksync: [
       Runner.ZkSync.LifecycleTransactions,
@@ -53,13 +52,6 @@ defmodule Explorer.Chain.Import.Stage.ChainTypeSpecific do
       Runner.Scroll.Batches,
       Runner.Scroll.BridgeOperations,
       Runner.Scroll.L1FeeParams
-    ],
-    zilliqa: [
-      Runner.Zilliqa.AggregateQuorumCertificates,
-      Runner.Zilliqa.NestedQuorumCertificates,
-      Runner.Zilliqa.QuorumCertificates,
-      Runner.Zilliqa.Zrc2.TokenAdapters,
-      Runner.Zilliqa.Zrc2.TokenTransfers
     ],
     stability: [
       Runner.Stability.Validators
