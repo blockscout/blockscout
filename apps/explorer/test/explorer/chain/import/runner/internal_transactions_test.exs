@@ -111,6 +111,34 @@ defmodule Explorer.Chain.Import.Runner.InternalTransactionsTest do
       assert false == transaction.has_error_in_internal_transactions
     end
 
+    test "sets has_error_in_internal_transactions per transaction when a block has several transactions" do
+      block = insert(:block)
+      transaction_with_nested_error = insert(:transaction) |> with_block(block, status: :ok)
+      transaction_without_errors = insert(:transaction) |> with_block(block, status: :ok)
+      transaction_with_top_level_error = insert(:transaction) |> with_block(block, status: :ok)
+
+      insert(:pending_block_operation, block_hash: block.hash, block_number: block.number)
+
+      changes_list = [
+        make_internal_transaction_changes(transaction_with_nested_error, 0, nil),
+        make_internal_transaction_changes(transaction_with_nested_error, 1, "Reverted"),
+        make_internal_transaction_changes(transaction_without_errors, 0, nil),
+        make_internal_transaction_changes(transaction_without_errors, 1, nil),
+        make_internal_transaction_changes(transaction_with_top_level_error, 0, "Reverted")
+      ]
+
+      assert {:ok, _} = run_internal_transactions(changes_list)
+
+      assert %Transaction{status: :ok, has_error_in_internal_transactions: true} =
+               Repo.get(Transaction, transaction_with_nested_error.hash)
+
+      assert %Transaction{status: :ok, has_error_in_internal_transactions: false} =
+               Repo.get(Transaction, transaction_without_errors.hash)
+
+      assert %Transaction{status: :ok, has_error_in_internal_transactions: false} =
+               Repo.get(Transaction, transaction_with_top_level_error.hash)
+    end
+
     test "simple coin transfer's status doesn't become :error when its internal_transaction has an error" do
       transaction = insert(:transaction) |> with_block(status: :ok)
       insert(:pending_block_operation, block_hash: transaction.block_hash, block_number: transaction.block_number)
