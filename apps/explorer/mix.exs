@@ -21,7 +21,7 @@ defmodule Explorer.Mixfile do
       lockfile: "../../mix.lock",
       package: package(),
       start_permanent: Mix.env() == :prod,
-      version: "12.2.0",
+      version: "12.3.0",
       elixirc_options: [
         no_warn_undefined: [
           BlockScoutWeb.Routers.WebRouter.Helpers,
