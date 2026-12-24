@@ -18,20 +18,19 @@ defmodule Explorer.Chain.Celo.EpochTest do
       end
 
       test "skips an epoch while the logs of its processing blocks or of the blocks between them are deferred" do
-        # neither the neighbor heights nor the other kinds matter
-        defer(:logs, [9, 11, 19, 23])
-        defer(:zilliqa_zrc2_tokens, [10, 21])
+        # the neighbor heights don't matter
+        defer([9, 11, 19, 23])
 
         assert unfetched_epoch_numbers() == [2, 1]
 
         Enum.each([20, 21, 22], fn block_number ->
-          defer(:logs, [block_number])
+          defer([block_number])
           assert unfetched_epoch_numbers() == [1]
 
           DeferredImportQueue.dequeue(Repo, :logs, [block_number])
         end)
 
-        defer(:logs, [10])
+        defer([10])
         assert unfetched_epoch_numbers() == [2]
       end
 
@@ -42,7 +41,7 @@ defmodule Explorer.Chain.Celo.EpochTest do
 
         assert unfetched_epoch_numbers(true) == [2]
 
-        defer(:logs, [21])
+        defer([21])
         assert unfetched_epoch_numbers(true) == [1]
       end
     end
@@ -55,7 +54,7 @@ defmodule Explorer.Chain.Celo.EpochTest do
       )
     end
 
-    defp defer(kind, block_numbers), do: DeferredImportQueue.enqueue(Repo, kind, block_numbers, Import.timestamps())
+    defp defer(block_numbers), do: DeferredImportQueue.enqueue(Repo, :logs, block_numbers, Import.timestamps())
 
     defp unfetched_epoch_numbers(limited? \\ false) do
       {:ok, numbers} = Epoch.stream_unfetched_epochs([], &[&1.number | &2], limited?)

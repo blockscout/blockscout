@@ -462,97 +462,17 @@ defmodule Indexer.Fetcher.DeferredImportQueueTest do
   end
 
   describe "handle_info/2" do
-    test "processes only the given kind and keeps the backoff of the other kinds", %{block_fetcher: block_fetcher} do
+    test "schedules the next batch and resets the backoff once the queue is processed", %{block_fetcher: block_fetcher} do
       initial_config = Application.get_env(:indexer, DeferredImportQueue) || []
       Application.put_env(:indexer, DeferredImportQueue, Keyword.merge(initial_config, interval: 0))
       on_exit(fn -> Application.put_env(:indexer, DeferredImportQueue, initial_config) end)
 
-      # the logs table is locked, while the queue of the other kind is empty
       state = %DeferredImportQueue{block_fetcher: block_fetcher, backoff: %{logs: 3}, results: %{logs: :locked}}
 
-      assert {:noreply, %DeferredImportQueue{backoff: backoff, results: results}} =
-               DeferredImportQueue.handle_info({:process, :zilliqa_zrc2_tokens}, state)
+      assert {:noreply, %DeferredImportQueue{backoff: %{logs: 0}, results: %{logs: :done}}} =
+               DeferredImportQueue.handle_info({:process, :logs}, state)
 
-      assert backoff == %{logs: 3, zilliqa_zrc2_tokens: 0}
-      assert results == %{logs: :locked, zilliqa_zrc2_tokens: :done}
-      assert_receive {:process, :zilliqa_zrc2_tokens}
-      refute_received {:process, :logs}
-    end
-  end
-
-  if Application.compile_env(:explorer, :chain_type) == :zilliqa do
-    alias Explorer.Chain.SmartContract
-    alias Explorer.Chain.Zilliqa.Zrc2.TokenTransfer, as: Zrc2TokenTransfer
-
-    @zrc2_minted_event "0x845020906442ad0651b44a75d9767153912bfa586416784cf8ead41b37b1dbf5"
-
-    describe "process_kind/2 on Zilliqa" do
-      test "derives the ZRC-2 token transfers from the imported logs", %{block_fetcher: block_fetcher} do
-        block = insert(:block, consensus: true)
-        transaction = :transaction |> insert() |> with_block(block, index: 0)
-        recipient_address_hash = to_string(insert(:address).hash)
-
-        enqueue([block.number])
-
-        minted_log =
-          transaction
-          |> log_json(block, 0)
-          |> Map.merge(%{
-            "data" => zrc2_event_data("Minted", recipient: recipient_address_hash, amount: "1000"),
-            "topics" => [@zrc2_minted_event]
-          })
-
-        EthereumJSONRPC.Mox
-        |> expect(:json_rpc, fn [%{id: id, method: "eth_getBlockByHash"}], _options ->
-          {:ok, [%{id: id, jsonrpc: "2.0", result: block_json(block, [transaction_json(transaction, block)])}]}
-        end)
-        |> expect(:json_rpc, fn [%{id: id, method: "eth_getTransactionReceipt"}], _options ->
-          {:ok, [%{id: id, jsonrpc: "2.0", result: receipt_json(transaction, block, [minted_log])}]}
-        end)
-
-        assert DeferredImportQueue.process_kind(:logs, block_fetcher) == :more
-
-        # the derivation is queued with the logs import
-        assert [%Queue{block_number: block_number, kind: :zilliqa_zrc2_tokens}] = Repo.all(Queue)
-        assert block_number == block.number
-        assert Repo.all(Zrc2TokenTransfer) == []
-
-        assert DeferredImportQueue.process_kind(:zilliqa_zrc2_tokens, block_fetcher) == :more
-
-        # the adapter of the ZRC-2 token is unknown, so the transfer waits for it
-        # in `zilliqa_zrc2_token_transfers`
-        assert [
-                 %Zrc2TokenTransfer{
-                   log_index: 0,
-                   from_address_hash: from_address_hash,
-                   to_address_hash: to_address_hash,
-                   zrc2_address_hash: zrc2_address_hash,
-                   amount: amount,
-                   block_hash: block_hash
-                 }
-               ] = Repo.all(Zrc2TokenTransfer)
-
-        assert to_string(from_address_hash) == SmartContract.burn_address_hash_string()
-        assert to_string(to_address_hash) == recipient_address_hash
-        assert zrc2_address_hash == transaction.to_address_hash
-        assert Decimal.equal?(amount, 1000)
-        assert block_hash == block.hash
-        refute Repo.get!(Block, block.hash).refetch_needed
-        assert Repo.all(Queue) == []
-
-        assert DeferredImportQueue.process_kind(:zilliqa_zrc2_tokens, block_fetcher) == :done
-      end
-    end
-
-    # The data of a Scilla event: a JSON object ABI-encoded as a string
-    defp zrc2_event_data(event_name, params) do
-      json =
-        Utils.JSON.encode!(%{
-          "_eventname" => event_name,
-          "params" => Enum.map(params, fn {name, value} -> %{"vname" => to_string(name), "value" => value} end)
-        })
-
-      "0x" <> Base.encode16(ABI.TypeEncoder.encode([json], [:string]), case: :lower)
+      assert_receive {:process, :logs}
     end
   end
 

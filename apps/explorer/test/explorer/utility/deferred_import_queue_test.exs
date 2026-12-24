@@ -32,37 +32,6 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
   end
 
   describe "kinds" do
-    test "the ZRC-2 kind is processed only on Zilliqa" do
-      initial_chain_type = Application.get_env(:explorer, :chain_type)
-      on_exit(fn -> Application.put_env(:explorer, :chain_type, initial_chain_type) end)
-
-      Application.put_env(:explorer, :chain_type, :default)
-      assert DeferredImportQueue.kinds() == [:logs]
-
-      Application.put_env(:explorer, :chain_type, :zilliqa)
-      assert DeferredImportQueue.kinds() == [:logs, :zilliqa_zrc2_tokens]
-    end
-
-    test "the rows of other kinds are not visible for :logs" do
-      DeferredImportQueue.enqueue(Repo, :logs, [10], timestamps(DateTime.utc_now()))
-      DeferredImportQueue.enqueue(Repo, :zilliqa_zrc2_tokens, [10, 20], timestamps(DateTime.utc_now()))
-
-      insert(:block, number: 10, consensus: true)
-      insert(:block, number: 20, consensus: true)
-
-      assert DeferredImportQueue.batch(:logs, 10) == [10]
-      assert DeferredImportQueue.block_numbers_pending?(:logs, [20]) == false
-      assert DeferredImportQueue.block_range_pending?(:logs, 15, nil) == false
-      assert {1, %DateTime{}} = DeferredImportQueue.stats(:logs)
-
-      assert :ok = DeferredImportQueue.dequeue(Repo, :logs, [10, 20])
-
-      assert DeferredImportQueue.stats(:logs) == {0, nil}
-
-      assert %Postgrex.Result{rows: [[10, "zilliqa_zrc2_tokens"], [20, "zilliqa_zrc2_tokens"]]} =
-               Repo.query!("SELECT block_number, kind FROM deferred_import_queue ORDER BY block_number")
-    end
-
     test "only the known kinds can be stored" do
       assert_raise Postgrex.Error, ~r/invalid input value for enum deferred_import_queue_kind/, fn ->
         Repo.query!(
@@ -85,30 +54,20 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
       assert DeferredImportQueue.batch(:logs, 2) == [12, 11]
       assert DeferredImportQueue.batch(:logs, 10) == [12, 11, 10]
     end
+  end
 
-    test "doesn't return the heights still queued for the kinds the data of the kind is derived from" do
-      insert(:block, number: 10, consensus: true)
-      insert(:block, number: 11, consensus: true)
+  test "dequeue/3 removes only the given heights" do
+    DeferredImportQueue.enqueue(Repo, :logs, [10, 20], timestamps(DateTime.utc_now()))
 
-      DeferredImportQueue.enqueue(Repo, :zilliqa_zrc2_tokens, [10, 11], timestamps(DateTime.utc_now()))
-      DeferredImportQueue.enqueue(Repo, :logs, [11], timestamps(DateTime.utc_now()))
-
-      # the ZRC-2 token transfers are derived from the logs, so they wait for the logs of the height
-      assert DeferredImportQueue.batch(:zilliqa_zrc2_tokens, 10) == [10]
-      assert DeferredImportQueue.batch(:logs, 10) == [11]
-
-      DeferredImportQueue.dequeue(Repo, :logs, [11])
-
-      assert DeferredImportQueue.batch(:zilliqa_zrc2_tokens, 10) == [11, 10]
-    end
+    assert :ok = DeferredImportQueue.dequeue(Repo, :logs, [10, 15])
+    assert [%DeferredImportQueue{block_number: 20, kind: :logs}] = Repo.all(DeferredImportQueue)
   end
 
   describe "exclude_queued_heights/3" do
-    test "excludes the rows at the heights queued for the kind" do
+    test "excludes the rows at the queued heights" do
       Enum.each([10, 11, 12], &insert(:log, block: insert(:block, number: &1), block_number: &1))
 
       DeferredImportQueue.enqueue(Repo, :logs, [11], timestamps(DateTime.utc_now()))
-      DeferredImportQueue.enqueue(Repo, :zilliqa_zrc2_tokens, [12], timestamps(DateTime.utc_now()))
 
       block_numbers = fn query -> query |> Repo.all() |> Enum.map(& &1.block_number) |> Enum.sort() end
 
@@ -146,7 +105,6 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
 
     test "highest_block_number/3 supports an open upper bound" do
       DeferredImportQueue.enqueue(Repo, :logs, [90], timestamps(DateTime.utc_now()))
-      DeferredImportQueue.enqueue(Repo, :zilliqa_zrc2_tokens, [95, 110], timestamps(DateTime.utc_now()))
 
       assert DeferredImportQueue.highest_block_number(:logs, nil) == 100
       assert DeferredImportQueue.highest_block_number(:logs, 100, api?: true) == 100
@@ -165,6 +123,10 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
       DeferredImportQueue.enqueue(Repo, :logs, [101], timestamps(oldest))
 
       assert {2, ^oldest} = DeferredImportQueue.stats(:logs)
+
+      DeferredImportQueue.dequeue(Repo, :logs, [100, 101])
+
+      assert DeferredImportQueue.stats(:logs) == {0, nil}
     end
   end
 

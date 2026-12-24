@@ -4,7 +4,7 @@ defmodule Explorer.Repo.Migrations.CreateDeferredImportQueue do
 
   def change do
     execute(
-      "CREATE TYPE deferred_import_queue_kind AS ENUM ('logs', 'zilliqa_zrc2_tokens')",
+      "CREATE TYPE deferred_import_queue_kind AS ENUM ('logs')",
       "DROP TYPE deferred_import_queue_kind"
     )
 

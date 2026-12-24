@@ -9,8 +9,6 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
   consensus at these heights, because the `logs` table was locked.
   """
 
-  use Utils.RuntimeEnvHelper, chain_type: [:explorer, :chain_type]
-
   import Ecto.Query, only: [from: 2]
 
   alias EthereumJSONRPC.Blocks
@@ -18,7 +16,6 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
   alias Explorer.Chain.Import.Runner.Logs, as: LogsRunner
   alias Explorer.Chain.Import.WriteLock
   alias Explorer.Repo
-  alias Explorer.Utility.DeferredImportQueue
   alias Indexer.Block.Fetcher, as: BlockFetcher
   alias Indexer.Block.Fetcher.Receipts
   alias Indexer.Fetcher.Celo.EpochLogs, as: CeloEpochLogs
@@ -78,10 +75,6 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
   heights whose consensus block changed since `prepare/2` are skipped and stay in
   the queue.
 
-  On Zilliqa, the processed heights are queued for the `:zilliqa_zrc2_tokens`
-  kind in the same transaction, so that the ZRC-2 token transfers and adapters
-  are derived from their logs.
-
   ## Returns
   - `{:ok, block_numbers}` - the processed heights.
   - `{:error, :locked}` - the `logs` table is locked again.
@@ -99,11 +92,7 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
     if kept_hashes_by_number == %{} do
       {:ok, []}
     else
-      with :ok <- lock_table(repo),
-           {:ok, block_numbers} <- replace_logs(repo, kept_hashes_by_number, logs) do
-        :ok = queue_derived_data(repo, block_numbers)
-        {:ok, block_numbers}
-      end
+      with :ok <- lock_table(repo), do: replace_logs(repo, kept_hashes_by_number, logs)
     end
   end
 
@@ -259,21 +248,6 @@ defmodule Indexer.Fetcher.DeferredImportQueue.Logs do
     else
       {:error, step, reason, _changes_so_far} -> {:error, {step, reason}}
       {:error, reason} -> {:error, reason}
-    end
-  end
-
-  # On Zilliqa, the ZRC-2 token transfers and adapters are derived from the
-  # imported logs by the `:zilliqa_zrc2_tokens` kind, see
-  # `Indexer.Fetcher.DeferredImportQueue.ZilliqaZrc2Tokens`. The block fetcher
-  # derives them only from the logs returned by its own import, so it skipped the
-  # deferred logs, and a refetch of the blocks wouldn't help: their re-import
-  # doesn't return the logs which are already stored. The heights are queued in
-  # the transaction of the logs import, so the derivation can't be lost.
-  defp queue_derived_data(repo, block_numbers) do
-    if chain_type() == :zilliqa do
-      DeferredImportQueue.enqueue(repo, :zilliqa_zrc2_tokens, block_numbers, Import.timestamps())
-    else
-      :ok
     end
   end
 

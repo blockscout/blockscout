@@ -16,10 +16,7 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   4. in a short transaction, the step takes the table lock (`NOWAIT`) and writes
      the prepared data, and the processed heights are removed from the queue.
 
-  So a height stays in the queue until its data is written. The data derived
-  from the written data is queued for its own kind within the same transaction
-  (the `:logs` step queues the heights for `:zilliqa_zrc2_tokens`), so it can't
-  be lost either.
+  So a height stays in the queue until its data is written.
 
   While a kind has more queued heights, its next batch starts immediately.
   Otherwise the next batch of the kind waits for the configured interval,
@@ -45,7 +42,7 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   alias Explorer.Repo
   alias Explorer.Utility.DeferredImportQueue, as: Queue
   alias Indexer.Block.Fetcher, as: BlockFetcher
-  alias Indexer.Fetcher.DeferredImportQueue.{Logs, ZilliqaZrc2Tokens}
+  alias Indexer.Fetcher.DeferredImportQueue.Logs
   alias Indexer.Prometheus.Instrumenter
 
   @default_interval :timer.seconds(10)
@@ -223,7 +220,6 @@ defmodule Indexer.Fetcher.DeferredImportQueue do
   end
 
   defp step(:logs), do: Logs
-  defp step(:zilliqa_zrc2_tokens), do: ZilliqaZrc2Tokens
 
   defp update_metrics(kind) do
     {count, oldest_inserted_at} = Queue.stats(kind)
