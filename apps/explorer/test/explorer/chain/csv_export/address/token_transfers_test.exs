@@ -164,6 +164,42 @@ defmodule Explorer.Chain.Address.TokenTransfersTest do
       assert Enum.at(row, 8) == "'=1+1"
     end
 
+    test "exports a transfer whose token record is missing with empty token columns" do
+      address = insert(:address)
+      token = insert(:token)
+      transaction = :transaction |> insert(from_address: address) |> with_block()
+
+      token_transfer =
+        insert(:token_transfer,
+          transaction: transaction,
+          block_number: transaction.block_number,
+          from_address: address,
+          token_contract_address: token.contract_address
+        )
+
+      Repo.delete!(token)
+
+      {:ok, now} = DateTime.now("Etc/UTC")
+
+      [row] =
+        address.hash
+        |> AddressTokenTransfersCsvExporter.export(
+          now |> DateTime.add(-1, :minute) |> DateTime.to_iso8601(),
+          DateTime.to_iso8601(now),
+          [],
+          nil,
+          nil
+        )
+        |> Enum.to_list()
+        |> Enum.drop(1)
+        |> Enum.map(&(&1 |> IO.iodata_to_binary() |> String.trim() |> String.split(",")))
+
+      assert Enum.at(row, 5) == Address.checksum(token.contract_address_hash)
+      assert Enum.at(row, 7) == ""
+      assert Enum.at(row, 8) == ""
+      assert Enum.at(row, 9) == to_string(token_transfer.amount)
+    end
+
     test "fetches all token transfers" do
       address = insert(:address)
 
