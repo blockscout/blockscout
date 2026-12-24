@@ -8,6 +8,8 @@ defmodule Explorer.TestHelper do
   alias ABI.TypeEncoder
   alias Explorer.Chain.Hash
   alias Explorer.Chain.SmartContract.Proxy.ResolvedDelegateProxy
+  alias Explorer.SmartContract.CompilerVersion
+  alias Tesla.Adapter.Mint
 
   @zero_address_hash %Hash{byte_count: 20, bytes: <<0::160>>}
   @random_beacon_address_hash %Hash{byte_count: 20, bytes: <<0x3C7EC3E3B80D78FBDD348D796466AB828B45234F::160>>}
@@ -346,6 +348,31 @@ defmodule Explorer.TestHelper do
            result: encoded_url
          }
        ]}
+    end)
+  end
+
+  @doc """
+  Answers the request for the list of Vyper releases with a fixed list, other requests go to the network.
+
+  Without a token GitHub API allows 60 requests per hour from one IP address, which is not enough
+  for shared CI runners.
+  """
+  def stub_vyper_releases_request do
+    releases_url = CompilerVersion.vyper_releases_url()
+
+    releases =
+      for {version, file_name} <- [
+            {"v0.3.10", "vyper.0.3.10+commit.91361694.linux"},
+            {"v0.2.12", "vyper.0.2.12+commit.2c6842c.linux"}
+          ] do
+        download_url = "https://github.com/vyperlang/vyper/releases/download/#{version}/#{file_name}"
+
+        %{"tag_name" => version, "assets" => [%{"browser_download_url" => download_url}]}
+      end
+
+    stub(Explorer.Mock.TeslaAdapter, :call, fn
+      %{url: ^releases_url}, _opts -> {:ok, %Tesla.Env{status: 200, body: Utils.JSON.encode!(releases)}}
+      env, opts -> Mint.call(env, opts)
     end)
   end
 

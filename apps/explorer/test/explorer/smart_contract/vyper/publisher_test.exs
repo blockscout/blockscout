@@ -1,27 +1,30 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 if Application.compile_env(:explorer, :chain_type) !== :zksync do
   defmodule Explorer.SmartContract.Vyper.PublisherTest do
-    # not async: the setup changes the global Tesla adapter
+    # not async: the setup changes the global config and switches Mox to the global mode
     use ExUnit.Case, async: false
 
     use Explorer.DataCase
+
+    import Mox, only: [set_mox_global: 1]
 
     doctest Explorer.SmartContract.Vyper.Publisher
 
     @moduletag timeout: :infinity
 
     alias Explorer.Chain.{SmartContract}
-    alias Explorer.Factory
+    alias Explorer.{Factory, TestHelper}
     alias Explorer.SmartContract.Vyper.Publisher
+
+    setup :set_mox_global
 
     setup do
       configuration = Application.get_env(:explorer, Explorer.SmartContract.RustVerifierInterfaceBehaviour)
       Application.put_env(:explorer, Explorer.SmartContract.RustVerifierInterfaceBehaviour, enabled: false)
-      Application.put_env(:tesla, :adapter, Tesla.Adapter.Mint)
+      TestHelper.stub_vyper_releases_request()
 
       on_exit(fn ->
         Application.put_env(:explorer, Explorer.SmartContract.RustVerifierInterfaceBehaviour, configuration)
-        Application.put_env(:tesla, :adapter, Explorer.Mock.TeslaAdapter)
       end)
     end
 
