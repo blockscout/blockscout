@@ -64,6 +64,7 @@ defmodule Explorer.Factory do
     Token.UIMultiplierChange,
     Transaction,
     TransactionError,
+    UserOperation,
     Wei,
     Withdrawal
   }
@@ -763,6 +764,22 @@ defmodule Explorer.Factory do
     |> Repo.preload(:block)
   end
 
+  @doc """
+  Moves the transactions of one block to a new block with the same number and
+  shifts their indexes by one, as a reorg may do.
+  """
+  def with_reorg([%Transaction{block_hash: block_hash, block_number: block_number} | _] = transactions) do
+    Block |> Repo.get!(block_hash) |> Ecto.Changeset.change(consensus: false) |> Repo.update!()
+    block = insert(:block, number: block_number)
+
+    Enum.map(transactions, fn transaction ->
+      transaction
+      |> Transaction.changeset(%{block_hash: block.hash, index: Kernel.+(transaction.index, 1)})
+      |> Repo.update!()
+      |> Repo.preload(:block, force: true)
+    end)
+  end
+
   def with_contract_creation(%Transaction{} = transaction, %Address{hash: contract_address_hash}) do
     transaction
     |> Transaction.changeset(%{
@@ -1324,6 +1341,32 @@ defmodule Explorer.Factory do
       |> Base.encode16(case: :lower)
 
     build(:transaction, to_address: address, input: "0x" <> input_data)
+  end
+
+  def user_operation_factory do
+    %UserOperation{
+      hash: user_operation_hash(),
+      sender_address: build(:address),
+      entry_point_address: build(:address),
+      entry_point_version: "v0.7",
+      call_data: "0x",
+      bundle_index: 0,
+      index: 0,
+      user_logs_start_index: 0,
+      user_logs_count: 0,
+      status: true,
+      gas_price: Decimal.new(10),
+      gas_used: Decimal.new(100)
+    }
+  end
+
+  def user_operation_hash do
+    {:ok, user_operation_hash} =
+      "user_operation_hash"
+      |> sequence(& &1)
+      |> Hash.Full.cast()
+
+    user_operation_hash
   end
 
   def transaction_hash do

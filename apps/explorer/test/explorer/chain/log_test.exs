@@ -5,10 +5,14 @@ defmodule Explorer.Chain.LogTest do
   import Mox
 
   alias Ecto.Changeset
+  alias Explorer.Chain
   alias Explorer.Chain.{Address, Data, Log, SmartContract}
+  alias Explorer.SmartContract.SigProviderInterface
   alias Explorer.Utility.LogFirstTopic
 
   @first_topic_hex_string_1 "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65"
+  @transfer_topic "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
+  @unknown_topic "0x1111111111111111111111111111111111111111111111111111111111111111"
 
   defp topic(topic_hex_string) do
     {:ok, topic} = Explorer.Chain.Hash.Full.cast(topic_hex_string)
@@ -298,24 +302,17 @@ defmodule Explorer.Chain.LogTest do
     end
   end
 
-  describe "user_op_to_logs/2" do
+  describe "Chain.transactions_to_logs/2 with log index ranges" do
     test "restores the fields of logs stored in the optimized format" do
-      transaction = :transaction |> insert() |> with_block()
+      transaction = :transaction |> insert() |> with_block() |> Repo.preload(:block)
       %Address{hash: address_hash} = address = insert(:address)
       first_topic = topic(@first_topic_hex_string_1)
       data = %Data{bytes: <<1, 2, 3>>}
 
       log = insert_optimized_log(transaction, address, first_topic, data)
+      logs = Chain.transactions_to_logs([transaction], log_index_ranges: [log.index..log.index], api?: true)
 
-      user_op = %{
-        "transaction_hash" => transaction.hash,
-        "block_hash" => transaction.block_hash,
-        "user_logs_start_index" => log.index,
-        "user_logs_count" => 1
-      }
-
-      assert [%Log{address_hash: ^address_hash, first_topic: ^first_topic, data: ^data}] =
-               Log.user_op_to_logs(user_op, api?: true)
+      assert [%Log{address_hash: ^address_hash, first_topic: ^first_topic, data: ^data}] = logs[transaction.hash]
     end
   end
 
@@ -355,6 +352,101 @@ defmodule Explorer.Chain.LogTest do
       assert is_nil(Log.prepare_optimized_fields(nil))
     end
   end
+
+  describe "decode_events_batch_via_sig_provider/2" do
+    setup do
+      old_env = Application.get_env(:explorer, SigProviderInterface)
+
+      Application.put_env(
+        :explorer,
+        SigProviderInterface,
+        Keyword.merge(old_env || [], service_url: "http://localhost:4000", enabled: true)
+      )
+
+      on_exit(fn ->
+        Application.put_env(:explorer, SigProviderInterface, old_env)
+      end)
+    end
+
+    test "sends the events in requests of at most 50 events" do
+      test_pid = self()
+
+      expect(Explorer.Mock.TeslaAdapter, :call, 2, fn %{body: body}, _opts ->
+        %{"requests" => requests} = Jason.decode!(body)
+        send(test_pid, {:sig_provider_request_size, length(requests)})
+        {:ok, %Tesla.Env{status: 200, body: Jason.encode!(Enum.map(requests, &sig_provider_response/1))}}
+      end)
+
+      # only the last event, which is in the second request, is known to Sig-provider
+      input =
+        for index <- 0..50, do: sig_provider_input(index, if(index == 50, do: @transfer_topic, else: @unknown_topic))
+
+      results = Log.decode_events_batch_via_sig_provider(input, false)
+
+      assert_received {:sig_provider_request_size, 50}
+      assert_received {:sig_provider_request_size, 1}
+      assert Enum.map(results, &elem(&1, 0)) == Enum.to_list(0..50)
+      assert results |> Enum.take(50) |> Enum.all?(&match?({_, {:error, :could_not_decode}}, &1))
+
+      assert {50,
+              {:error, :contract_not_verified,
+               [{:ok, "ddf252ad", "Transfer(address indexed from, address indexed to, uint256 value)", _mapping}]}} =
+               List.last(results)
+    end
+
+    @tag :capture_log
+    test "leaves only the events of a failed request not decoded" do
+      expect(Explorer.Mock.TeslaAdapter, :call, 2, fn %{body: body}, _opts ->
+        case Jason.decode!(body) do
+          %{"requests" => [_]} ->
+            {:ok, %Tesla.Env{status: 500, body: ""}}
+
+          %{"requests" => requests} ->
+            {:ok, %Tesla.Env{status: 200, body: Jason.encode!(Enum.map(requests, &sig_provider_response/1))}}
+        end
+      end)
+
+      # the first event is known to Sig-provider and is in the successful request
+      input =
+        for index <- 0..50, do: sig_provider_input(index, if(index == 0, do: @transfer_topic, else: @unknown_topic))
+
+      assert [{0, {:error, :contract_not_verified, [{:ok, "ddf252ad", _, _}]}} | rest] =
+               Log.decode_events_batch_via_sig_provider(input, false)
+
+      assert Enum.all?(rest, &match?({_, {:error, :could_not_decode}}, &1))
+      assert List.last(rest) == {50, {:error, :could_not_decode}}
+    end
+  end
+
+  defp sig_provider_input(index, first_topic) do
+    log = %Log{
+      first_topic: topic(first_topic),
+      second_topic: topic("0x0000000000000000000000000000000000000000000000000000000000000001"),
+      third_topic: topic("0x0000000000000000000000000000000000000000000000000000000000000002"),
+      fourth_topic: nil,
+      data: %Data{bytes: <<3::256>>}
+    }
+
+    {index, %{log: log, transaction_hash: nil}}
+  end
+
+  # The response item shape is taken from Sig-provider.
+  defp sig_provider_response(%{"topics" => @transfer_topic <> _}) do
+    %{
+      "abi" => [
+        %{
+          "name" => "Transfer",
+          "inputs" => [
+            %{"name" => "from", "type" => "address", "components" => [], "indexed" => true},
+            %{"name" => "to", "type" => "address", "components" => [], "indexed" => true},
+            %{"name" => "value", "type" => "uint256", "components" => [], "indexed" => false}
+          ]
+        }
+      ]
+    }
+  end
+
+  defp sig_provider_response(_request), do: %{"abi" => []}
 
   # Inserts a log whose `address_hash`, `first_topic` and `data` are left unset,
   # so they have to be restored from `address_id`, `first_topic_id` and
@@ -440,21 +532,17 @@ defmodule Explorer.Chain.LogTest do
       assert transaction_hash == transaction.hash
     end
 
-    test "user_op_to_logs/2 skips a non-consensus transaction", %{
+    test "Chain.transactions_to_logs/2 skips a non-consensus transaction", %{
       non_consensus_transaction: non_consensus_transaction,
       transaction: transaction,
       log: %Log{index: index}
     } do
-      user_op = fn transaction_hash ->
-        %{
-          "transaction_hash" => to_string(transaction_hash),
-          "user_logs_start_index" => 0,
-          "user_logs_count" => 10
-        }
-      end
+      transactions = Repo.preload([non_consensus_transaction, transaction], :block)
 
-      assert [] == Log.user_op_to_logs(user_op.(non_consensus_transaction.hash), [])
-      assert [%Log{index: ^index}] = Log.user_op_to_logs(user_op.(transaction.hash), [])
+      assert [{transaction_hash, [%Log{index: ^index}]}] =
+               transactions |> Chain.transactions_to_logs([]) |> Map.to_list()
+
+      assert transaction_hash == transaction.hash
     end
 
     test "preload_transaction/4 attaches the consensus transaction", %{
