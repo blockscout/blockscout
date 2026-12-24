@@ -7,6 +7,7 @@ defmodule Explorer.Chain.CsvExport.Address.Logs do
   alias Explorer.Chain
   alias Explorer.Chain.{Address, Hash}
   alias Explorer.Chain.CsvExport.{AsyncHelper, Helper}
+  alias Explorer.Utility.DeferredImportQueue
 
   @spec export(Hash.Address.t(), String.t(), String.t(), Keyword.t(), String.t() | nil, String.t() | nil) ::
           Enumerable.t()
@@ -27,6 +28,7 @@ defmodule Explorer.Chain.CsvExport.Address.Logs do
       |> Keyword.put(:to_block, to_block)
       |> Keyword.put(:topic, filter_value)
       |> Keyword.put(:timeout, AsyncHelper.db_timeout())
+      |> Keyword.put(:exclude_queued_heights?, DeferredImportQueue.block_range_pending?(:logs, from_block, to_block))
 
     Chain.address_to_logs(address_hash, true, options)
   end

@@ -10,6 +10,7 @@ defmodule Explorer.Etherscan.Logs do
 
   alias Explorer.{Chain, Repo}
   alias Explorer.Chain.{DenormalizationHelper, Hash, Log}
+  alias Explorer.Utility.DeferredImportQueue
 
   @base_filter %{
     from_block: nil,
@@ -24,7 +25,8 @@ defmodule Explorer.Etherscan.Logs do
     topic0_3_opr: nil,
     topic1_2_opr: nil,
     topic1_3_opr: nil,
-    topic2_3_opr: nil
+    topic2_3_opr: nil,
+    exclude_queued_heights?: false
   }
 
   @log_fields [
@@ -66,6 +68,8 @@ defmodule Explorer.Etherscan.Logs do
   * topic1_3_opr
   * topic2_3_opr
 
+  With `exclude_queued_heights?: true`, the logs of the heights in the deferred
+  import queue are not returned, see `Explorer.Utility.DeferredImportQueue`.
   """
   @spec list_logs(map()) :: [map()]
   def list_logs(filter, paging_options \\ @default_paging_options)
@@ -89,6 +93,7 @@ defmodule Explorer.Etherscan.Logs do
     |> Log.address_match_query(address_hash, api?: true)
     |> where([log], log.block_number >= ^prepared_filter.from_block)
     |> where([log], log.block_number <= ^prepared_filter.to_block)
+    |> DeferredImportQueue.exclude_queued_heights(:logs, prepared_filter.exclude_queued_heights?)
     |> join_consensus_transaction()
     |> page_logs(paging_options)
     |> select_page_fields(%{
@@ -127,6 +132,7 @@ defmodule Explorer.Etherscan.Logs do
       |> where_topic_match(prepared_filter)
       |> where([log], log.block_number >= ^prepared_filter.from_block)
       |> where([log], log.block_number <= ^prepared_filter.to_block)
+      |> DeferredImportQueue.exclude_queued_heights(:logs, prepared_filter.exclude_queued_heights?)
       |> join_consensus_transaction()
       |> page_logs(paging_options)
       |> order_and_limit()

@@ -15,6 +15,7 @@ defmodule Explorer.ChainTest do
     Block,
     Data,
     Hash,
+    Import,
     InternalTransaction,
     Log,
     Token,
@@ -38,7 +39,7 @@ defmodule Explorer.ChainTest do
 
   alias Explorer.TestHelper
 
-  alias Explorer.Utility.{AddressIdToAddressHash, LogFirstTopic}
+  alias Explorer.Utility.{AddressIdToAddressHash, DeferredImportQueue, LogFirstTopic}
 
   @first_topic_hex_string "0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef"
   @second_topic_hex_string "0x000000000000000000000000e8ddc5c7a2d2f0d7a9798459c0104fdf5e987aca"
@@ -1760,6 +1761,15 @@ defmodule Explorer.ChainTest do
 
       assert [] = Chain.transaction_to_logs(non_consensus_transaction.hash)
       assert [%Log{index: ^index}] = Chain.transaction_to_logs(transaction.hash)
+    end
+
+    test "skips logs of a block with not processed logs" do
+      transaction = :transaction |> insert() |> with_block()
+      insert(:log, transaction: transaction, block: transaction.block, block_number: transaction.block_number)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number], Import.timestamps())
+
+      assert [] = Chain.transaction_to_logs(transaction.hash)
     end
 
     test "with logs can be paginated" do

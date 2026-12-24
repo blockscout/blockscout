@@ -81,7 +81,9 @@ defmodule Indexer.Block.Fetcher.Receipts do
     Merges transaction receipts with their corresponding transactions.
 
     Combines transaction parameters with receipt parameters, preserving the original
-    created contract address if the receipt would override it with nil.
+    created contract address if the receipt would override it with nil. The block
+    hash of the receipt is not merged: the transaction keeps the hash of the block
+    it is imported with.
 
     ## Parameters
     - `transactions_params`: List of transaction parameter maps
@@ -102,7 +104,7 @@ defmodule Indexer.Block.Fetcher.Receipts do
 
     Enum.map(transactions_params, fn %{hash: transaction_hash} = transaction_params ->
       receipts_params = Map.fetch!(transaction_hash_to_receipt_params, transaction_hash)
-      merged_params = Map.merge(transaction_params, receipts_params)
+      merged_params = Map.merge(transaction_params, Map.delete(receipts_params, :block_hash))
 
       # Preserve the created_contract_address_hash from transaction_params if receipts_params
       # would override it with nil

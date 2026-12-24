@@ -12,8 +12,9 @@ defmodule Explorer.Chain.Import.Runner.Logs do
   alias Ecto.{Changeset, Multi, Repo}
   alias Explorer.Chain.{Import, Log}
   alias Explorer.Chain.Import.Runner.Helper
+  alias Explorer.Chain.Import.WriteLock
   alias Explorer.Prometheus.Instrumenter
-  alias Explorer.Utility.{AddressIdToAddressHash, LogFirstTopic}
+  alias Explorer.Utility.{AddressIdToAddressHash, DeferredImportQueue, LogFirstTopic}
 
   import Ecto.Query, only: [from: 2]
 
@@ -49,16 +50,7 @@ defmodule Explorer.Chain.Import.Runner.Logs do
 
     Multi.run(multi, :logs, fn repo, _ ->
       Instrumenter.block_import_stage_runner(
-        fn ->
-          # logs of a block that lost consensus after its import must not be inserted, see the helper docs;
-          # `block_hash` is a virtual field of `Log`, so it is dropped after the check
-          consensus_changes_list =
-            repo
-            |> Helper.reject_changes_of_non_consensus_blocks(changes_list, insert_options, "logs")
-            |> Enum.map(&Map.delete(&1, :block_hash))
-
-          insert(repo, consensus_changes_list, insert_options)
-        end,
+        fn -> run_insert(repo, changes_list, insert_options) end,
         :block_referencing,
         :logs,
         :logs
@@ -96,6 +88,35 @@ defmodule Explorer.Chain.Import.Runner.Logs do
 
   @impl Import.Runner
   def timeout, do: @timeout
+
+  defp run_insert(_repo, [], _insert_options), do: {:ok, []}
+
+  # `blocks` are locked before `logs`, as in the migrations which lock both
+  # tables (e.g. `RemoveLogsObsoleteColumns`): the opposite order deadlocks with
+  # them. While `logs` is locked by a conflicting lock (e.g. `VACUUM FULL`), the
+  # heights are queued instead of inserting their logs, see
+  # `Explorer.Utility.DeferredImportQueue`.
+  defp run_insert(repo, changes_list, %{timestamps: timestamps} = insert_options) do
+    # logs of a block that lost consensus after its import must not be inserted, see the helper docs
+    consensus_changes_list =
+      Helper.reject_changes_of_non_consensus_blocks(repo, changes_list, insert_options, "logs")
+
+    case WriteLock.acquire(repo, Log) do
+      :ok ->
+        # `block_hash` is a virtual field of `Log`, so it is dropped after the check
+        insert(repo, Enum.map(consensus_changes_list, &Map.delete(&1, :block_hash)), insert_options)
+
+      :locked ->
+        block_numbers =
+          consensus_changes_list
+          |> Enum.map(&Map.get(&1, :block_number))
+          |> Enum.reject(&is_nil/1)
+          |> Enum.uniq()
+
+        :ok = DeferredImportQueue.enqueue(repo, :logs, block_numbers, timestamps)
+        {:ok, []}
+    end
+  end
 
   @spec insert(Repo.t(), [map()], %{
           optional(:on_conflict) => Import.Runner.on_conflict(),

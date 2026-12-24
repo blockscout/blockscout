@@ -2,8 +2,9 @@
 defmodule BlockScoutWeb.GraphQL.Schema.Query.TransactionTest do
   use BlockScoutWeb.ConnCase
 
-  alias Explorer.Chain.{InternalTransaction, TokenTransfer}
+  alias Explorer.Chain.{Import, InternalTransaction, TokenTransfer}
   alias Explorer.Repo
+  alias Explorer.Utility.DeferredImportQueue
 
   describe "transaction field" do
     test "with valid argument 'hash', returns all expected fields", %{conn: conn} do
@@ -644,6 +645,27 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.TransactionTest do
 
         assert request_connection(conn, query, insert(:transaction), unquote(connection)) == %{"edges" => []}
       end
+    end
+
+    test "returns an error for logs which are not processed yet", %{conn: conn, transaction: transaction} do
+      DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number], Import.timestamps())
+
+      query = """
+      query ($hash: FullHash!) {
+        transaction(hash: $hash) {
+          logs(first: 5) { edges { cursor } }
+          token_transfers(first: 5) { edges { cursor } }
+        }
+      }
+      """
+
+      conn = post(conn, "/api/v1/graphql", query: query, variables: %{"hash" => to_string(transaction.hash)})
+
+      # the import of token transfers doesn't wait for the logs
+      assert %{
+               "data" => %{"transaction" => %{"logs" => nil, "token_transfers" => %{"edges" => [_, _, _]}}},
+               "errors" => [%{"message" => "Some logs within this block range have not yet been processed"}]
+             } = json_response(conn, 200)
     end
 
     test "hides scam token transfers unless they are requested", %{conn: conn, transaction: transaction} do

@@ -5,9 +5,11 @@ defmodule Explorer.GraphQLTest do
   import Explorer.Factory
 
   alias Explorer.{GraphQL, Repo}
-  alias Explorer.Chain.{Address, InternalTransaction, PendingOperationsHelper, Transaction}
+  alias Explorer.Chain.{Address, Import, InternalTransaction, Log, PendingOperationsHelper, Transaction}
   alias Explorer.Chain.Cache.ScamAddresses
-  alias Explorer.Utility.AddressIdToAddressHash
+  alias Explorer.Utility.{AddressIdToAddressHash, DeferredImportQueue}
+
+  @logs_pending_message "Some logs within this block range have not yet been processed"
 
   describe "address_to_transactions_query/4" do
     test "with address hash with zero transactions" do
@@ -365,10 +367,8 @@ defmodule Explorer.GraphQLTest do
       for limit <- [1, 2, 10] do
         logs =
           Enum.flat_map(0..4//limit, fn offset ->
-            address.hash
-            |> GraphQL.address_to_logs_query(limit, offset)
-            |> Repo.replica().all()
-            |> GraphQL.prepare_logs()
+            {:ok, page} = GraphQL.address_to_logs(address.hash, limit, offset)
+            page
           end)
 
         assert Enum.map(logs, &fields/1) == Enum.map(newest_first, &fields/1)
@@ -394,6 +394,68 @@ defmodule Explorer.GraphQLTest do
         assert {:error, "Log not found."} =
                  GraphQL.get_log(%{params | transaction_hash: transaction_hash()})
       end
+    end
+  end
+
+  describe "address_to_logs/3 with logs which are not processed yet" do
+    setup do
+      address = insert(:contract_address)
+
+      Enum.each(11..15, fn block_number ->
+        transaction = :transaction |> insert() |> with_block(insert(:block, number: block_number))
+        insert(:log, address: address, transaction: transaction, block: transaction.block, block_number: block_number)
+      end)
+
+      %{address: address}
+    end
+
+    test "returns an error if they may belong to the page or to the rows skipped before it", %{address: address} do
+      defer_logs([13])
+
+      assert {:ok, [%Log{block_number: 15}, %Log{block_number: 14}]} = GraphQL.address_to_logs(address.hash, 2, 0)
+      assert GraphQL.address_to_logs(address.hash, 3, 0) == {:error, @logs_pending_message}
+      # The skipped rows are incomplete as well, so the offset would be wrong
+      assert GraphQL.address_to_logs(address.hash, 1, 3) == {:error, @logs_pending_message}
+    end
+
+    test "returns an error if the last page may lack older logs", %{address: address} do
+      defer_logs([1])
+
+      assert {:ok, [_, _, _, _, _]} = GraphQL.address_to_logs(address.hash, 5, 0)
+      assert GraphQL.address_to_logs(address.hash, 6, 0) == {:error, @logs_pending_message}
+    end
+
+    test "returns an error for an address without processed logs" do
+      address = insert(:address)
+      assert GraphQL.address_to_logs(address.hash, 5, 0) == {:ok, []}
+
+      defer_logs([1])
+      assert GraphQL.address_to_logs(address.hash, 5, 0) == {:error, @logs_pending_message}
+    end
+  end
+
+  describe "check_logs_processed/1" do
+    test "returns an error only for a block with logs which are not processed yet" do
+      defer_logs([10])
+
+      assert GraphQL.check_logs_processed(10) == {:error, @logs_pending_message}
+      assert GraphQL.check_logs_processed(9) == :ok
+      # a pending transaction
+      assert GraphQL.check_logs_processed(nil) == :ok
+    end
+  end
+
+  describe "get_log/1" do
+    test "returns an error instead of a stale log while the logs of its block are not processed yet" do
+      transaction = :transaction |> insert() |> with_block(insert(:block, number: 10))
+      log = insert(:log, transaction: transaction, block: transaction.block, block_number: 10)
+      params = Map.take(log, [:block_number, :index, :transaction_hash])
+
+      defer_logs([9, 11])
+      assert {:ok, %Log{}} = GraphQL.get_log(params)
+
+      defer_logs([10])
+      assert GraphQL.get_log(params) == {:error, @logs_pending_message}
     end
   end
 
@@ -489,6 +551,8 @@ defmodule Explorer.GraphQLTest do
              |> Repo.replica().all() == []
     end
   end
+
+  defp defer_logs(block_numbers), do: DeferredImportQueue.enqueue(Repo, :logs, block_numbers, Import.timestamps())
 
   defp topic(number) do
     {:ok, hash} = Explorer.Chain.Hash.Full.cast(number)

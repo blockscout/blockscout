@@ -12,7 +12,12 @@ defmodule BlockScoutWeb.API.RPC.RPCView do
     }
   end
 
-  def render("pending_internal_transaction.json", %{data: data, message: message}) do
+  def render("pending_internal_transaction.json", %{data: _data, message: _message} = assigns) do
+    render("pending.json", assigns)
+  end
+
+  # The requested data is returned, but some of it within the requested scope is not processed yet
+  def render("pending.json", %{data: data, message: message}) do
     %{
       "status" => "2",
       "message" => message,

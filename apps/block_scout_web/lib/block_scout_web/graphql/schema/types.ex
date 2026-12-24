@@ -62,6 +62,7 @@ defmodule BlockScoutWeb.GraphQL.Schema.Transaction do
           complexity(fn params, child_complexity -> process_complexity(params, child_complexity) end)
         end
 
+        @desc "Logs of the transaction. Returns an error if some of them are not processed yet."
         connection field(:logs, node_type: :log) do
           arg(:count, :integer)
           resolve(&Log.get_by/3)
@@ -201,6 +202,7 @@ defmodule BlockScoutWeb.GraphQL.Schema.Types do
       complexity(fn params, child_complexity -> process_complexity(params, child_complexity) end)
     end
 
+    @desc "Logs emitted by the address. Returns an error if some of them are not processed yet."
     connection field(:logs, node_type: :log) do
       arg(:count, :integer)
       resolve(&Log.get_by/3)

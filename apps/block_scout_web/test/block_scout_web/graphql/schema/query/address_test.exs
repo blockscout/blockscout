@@ -2,8 +2,9 @@
 defmodule BlockScoutWeb.GraphQL.Schema.Query.AddressTest do
   use BlockScoutWeb.ConnCase
 
-  alias Explorer.Chain.{SmartContract, TokenTransfer}
-  alias Explorer.Utility.AddressIdToAddressHash
+  alias Explorer.Chain.{Import, SmartContract, TokenTransfer}
+  alias Explorer.Repo
+  alias Explorer.Utility.{AddressIdToAddressHash, DeferredImportQueue}
 
   describe "address field" do
     test "with valid argument 'hash', returns all expected fields", %{conn: conn} do
@@ -893,6 +894,31 @@ defmodule BlockScoutWeb.GraphQL.Schema.Query.AddressTest do
 
       assert %{"errors" => [%{"message" => message} | _]} = json_response(conn, 200)
       assert message =~ "logs is too complex"
+    end
+
+    test "returns an error if some logs are not processed yet", %{
+      conn: conn,
+      address: address,
+      newest_first: [_, _, log | _]
+    } do
+      DeferredImportQueue.enqueue(Repo, :logs, [log.block_number], Import.timestamps())
+
+      query = """
+      query ($hash: AddressHash!, $first: Int) {
+        address(hash: $hash) { hash logs(first: $first) { edges { cursor } } }
+      }
+      """
+
+      # the page above the deferred height is not affected
+      assert %{"edges" => [_]} = request_connection(conn, query, address, "logs", %{"first" => 1})
+
+      hash = to_string(address.hash)
+      conn = post(conn, "/api/v1/graphql", query: query, variables: %{"hash" => hash, "first" => 2})
+
+      assert %{
+               "data" => %{"address" => %{"hash" => ^hash, "logs" => nil}},
+               "errors" => [%{"message" => "Some logs within this block range have not yet been processed"}]
+             } = json_response(conn, 200)
     end
   end
 

@@ -93,6 +93,8 @@ defmodule Explorer.Chain.Log do
   require Explorer.Chain.Log.Schema
   require Logger
 
+  import Explorer.QueryHelper, only: [select_ctid: 1, join_on_ctid: 2]
+
   alias ABI.{Event, FunctionSelector}
   alias Explorer.{Chain, Repo}
   alias Explorer.Chain.{Block, ContractMethod, Hash, Log, TokenTransfer, Transaction}
@@ -118,6 +120,12 @@ defmodule Explorer.Chain.Log do
                           _ ->
                             &1
                         end)).()
+
+  # The order the logs import sorts the logs in, see `Explorer.Chain.Import.Runner.Logs`
+  @import_order (case @chain_identity do
+                   {:optimism, :celo} -> [:block_number, :index]
+                   _ -> [:block_number, :transaction_index, :index]
+                 end)
 
   @typedoc """
    * `address` - address of contract that generate the event
@@ -938,6 +946,28 @@ defmodule Explorer.Chain.Log do
       {:ok, address_hash} -> address_hash
       :error -> nil
     end
+  end
+
+  @doc """
+  Builds a query which deletes the logs of the blocks with the given numbers.
+
+  The logs are locked with `FOR UPDATE` before the deletion in the order the
+  logs import sorts them (see `Explorer.Chain.Import.Runner.Logs`), so that the
+  deletion can't deadlock with the import, see docs: sharelocks.md.
+  """
+  @spec delete_by_block_numbers_query([non_neg_integer()]) :: Ecto.Query.t()
+  def delete_by_block_numbers_query(block_numbers) do
+    ordered_query =
+      __MODULE__
+      |> where([l], l.block_number in ^block_numbers)
+      |> select([l], select_ctid(l))
+      |> order_by(^@import_order)
+      |> lock("FOR UPDATE")
+
+    from(l in __MODULE__,
+      inner_join: ordered_log in subquery(ordered_query),
+      on: join_on_ctid(l, ordered_log)
+    )
   end
 
   @doc """

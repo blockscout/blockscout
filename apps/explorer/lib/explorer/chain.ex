@@ -78,6 +78,7 @@ defmodule Explorer.Chain do
   alias Explorer.Market.MarketHistoryCache
   alias Explorer.MicroserviceInterfaces.MultichainSearch
   alias Explorer.{PagingOptions, QueryHelper, Repo}
+  alias Explorer.Utility.DeferredImportQueue
 
   alias Dataloader.Ecto, as: DataloaderEcto
 
@@ -216,6 +217,7 @@ defmodule Explorer.Chain do
           |> Log.address_match_query(address_hash, options)
           |> join(:inner, [log], block in Block, on: block.number == log.block_number)
           |> where([_l, block], block.consensus == true)
+          |> DeferredImportQueue.exclude_queued_heights(:logs, options[:exclude_queued_heights?])
           |> page_logs(paging_options)
           |> filter_topic(Keyword.get(options, :topic))
           |> BlockReaderGeneral.where_block_number_in_period(from_block, to_block)
@@ -2009,6 +2011,7 @@ defmodule Explorer.Chain do
 
     Log.join_transaction_query()
     |> where([_, transaction], transaction.hash == ^transaction_hash)
+    |> DeferredImportQueue.exclude_queued_heights(:logs)
     |> page_transaction_logs(paging_options)
     |> limit(^paging_options.page_size)
     |> order_by([log], asc: log.index)
