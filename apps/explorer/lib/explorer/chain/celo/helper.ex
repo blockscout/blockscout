@@ -8,6 +8,15 @@ defmodule Explorer.Chain.Celo.Helper do
 
   @blocks_per_epoch 17_280
 
+  # NativeAssetLiquidity predeploy: holds the reserve of native CELO minted by
+  # the Kulfi upgrade (Custom Gas Token v2). The reserve backs L1 CELO
+  # circulating on Ethereum.
+  @native_asset_liquidity_address_hash "0x4200000000000000000000000000000000000029"
+
+  # L2ToL1MessagePasser predeploy: keeps native CELO of the legacy (pre-Kulfi)
+  # withdrawals until someone burns it.
+  @l2_to_l1_message_passer_address_hash "0x4200000000000000000000000000000000000016"
+
   @doc """
   Checks if a block number belongs to a block that finalized an L1-era epoch.
 
@@ -136,6 +145,43 @@ defmodule Explorer.Chain.Celo.Helper do
       epoch_number < l2_migration_epoch_number
     else
       true
+    end
+  end
+
+  @doc """
+  Returns the hashes of the predeploys whose native CELO balance is not part of
+  the circulating supply on Celo.
+
+  These are `NativeAssetLiquidity`, the bridge reserve created by the Kulfi
+  upgrade, and `L2ToL1MessagePasser`, which keeps CELO that already left Celo
+  through the legacy withdrawals.
+
+  ## Returns
+  - A list of address hashes in form of `0x` strings.
+  """
+  @spec non_circulating_supply_address_hashes() :: [String.t()]
+  def non_circulating_supply_address_hashes do
+    [@native_asset_liquidity_address_hash, @l2_to_l1_message_passer_address_hash]
+  end
+
+  @doc """
+  Checks if a block with given number appeared prior to the activation of the
+  Kulfi upgrade (Custom Gas Token v2) on Celo.
+
+  ## Parameters
+  - `block_number`: The L2 block number to check.
+
+  ## Returns
+  - `true` if the block precedes the activation block set by
+    `CELO_KULFI_ACTIVATION_BLOCK`.
+  - `false` otherwise, including when the activation block is not configured
+    (the upgrade is not known to be activated).
+  """
+  @spec pre_kulfi_block_number?(Block.block_number()) :: boolean()
+  def pre_kulfi_block_number?(block_number) do
+    case Application.get_env(:explorer, :celo)[:kulfi_activation_block] do
+      nil -> false
+      kulfi_activation_block -> block_number < kulfi_activation_block
     end
   end
 end

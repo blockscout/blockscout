@@ -36,7 +36,8 @@ defmodule BlockScoutWeb.Schemas.API.V2.Optimism.Withdrawal do
           "In challenge period",
           "Ready for relay",
           "Proven",
-          "Relayed"
+          "Relayed",
+          "Void"
         ],
         nullable: false
       }

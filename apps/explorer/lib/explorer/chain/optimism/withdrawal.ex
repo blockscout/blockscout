@@ -4,12 +4,16 @@ defmodule Explorer.Chain.Optimism.Withdrawal do
 
   use Explorer.Schema
 
+  use Utils.RuntimeEnvHelper,
+    chain_identity: [:explorer, :chain_identity]
+
   import Explorer.Chain, only: [default_paging_options: 0, select_repo: 1]
 
   alias Explorer.Application.Constants
   alias Explorer.Chain
-  alias Explorer.Chain.{Block, Hash, Log, Transaction}
+  alias Explorer.Chain.{Block, Data, Hash, Log, Transaction}
   alias Explorer.Chain.Cache.OptimismFinalizationPeriod
+  alias Explorer.Chain.Celo.Helper, as: CeloHelper
   alias Explorer.Chain.Optimism.{DisputeGame, OutputRoot, SuperchainConfig, WithdrawalEvent}
   alias Explorer.{Helper, PagingOptions, Repo}
   alias Explorer.Repo.LockTimeout
@@ -24,6 +28,7 @@ defmodule Explorer.Chain.Optimism.Withdrawal do
   @withdrawal_status_ready_for_relay "Ready for relay"
   @withdrawal_status_proven "Proven"
   @withdrawal_status_relayed "Relayed"
+  @withdrawal_status_void "Void"
 
   @dispute_game_finality_delay_seconds "optimism_dispute_game_finality_delay_seconds"
   @proof_maturity_delay_seconds "optimism_proof_maturity_delay_seconds"
@@ -218,6 +223,9 @@ defmodule Explorer.Chain.Optimism.Withdrawal do
     (see `void_proof?/4`) are ignored. If all the events are void, the withdrawal is treated
     as an unproven one.
 
+    A legacy CELO withdrawal which was not finalized before the Kulfi upgrade of Celo gets
+    the `Void` status as it can never be proven or finalized (see `void_legacy_celo_withdrawal?/1`).
+
     ## Parameters
     - `w`: A map with the withdrawal info.
     - `respected_games`: A list of games returned by the `respected_games(options)` function.
@@ -234,6 +242,21 @@ defmodule Explorer.Chain.Optimism.Withdrawal do
   def status(w, respected_games \\ nil, options \\ [])
 
   def status(w, respected_games, options) when is_nil(w.l1_transaction_hash) do
+    if void_legacy_celo_withdrawal?(w) do
+      {@withdrawal_status_void, nil}
+    else
+      not_relayed_status(w, respected_games, options)
+    end
+  end
+
+  def status(_w, _respected_games, _options) do
+    {@withdrawal_status_relayed, nil}
+  end
+
+  # Determines the status of a withdrawal which is not finalized on L1 yet.
+  # The parameters and the return value are the same as for `status/3`.
+  @spec not_relayed_status(map(), list() | nil, [Chain.api?()]) :: {String.t(), DateTime.t() | nil}
+  defp not_relayed_status(w, respected_games, options) do
     respected_games =
       if is_nil(respected_games) do
         respected_games(options)
@@ -267,9 +290,35 @@ defmodule Explorer.Chain.Optimism.Withdrawal do
     end
   end
 
-  def status(_w, _respected_games, _options) do
-    {@withdrawal_status_relayed, nil}
+  # Determines whether the given unfinalized withdrawal is a legacy CELO withdrawal
+  # voided by the Kulfi upgrade of Celo (the move to Custom Gas Token v2).
+  #
+  # Before the upgrade a CELO withdrawal is a `MessagePassed` message carrying CELO as its value.
+  # Since the upgrade the OptimismPortal contract rejects proving and finalizing any withdrawal
+  # with a non-zero value, so such a withdrawal which was not finalized in time can never be paid out.
+  # The withdrawals initiated after the activation always have zero value: the CELO amount is
+  # encoded into the message of the `CeloGasBridgeL2` contract.
+  #
+  # ## Parameters
+  # - `w`: A map with the withdrawal info. Must contain `l2_block_number`. The message value is read
+  #        from the optional `msg_log_data` item (the data of the `MessagePassed` event).
+  #
+  # ## Returns
+  # - `true` if the chain is Celo, the Kulfi activation block is known, and the withdrawal was
+  #   initiated before that block with a non-zero value.
+  # - `false` otherwise.
+  @spec void_legacy_celo_withdrawal?(map()) :: boolean()
+  defp void_legacy_celo_withdrawal?(w) do
+    chain_identity() == {:optimism, :celo} and
+      CeloHelper.pre_kulfi_block_number?(w.l2_block_number) and
+      message_value(Map.get(w, :msg_log_data)) > 0
   end
+
+  # Extracts the `value` argument from the data of the `MessagePassed` event.
+  # The value is the first 32-byte word of the data. Returns zero if the data is unknown.
+  @spec message_value(Data.t() | nil) :: non_neg_integer()
+  defp message_value(%Data{bytes: <<value::unsigned-big-integer-size(256), _rest::binary>>}), do: value
+  defp message_value(_data), do: 0
 
   @doc """
     Returns the list of games which type is equal to the current respected game type

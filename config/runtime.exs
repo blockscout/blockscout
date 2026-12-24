@@ -735,6 +735,7 @@ celo_epoch_manager_contract_address = System.get_env("CELO_EPOCH_MANAGER_CONTRAC
 
 config :explorer, :celo,
   l2_migration_block: celo_l2_migration_block,
+  kulfi_activation_block: ConfigHelper.parse_integer_or_nil_env_var("CELO_KULFI_ACTIVATION_BLOCK"),
   epoch_manager_contract_address: celo_epoch_manager_contract_address,
   unreleased_treasury_contract_address: System.get_env("CELO_UNRELEASED_TREASURY_CONTRACT"),
   validators_contract_address: System.get_env("CELO_VALIDATORS_CONTRACT"),
