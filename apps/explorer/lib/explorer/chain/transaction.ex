@@ -2564,15 +2564,19 @@ defmodule Explorer.Chain.Transaction do
 
   defp decode_remaining_transaction({decoded, _}, _, _, _, _), do: decoded
 
-  # Builds %{target address hash => combined proxy + implementations ABI} for the
-  # to_address / created_contract_address of every transaction.
-  #
-  # Associations already present on the address structs (`smart_contract` with
-  # its `abi`, `proxy_implementations`, and the implementations'
-  # `smart_contracts`) are reused, so a fully preloaded target address costs no
-  # query at all. Whatever is missing is fetched in at most two queries: one for
-  # proxy implementations, one for all outstanding ABIs.
-  defp combine_smart_contract_full_abi_map(transactions, opts) do
+  @doc """
+  Builds %{target address hash => combined proxy + implementations ABI} for the
+  to_address / created_contract_address of every transaction, the
+  `smart_contract_full_abi_map` of `decoded_input_data/5`.
+
+  Associations already present on the address structs (`smart_contract` with
+  its `abi`, `proxy_implementations`, and the implementations'
+  `smart_contracts`) are reused, so a fully preloaded target address costs no
+  query at all. Whatever is missing is fetched in at most two queries: one for
+  proxy implementations, one for all outstanding ABIs.
+  """
+  @spec combine_smart_contract_full_abi_map([__MODULE__.t()], [Chain.api?()]) :: %{Hash.Address.t() => [map()]}
+  def combine_smart_contract_full_abi_map(transactions, opts) do
     # unique target addresses of the transactions list: to_address, or
     # created_contract_address for contract creations
     target_addresses =

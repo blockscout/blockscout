@@ -16,6 +16,7 @@ defmodule Explorer.Chain do
       preload: 2,
       preload: 3,
       select: 3,
+      select_merge: 3,
       subquery: 1,
       where: 2,
       where: 3
@@ -2024,6 +2025,76 @@ defmodule Explorer.Chain do
   end
 
   @doc """
+  Finds the `t:Explorer.Chain.Log.t/0`s of each of the given transactions with
+  one query: the same ones `transaction_to_logs/2` returns for a transaction
+  without a paging key, except that their `transaction` and `block` are the
+  given transactions and their blocks instead of ones loaded again. The limit of
+  #{@default_page_size} logs, the first ones by index, applies to each transaction
+  separately, not to all of them together.
+
+  With the `:log_index_ranges` option, a list of ranges in the order of the
+  transactions, only the logs with an index in the range are returned. A
+  transaction may be repeated with another range, and the limit applies to each
+  range.
+
+  The transactions must have the `:block` association loaded.
+
+  Returns a map from a transaction hash to its logs ordered by index.
+  """
+  @spec transactions_to_logs([Transaction.t()], [
+          api? | address_preloads_option | {:log_index_ranges, [Range.t()]}
+        ]) :: %{Hash.Full.t() => [Log.t()]}
+  def transactions_to_logs([], _options), do: %{}
+
+  def transactions_to_logs(transactions, options) when is_list(options) do
+    transaction_logs_query =
+      Log.join_transaction_query()
+      |> where([transaction: transaction], transaction.hash == parent_as(:transaction_hashes).hash)
+      |> DeferredImportQueue.exclude_queued_heights(:logs)
+      |> limit(^@default_page_size)
+      |> order_by([log], asc: log.index)
+      |> select_merge([transaction: transaction], %{transaction_hash: transaction.hash})
+
+    transaction_hashes = Enum.map(transactions, & &1.hash)
+    transactions_by_hash = Map.new(transactions, &{&1.hash, &1})
+
+    logs_query =
+      case options[:log_index_ranges] do
+        nil -> transaction_hashes_lateral_query(transaction_hashes, transaction_logs_query)
+        ranges -> log_index_ranges_lateral_query(transaction_hashes, ranges, transaction_logs_query, :index)
+      end
+
+    logs_query
+    |> select_repo(options).all()
+    # not by the block number and the index: a reorg may have moved the transactions since they were read
+    |> Enum.map(fn log ->
+      transaction = transactions_by_hash[log.transaction_hash]
+      %{log | transaction: transaction, block: transaction.block, block_hash: transaction.block_hash}
+    end)
+    |> Log.preload_address(options, select_repo(options))
+    |> Log.prepare_data()
+    |> Log.prepare_first_topic(options)
+    |> Enum.group_by(& &1.transaction_hash)
+    |> Map.new(fn {transaction_hash, logs} -> {transaction_hash, Enum.sort_by(logs, & &1.index)} end)
+  end
+
+  @doc """
+  Builds a query selecting the entities of `per_transaction_query` for each of
+  the given transaction hashes. `per_transaction_query` refers to the current
+  hash as `parent_as(:transaction_hashes).hash`, so its limit applies to each
+  transaction separately.
+  """
+  @spec transaction_hashes_lateral_query([Hash.Full.t()], Ecto.Query.t()) :: Ecto.Query.t()
+  def transaction_hashes_lateral_query(transaction_hashes, per_transaction_query) do
+    from(
+      transaction_hash in fragment("SELECT unnest(?) AS hash", type(^transaction_hashes, {:array, Hash.Full})),
+      as: :transaction_hashes,
+      cross_lateral_join: entity in subquery(per_transaction_query),
+      select: entity
+    )
+  end
+
+  @doc """
   Finds all `t:Explorer.Chain.TokenTransfer.t/0`s for `t:Explorer.Chain.Transaction.t/0`.
 
   ## Options
@@ -2067,6 +2138,143 @@ defmodule Explorer.Chain do
         |> join_associations(necessity_by_association)
         |> select_repo(options).all()
     end
+  end
+
+  @doc """
+  Finds the `t:Explorer.Chain.TokenTransfer.t/0`s of each of the given
+  transactions with one query: the same ones `transaction_to_token_transfers/2`
+  returns for a transaction without a paging key and a token type. The limit of
+  #{@default_page_size} token transfers, the first ones by log index, applies to
+  each transaction separately, not to all of them together.
+
+  The `:limit` option changes the limit. With the `:address_hash` option, only
+  the token transfers from or to the address are returned. With the
+  `:log_index_ranges` option, a list of ranges in the order of the transaction
+  hashes, only the token transfers with a log index in the range are returned. A
+  hash may be repeated with another range, and the limit applies to each range.
+
+  Returns a map from a transaction hash to its token transfers ordered by log
+  index.
+  """
+  @spec transactions_to_token_transfers([Hash.Full.t()], [
+          necessity_by_association_option
+          | api?()
+          | show_scam_tokens?()
+          | {:address_hash, Hash.Address.t()}
+          | {:limit, pos_integer()}
+          | {:log_index_ranges, [Range.t()]}
+        ]) :: %{Hash.Full.t() => [TokenTransfer.t()]}
+  def transactions_to_token_transfers([], _options), do: %{}
+
+  def transactions_to_token_transfers(transaction_hashes, options) when is_list(options) do
+    {token_associations, necessity_by_association} =
+      options |> Keyword.get(:necessity_by_association, %{}) |> Map.split_with(&match?({[token: _], _}, &1))
+
+    token_necessity_by_association =
+      Map.new(token_associations, fn {[token: association], necessity} -> {association, necessity} end)
+
+    limit = Keyword.get(options, :limit, @default_page_size)
+
+    transaction_token_transfers_query =
+      TokenTransfer
+      |> join(:inner, [token_transfer], transaction in assoc(token_transfer, :transaction))
+      |> where(
+        [token_transfer, transaction],
+        transaction.hash == parent_as(:transaction_hashes).hash and
+          token_transfer.block_hash == transaction.block_hash and
+          token_transfer.block_number == transaction.block_number
+      )
+      |> where_token_transfer_from_or_to(options[:address_hash])
+      # Unlike in `transaction_to_token_transfers/2`, the tokens are not joined: the
+      # query reads all the token transfers of each transaction, and a lookup of a
+      # popular token is slow, as it walks the dead versions of its often updated row.
+      |> ExplorerHelper.maybe_hide_scam_addresses_for_token_transfers_without_token_join(options)
+      |> limit(^limit)
+      |> order_by([token_transfer], asc: token_transfer.log_index)
+      |> select([token_transfer], %{
+        transaction_hash: token_transfer.transaction_hash,
+        block_hash: token_transfer.block_hash,
+        log_index: token_transfer.log_index
+      })
+
+    # The lateral query selects the primary keys only, so that the token
+    # transfers are loaded with the associations the same way as in
+    # `transaction_to_token_transfers/2`.
+    page_query =
+      case options[:log_index_ranges] do
+        nil ->
+          transaction_hashes_lateral_query(transaction_hashes, transaction_token_transfers_query)
+
+        ranges ->
+          log_index_ranges_lateral_query(transaction_hashes, ranges, transaction_token_transfers_query, :log_index)
+      end
+
+    TokenTransfer
+    |> join(
+      :inner,
+      [token_transfer],
+      page in subquery(page_query),
+      on:
+        token_transfer.transaction_hash == page.transaction_hash and token_transfer.block_hash == page.block_hash and
+          token_transfer.log_index == page.log_index
+    )
+    |> join_associations(necessity_by_association)
+    |> select_repo(options).all()
+    |> put_tokens(token_necessity_by_association, options)
+    |> Enum.group_by(& &1.transaction_hash)
+    |> Map.new(fn {transaction_hash, token_transfers} ->
+      {transaction_hash, Enum.sort_by(token_transfers, & &1.log_index)}
+    end)
+  end
+
+  # Same as `transaction_hashes_lateral_query/2`, with a range of `log_index_field` for each hash.
+  defp log_index_ranges_lateral_query(transaction_hashes, ranges, per_transaction_query, log_index_field) do
+    per_range_query =
+      where(
+        per_transaction_query,
+        [entity],
+        field(entity, ^log_index_field) >= parent_as(:transaction_hashes).first_log_index and
+          field(entity, ^log_index_field) <= parent_as(:transaction_hashes).last_log_index
+      )
+
+    from(
+      transaction_hash in fragment(
+        "SELECT unnest(?) AS hash, unnest(?) AS first_log_index, unnest(?) AS last_log_index",
+        type(^transaction_hashes, {:array, Hash.Full}),
+        type(^Enum.map(ranges, & &1.first), {:array, :integer}),
+        type(^Enum.map(ranges, & &1.last), {:array, :integer})
+      ),
+      as: :transaction_hashes,
+      cross_lateral_join: entity in subquery(per_range_query),
+      select: entity
+    )
+  end
+
+  # Each token is loaded once, not once per token transfer. A token transfer
+  # without a token is dropped, as by the join in `transaction_to_token_transfers/2`.
+  defp put_tokens([], _necessity_by_association, _options), do: []
+
+  defp put_tokens(token_transfers, necessity_by_association, options) do
+    tokens =
+      token_transfers
+      |> Enum.map(& &1.token_contract_address_hash)
+      |> Enum.uniq()
+      |> Token.get_by_contract_address_hashes(Keyword.put(options, :necessity_by_association, necessity_by_association))
+      |> Map.new(&{&1.contract_address_hash, &1})
+
+    for %TokenTransfer{} = token_transfer <- token_transfers,
+        token = tokens[token_transfer.token_contract_address_hash],
+        do: %TokenTransfer{token_transfer | token: token}
+  end
+
+  defp where_token_transfer_from_or_to(query, nil), do: query
+
+  defp where_token_transfer_from_or_to(query, address_hash) do
+    where(
+      query,
+      [token_transfer],
+      token_transfer.from_address_hash == ^address_hash or token_transfer.to_address_hash == ^address_hash
+    )
   end
 
   @doc """
