@@ -6,7 +6,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import yaml from "js-yaml";
 
-test("merged enums retain their type across specs and detect later type conflicts", (t) => {
+function setup(t) {
   // Run the CLI in an isolated package directory without touching generated specs.
   const root = mkdtempSync(fileURLToPath(new URL(".fixture-", import.meta.url)));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -25,6 +25,11 @@ test("merged enums retain their type across specs and detect later type conflict
     return yaml.load(readFileSync(join(dir, "merged.yaml"), "utf8")).components.schemas.Status;
   }
 
+  return { writeSpec, merge };
+}
+
+test("merged enums retain their type across specs and detect later type conflicts", (t) => {
+  const { writeSpec, merge } = setup(t);
   writeSpec("public.yaml", { type: "string", enum: ["ok"] });
   writeSpec("private.yaml", { type: "string", enum: ["ok", "pending"] });
   const combined = { type: "string", enum: ["ok", "pending"] };
@@ -33,4 +38,20 @@ test("merged enums retain their type across specs and detect later type conflict
   const numeric = { type: "integer", enum: [1] };
   writeSpec("chains/example.yaml", numeric);
   assert.deepEqual(merge(), { anyOf: [combined, numeric] });
+});
+
+test("untyped enum values must fit the declared type before merging", (t) => {
+  const { writeSpec, merge } = setup(t);
+  const typed = { type: "string", enum: ["ok"] };
+  const untyped = { enum: [1] };
+  writeSpec("public.yaml", typed);
+  writeSpec("private.yaml", untyped);
+  assert.deepEqual(merge(), { anyOf: [typed, untyped] });
+
+  writeSpec("public.yaml", untyped);
+  writeSpec("private.yaml", typed);
+  assert.deepEqual(merge(), { anyOf: [untyped, typed] });
+
+  writeSpec("public.yaml", { enum: ["pending"] });
+  assert.deepEqual(merge(), { type: "string", enum: ["pending", "ok"] });
 });
