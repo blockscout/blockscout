@@ -5,6 +5,7 @@ defmodule Explorer.SmartContract.ReaderTest do
 
   import Mox
 
+  alias EthereumJSONRPC.Data
   alias Explorer.SmartContract.Reader
   alias Explorer.Chain.Hash
 
@@ -489,6 +490,33 @@ defmodule Explorer.SmartContract.ReaderTest do
     end
   end
 
+  describe "query_function_with_custom_abi/5" do
+    test "returns bytes that look like a 0x-prefixed string as hex" do
+      abi = [
+        %{
+          "type" => "function",
+          "stateMutability" => "view",
+          "outputs" => [%{"type" => "bytes16", "name" => "data", "internalType" => "bytes16"}],
+          "name" => "getData",
+          "inputs" => []
+        }
+      ]
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, params: [%{data: "0x3bc5de30"}, _]}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: "0x3078313233343536373839404142434400000000000000000000000000000000"}]}
+      end)
+
+      assert [%{"type" => "bytes16", "value" => "0x30783132333435363738394041424344"}] =
+               Reader.query_function_with_custom_abi(
+                 build(:address).hash,
+                 %{method_id: "3bc5de30", args: []},
+                 nil,
+                 false,
+                 abi
+               )
+    end
+  end
+
   describe "normalize_args/1" do
     test "converts argument when is a number" do
       assert [0] = Reader.normalize_args(["0"])
@@ -524,7 +552,10 @@ defmodule Explorer.SmartContract.ReaderTest do
     test "correctly shows returns of 'bytes' type" do
       blockchain_values = %{
         "get" =>
-          {:ok, <<0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>>}
+          {:ok,
+           %Data{
+             bytes: <<0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>>
+           }}
       }
 
       outputs = [%{"name" => "", "type" => "bytes32"}]
@@ -538,6 +569,36 @@ defmodule Explorer.SmartContract.ReaderTest do
                  "value" => "0x000a000000000000000000000000000000000000000000000000000000000000"
                }
              ] = Reader.link_outputs_and_values(blockchain_values, outputs, function_name)
+    end
+
+    test "shows arrays of 'bytes' type with any dimensions" do
+      a = %Data{bytes: <<1, 2>>}
+      b = %Data{bytes: <<3, 4>>}
+
+      for {type, value, expected} <- [
+            {"bytes2[]", [a, b], ["0x0102", "0x0304"]},
+            {"bytes2[]", [], []},
+            {"bytes2[2]", [a, b], ["0x0102", "0x0304"]},
+            {"bytes2[][]", [[a], [b]], [["0x0102"], ["0x0304"]]},
+            {"bytes[]", [a], ["0x0102"]}
+          ] do
+        assert [%{"type" => ^type, "value" => ^expected}] =
+                 Reader.link_outputs_and_values(%{"get" => {:ok, [value]}}, [%{"type" => type}], "get")
+      end
+    end
+
+    test "shows 'bytes' inside of a tuple" do
+      outputs = [%{"type" => "tuple[bytes2,uint256,bytes2[]]"}]
+      values = %{"get" => {:ok, [{%Data{bytes: <<1, 2>>}, 5, [%Data{bytes: <<3, 4>>}]}]}}
+
+      assert [%{"value" => {"0x0102", 5, ["0x0304"]}}] = Reader.link_outputs_and_values(values, outputs, "get")
+    end
+
+    test "falls back to empty values of 'bytes' types when there is no result" do
+      outputs = [%{"type" => :bytes}, %{"type" => "bytes32"}, %{"type" => "bytes32[]"}]
+
+      assert [%{"value" => "0x"}, %{"value" => "0x"}, %{"value" => []}] =
+               Reader.link_outputs_and_values(%{}, outputs, "get")
     end
 
     test "links the ABI outputs correctly when there are multiple values" do

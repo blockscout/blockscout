@@ -4,7 +4,7 @@ defmodule EthereumJSONRPC.EncoderTest do
 
   doctest EthereumJSONRPC.Encoder
 
-  alias EthereumJSONRPC.Encoder
+  alias EthereumJSONRPC.{Data, Encoder}
 
   describe "encode_function_call/2" do
     test "generates the correct encoding with no arguments" do
@@ -168,5 +168,68 @@ defmodule EthereumJSONRPC.EncoderTest do
 
       assert Encoder.decode_result(%{id: "storedName", result: result}, selector) == {"storedName", {:ok, ["AION"]}}
     end
+
+    test "wraps bytes into Data" do
+      assert decode([<<1, 2, 3>>], [:bytes]) == [%Data{bytes: <<1, 2, 3>>}]
+      assert decode([<<>>], [:bytes]) == [%Data{bytes: <<>>}]
+      assert decode([<<7::256>>], [{:bytes, 32}]) == [%Data{bytes: <<7::256>>}]
+    end
+
+    test "keeps bytes that look like a 0x-prefixed string distinguishable from a hex string" do
+      result = %{id: "getData", result: "0x3078313233343536373839404142434400000000000000000000000000000000"}
+      selector = %ABI.FunctionSelector{function: "getData", types: [], returns: [{:bytes, 16}]}
+
+      assert {"getData", {:ok, [%Data{bytes: "0x123456789@ABCD"} = data]}} = Encoder.decode_result(result, selector)
+      assert to_string(data) == "0x30783132333435363738394041424344"
+    end
+
+    test "wraps bytes nested in arrays and tuples" do
+      a = <<1::256>>
+      b = <<2::256>>
+
+      assert decode([[a, b]], [{:array, {:bytes, 32}}]) == [[%Data{bytes: a}, %Data{bytes: b}]]
+      assert decode([[a, b]], [{:array, {:bytes, 32}, 2}]) == [[%Data{bytes: a}, %Data{bytes: b}]]
+      assert decode([[[a], [b]]], [{:array, {:array, {:bytes, 32}}}]) == [[[%Data{bytes: a}], [%Data{bytes: b}]]]
+
+      assert decode([[{5, <<9>>, [a]}]], [{:array, {:tuple, [{:uint, 256}, :bytes, {:array, {:bytes, 32}}]}}]) ==
+               [[{5, %Data{bytes: <<9>>}, [%Data{bytes: a}]}]]
+    end
+
+    test "doesn't wrap values of other types" do
+      address = <<1::160>>
+
+      assert decode([address, "text", true, [address], {address, "text"}], [
+               :address,
+               :string,
+               :bool,
+               {:array, :address},
+               {:tuple, [:address, :string]}
+             ]) == ["0x0000000000000000000000000000000000000001", "text", true, [address], {address, "text"}]
+    end
+
+    test "prefers the first selector that decodes the result" do
+      string_selector = %ABI.FunctionSelector{function: "name", types: [], returns: [:string]}
+      bytes_selector = %ABI.FunctionSelector{function: "name", types: [], returns: [{:bytes, 32}]}
+      selectors = [string_selector, bytes_selector]
+
+      string_result = %{id: 0, result: encode(["Maker"], [:string])}
+      assert Encoder.decode_result(string_result, selectors) == {0, {:ok, ["Maker"]}}
+
+      bytes = String.pad_trailing("Maker", 32, <<0>>)
+      bytes_result = %{id: 0, result: encode([bytes], [{:bytes, 32}])}
+      assert Encoder.decode_result(bytes_result, selectors) == {0, {:ok, [%Data{bytes: bytes}]}}
+    end
+  end
+
+  defp decode(values, types) do
+    selector = %ABI.FunctionSelector{function: "get", types: [], returns: types}
+
+    {0, {:ok, decoded}} = Encoder.decode_result(%{id: 0, result: encode(values, types)}, selector)
+
+    decoded
+  end
+
+  defp encode(values, types) do
+    "0x" <> (values |> ABI.TypeEncoder.encode_raw(types, :standard) |> Base.encode16(case: :lower))
   end
 end

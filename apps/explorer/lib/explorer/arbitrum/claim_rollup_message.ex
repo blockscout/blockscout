@@ -486,10 +486,9 @@ defmodule Explorer.Arbitrum.ClaimRollupMessage do
     end
   end
 
-  # Converts list of binaries into the hex-encoded 0x-prefixed strings
+  # Converts list of `EthereumJSONRPC.Data` into the hex-encoded 0x-prefixed strings
   defp raw_proof_to_hex(proof) do
-    proof
-    |> Enum.map(fn p -> %Data{bytes: p} |> to_string() end)
+    Enum.map(proof, &to_string/1)
   end
 
   # Retrieves the size parameter (total count of L2->L1 messages) needed for outbox

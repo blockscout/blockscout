@@ -4,6 +4,7 @@ defmodule Explorer.Validator.MetadataRetriever do
   Consults the configured smart contracts to fetch the validators' metadata
   """
 
+  alias EthereumJSONRPC.Data
   alias Explorer.SmartContract.Reader
 
   @spec fetch_data() :: [%{address_hash: String.t(), primary: true, name: String.t(), metadata: map()}]
@@ -83,7 +84,7 @@ defmodule Explorer.Validator.MetadataRetriever do
     }
   end
 
-  defp trim_null_bytes(bytes) do
+  defp trim_null_bytes(%Data{bytes: bytes}) do
     String.trim_trailing(bytes, <<0>>)
   end
 
