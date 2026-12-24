@@ -24,6 +24,7 @@ defmodule BlockScoutWeb.API.V2.AddressController do
       addresses_sorting: 1,
       token_transfers_types_options: 1,
       address_transactions_sorting: 1,
+      delete_parameters_from_next_page_params: 1,
       nft_types_options: 1
     ]
 
@@ -48,11 +49,14 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     WithdrawalView
   }
 
+  alias BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation, as: TransactionInterpretationService
+  alias BlockScoutWeb.Schemas.API.V2.ErrorResponses.NotFoundResponse
   alias BlockScoutWeb.Schemas.Helper, as: SchemasHelper
   alias Explorer.{Chain, Market, PagingOptions}
   alias Explorer.Chain.{Address, Beacon.Deposit, Block, Hash, Token, Transaction}
-  alias Explorer.Chain.Address.{CoinBalance, Counters}
+  alias Explorer.Chain.Address.{Activity, CoinBalance, Counters}
   alias Explorer.Chain.Cache.Counters.AddressCounters
+  alias Explorer.Chain.SmartContract.Proxy.MasterCopy
 
   alias Explorer.Chain.Token.FiatValue
   alias Explorer.Chain.Token.Instance
@@ -109,6 +113,18 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   @token_transfer_address_fields [
     {:from_address_hash, :from_address},
     {:to_address_hash, :to_address}
+  ]
+
+  @user_operation_participant_necessity_by_association %{
+    :scam_badge => :optional,
+    :names => :optional,
+    :smart_contract => :optional,
+    proxy_implementations_association() => :optional
+  }
+
+  @user_operation_address_fields [
+    {:sender, :sender_address},
+    {:entry_point, :entry_point_address}
   ]
 
   @internal_transaction_participant_necessity_by_association %{
@@ -732,6 +748,221 @@ defmodule BlockScoutWeb.API.V2.AddressController do
   # fetched from the node, and the request stopped before `next_block_number`: the next page goes on with it
   defp paginate_internal_transactions({:incomplete, internal_transactions, next_block_number}, params, _paging_options),
     do: {internal_transactions, internal_transactions_next_page_params_from_block(params, next_block_number)}
+
+  # the batch endpoint of Transaction Interpretation Service accepts up to 50 items
+  @activity_max_items_count 50
+
+  @activity_paging_params [
+    :block_number,
+    :transaction_index,
+    :bundle_index,
+    :user_operation_index,
+    :log_index,
+    :index_in_batch,
+    :index
+  ]
+
+  operation :activity,
+    summary: "List activity of a specific address",
+    description:
+      "Retrieves the activity feed of a specific address, newest first: transactions sent by the address with their summaries, user operations (ERC-4337) sent by the address with their summaries, native coin transfers received by the address, successful calls of `execTransaction` to the address with their summaries if it is a Safe account, token transfers, and native coin transfers via internal transactions. Token transfers from or to the address in a transaction sent by it, in a Safe transaction or made by its user operation are not listed separately, but inside the item. Internal transactions of a transaction sent by the address are not listed. Available only for EOAs, including the ones with an EIP-7702 delegation, Safe accounts and ERC-4337 accounts, the smart contracts that have sent user operations. A request scans a limited number of the address's transactions, internal transactions, and token transfers, so a page may have fewer items than the page size, even none, while `next_page_params` points to the rest of the feed.",
+    parameters:
+      base_params() ++
+        [address_hash_param()] ++
+        define_paging_params([
+          "block_number",
+          "transaction_index",
+          "bundle_index",
+          "user_operation_index",
+          "log_index",
+          "index_in_batch",
+          "index"
+        ]),
+    responses: [
+      ok:
+        {"Activity of the specified address.", "application/json",
+         paginated_response(
+           items: Schemas.Address.ActivityItem,
+           next_page_params_example: %{
+             "block_number" => 22_566_361,
+             "transaction_index" => 103,
+             "log_index" => 12
+           }
+         )},
+      not_found:
+        {"The address is a smart contract other than a Safe or an ERC-4337 account, and the activity feed is not available for it.",
+         "application/json", NotFoundResponse},
+      service_unavailable:
+        {"The database aborted a feed query of the address that took too long.", "application/json",
+         %Schema{
+           type: :object,
+           properties: %{message: %Schema{type: :string, example: "Database query timed out"}},
+           required: [:message],
+           additionalProperties: false
+         }},
+      unprocessable_entity: JsonErrorResponse.response(),
+      forbidden: ForbiddenResponse.response()
+    ]
+
+  @doc """
+  Handles GET requests to `/api/v2/addresses/:address_hash_param/activity` endpoint (retrieves the activity feed of a given address)
+
+  ## Parameters
+
+    - conn: The connection struct.
+    - params: A map containing the parameters for the request.
+
+  ## Returns
+
+    - `{:format, :error}` if provided address_hash is invalid.
+    - `{:restricted_access, true}` if access is restricted.
+    - `{:activity_available, false}` if the address is a smart contract other than a Safe or an ERC-4337 account.
+    - `{:error, :statement_timeout}` if the database aborted a feed query that took too long.
+    - `Plug.Conn.t()` if the request is successful.
+  """
+  @spec activity(Plug.Conn.t(), map()) ::
+          {:format, :error}
+          | {:restricted_access, true}
+          | {:activity_available, false}
+          | {:error, :statement_timeout}
+          | Plug.Conn.t()
+  def activity(conn, %{address_hash_param: address_hash_string} = params) do
+    with {:ok, address_hash} <- validate_address_hash(address_hash_string, params) do
+      case Chain.hash_to_address(address_hash, Keyword.merge(@api_true, necessity_by_association: %{})) do
+        {:ok, address} ->
+          render_activity(conn, address, params)
+
+        # the address may have user operations before it gets into the database
+        _ ->
+          render_activity(conn, %Address{hash: address_hash}, params)
+      end
+    end
+  end
+
+  defp render_activity(conn, address, params) do
+    options =
+      [paging_options: activity_paging_options(params), safe_account?: MasterCopy.safe_proxy?(address)]
+      |> Keyword.merge(@api_true)
+      |> fetch_scam_token_toggle(conn)
+      |> maybe_override_page_size(Map.replace_lazy(params, :items_count, &min(&1, @activity_max_items_count)))
+
+    paging_options = Keyword.fetch!(options, :paging_options)
+
+    with {:ok, activity_available?} <- Activity.available?(address, @api_true),
+         {:activity_available, true} <- {:activity_available, activity_available?},
+         {:ok, user_operations} <- Activity.user_operations(address.hash, options),
+         options = Keyword.put(options, :user_operations, user_operations),
+         {:ok, results_plus_one, continuation} <- Activity.address_to_activity(address.hash, options) do
+      other_params = Map.drop(params, @activity_paging_params)
+
+      {items, next_page_params} =
+        paginate_list(results_plus_one, other_params, paging_options, paging_function: &Activity.paging_params/1)
+
+      # the feed stopped scanning before the page got full
+      next_page_params = next_page_params || continuation_page_params(continuation, other_params)
+
+      # the nested token transfers go along with the items, so that their addresses
+      # and tokens are loaded together with the ones of the other token transfers
+      items_with_nested =
+        preload_activity_participants(items ++ Activity.nested_token_transfers(address.hash, items, options))
+
+      # requested before the ENS names and metadata of the feed are added, which
+      # the request bodies of the single transaction summary don't have either
+      summaries = summaries(items_with_nested)
+
+      {items, nested_token_transfers} = items_with_nested |> preload_activity_meta() |> Enum.split(Enum.count(items))
+
+      conn
+      |> put_status(200)
+      |> render(:activity, %{
+        items: items,
+        nested_token_transfers: nested_token_transfers,
+        summaries: summaries,
+        next_page_params: next_page_params
+      })
+    end
+  end
+
+  defp activity_paging_options(%{block_number: block_number, transaction_index: transaction_index} = params) do
+    %PagingOptions{
+      PagingOptions.default_paging_options()
+      | key: %{
+          block_number: block_number,
+          transaction_index: transaction_index,
+          bundle_index: params[:bundle_index],
+          user_operation_index: params[:user_operation_index],
+          log_index: params[:log_index],
+          index_in_batch: params[:index_in_batch],
+          index: params[:index]
+        }
+    }
+  end
+
+  defp activity_paging_options(_params), do: PagingOptions.default_paging_options()
+
+  defp continuation_page_params(nil, _params), do: nil
+
+  defp continuation_page_params(continuation, params) do
+    params
+    |> delete_parameters_from_next_page_params()
+    |> Map.merge(continuation)
+  end
+
+  defp summaries(items) do
+    items_with_summary = for {type, item} <- items, type in [:transaction, :safe_transaction, :user_operation], do: item
+    TransactionInterpretationService.interpret_batch(items_with_summary)
+  end
+
+  # Address participants are loaded per entity type, keeping the feed order.
+  defp preload_activity_participants(items) do
+    items
+    |> Activity.batch_map([:transaction, :safe_transaction, :coin_transfer], fn transactions ->
+      transactions
+      |> Chain.select_repo(@api_true).preload(Map.keys(address_transactions_necessity_by_association()))
+      |> Chain.preload_address_participants(
+        @transaction_address_fields,
+        @transaction_participant_necessity_by_association,
+        @api_true
+      )
+    end)
+    |> Activity.batch_map([:token_transfer], fn token_transfers ->
+      token_transfers
+      |> Chain.select_repo(@api_true).preload(token: reputation_association())
+      |> Chain.preload_address_participants(
+        @token_transfer_address_fields,
+        @token_transfer_participant_necessity_by_association,
+        @api_true
+      )
+      |> Instance.preload_nft(@api_true)
+    end)
+    |> Activity.batch_map([:user_operation], fn user_operations ->
+      Chain.preload_address_participants(
+        user_operations,
+        @user_operation_address_fields,
+        @user_operation_participant_necessity_by_association,
+        @api_true
+      )
+    end)
+    |> Activity.batch_map([:internal_transaction], fn internal_transactions ->
+      Chain.preload_address_participants(
+        internal_transactions,
+        @internal_transaction_address_fields,
+        @internal_transaction_participant_necessity_by_association,
+        @api_true
+      )
+    end)
+  end
+
+  # ENS names and metadata of the address participants, per entity type.
+  defp preload_activity_meta(items) do
+    items
+    |> Activity.batch_map(
+      [:transaction, :safe_transaction, :coin_transfer],
+      &maybe_preload_ens_and_metadata(&1, :transactions)
+    )
+    |> Activity.batch_map([:token_transfer], &maybe_preload_ens_and_metadata(&1, :token_transfers))
+    |> Activity.batch_map([:internal_transaction], &maybe_preload_ens_and_metadata/1)
+  end
 
   operation :logs,
     summary: "List event logs emitted by or involving a specific address",

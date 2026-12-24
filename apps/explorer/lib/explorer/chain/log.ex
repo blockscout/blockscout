@@ -121,6 +121,12 @@ defmodule Explorer.Chain.Log do
                             &1
                         end)).()
 
+  # The most events sent to Sig-provider in one request: as many as the logs of
+  # a transaction on one page, so that a request is no larger than those that
+  # the single-transaction endpoints send. Sig-provider responds with every
+  # known ABI of each event, so a response grows fast with the number of events.
+  @sig_provider_batch_size 50
+
   # The order the logs import sorts the logs in, see `Explorer.Chain.Import.Runner.Logs`
   @import_order (case @chain_identity do
                    {:optimism, :celo} -> [:block_number, :index]
@@ -434,6 +440,9 @@ defmodule Explorer.Chain.Log do
   If these conditions are met, it prepares the input for the signature provider batch request and decodes the events.
   The decoded results are then processed and mapped to their corresponding logs and transaction hashes.
 
+  The events are sent in requests of at most #{@sig_provider_batch_size} events each,
+  one after another; a failed request leaves only its own events not decoded.
+
   ## Parameters
 
     - `input`: The input data to be decoded, expected to be a list of maps containing `:log` and `:transaction_hash`.
@@ -457,6 +466,12 @@ defmodule Explorer.Chain.Log do
   def decode_events_batch_via_sig_provider([], _skip_sig_provider?), do: []
 
   def decode_events_batch_via_sig_provider(input, skip_sig_provider?) do
+    input
+    |> Enum.chunk_every(@sig_provider_batch_size)
+    |> Enum.flat_map(&decode_events_chunk_via_sig_provider(&1, skip_sig_provider?))
+  end
+
+  defp decode_events_chunk_via_sig_provider(input, skip_sig_provider?) do
     with true <- SigProviderInterface.enabled?(),
          false <- skip_sig_provider?,
          {:ok, result} <-
@@ -596,34 +611,6 @@ defmodule Explorer.Chain.Log do
     |> by_transaction_query(transaction.block_number, transaction.index)
     |> order_by([l], asc: l.index)
     |> Chain.select_repo(options).all()
-  end
-
-  @doc """
-  Fetches logs by user operation.
-  """
-  @spec user_op_to_logs(map(), Keyword.t()) :: [t()]
-  def user_op_to_logs(user_op, options) do
-    limit = Keyword.get(options, :limit, 50)
-
-    __MODULE__
-    |> then(fn query ->
-      case Transaction.get_transactions_by_hashes([user_op["transaction_hash"]]) do
-        [%Transaction{block_number: block_number, index: transaction_index, block_consensus: true}]
-        when not is_nil(block_number) ->
-          by_transaction_query(query, block_number, transaction_index)
-
-        _ ->
-          where(query, [log], false)
-      end
-    end)
-    |> where([log], log.index >= ^user_op["user_logs_start_index"])
-    |> order_by([log], asc: log.index)
-    |> limit(^min(user_op["user_logs_count"], limit))
-    |> Chain.select_repo(options).all()
-    |> preload_block(Chain.select_repo(options))
-    |> preload_transaction([], Chain.select_repo(options))
-    |> preload_address(options, Chain.select_repo(options))
-    |> prepare_optimized_fields(options)
   end
 
   @doc """

@@ -83,6 +83,103 @@ defmodule Explorer.Chain.InternalTransactionTest do
     end
   end
 
+  describe "transactions_to_internal_transactions/2" do
+    test "returns the same internal transactions as transaction_to_internal_transactions/2 for each transaction" do
+      transaction = :transaction |> insert() |> with_block()
+      other_transaction = :transaction |> insert() |> with_block()
+
+      # the first one, with index 0, is the transaction itself and is not returned
+      for index <- Enum.reverse(0..51) do
+        insert(:internal_transaction,
+          transaction: transaction,
+          index: index,
+          block_number: transaction.block_number,
+          transaction_index: transaction.index
+        )
+      end
+
+      insert(:internal_transaction,
+        transaction: other_transaction,
+        index: 1,
+        block_number: other_transaction.block_number,
+        transaction_index: other_transaction.index
+      )
+
+      options = [address_preloads: [from_address: [:names]]]
+
+      transactions = Repo.preload([transaction, other_transaction], :block)
+      internal_transactions = InternalTransaction.transactions_to_internal_transactions(transactions, options)
+
+      assert Enum.map(internal_transactions[transaction.hash], & &1.index) == Enum.to_list(1..50)
+
+      for transaction <- transactions do
+        assert internal_transactions[transaction.hash] == single_transaction_internal_transactions(transaction, options)
+      end
+    end
+
+    test "skips zero-value calls with include_zero_value: false as transaction_to_internal_transactions/2 does" do
+      transaction = :transaction |> insert() |> with_block()
+
+      for {index, value} <- [{1, 0}, {2, 1}, {3, 0}] do
+        insert(:internal_transaction,
+          transaction: transaction,
+          index: index,
+          block_number: transaction.block_number,
+          transaction_index: transaction.index,
+          value: value
+        )
+      end
+
+      # a zero-value contract creation is not a call, so it is kept
+      insert(:internal_transaction_create,
+        transaction: transaction,
+        index: 4,
+        block_number: transaction.block_number,
+        transaction_index: transaction.index,
+        value: 0
+      )
+
+      options = [include_zero_value: false]
+
+      transaction = Repo.preload(transaction, :block)
+      internal_transactions = InternalTransaction.transactions_to_internal_transactions([transaction], options)
+
+      assert Enum.map(internal_transactions[transaction.hash], & &1.index) == [2, 4]
+      assert internal_transactions[transaction.hash] == single_transaction_internal_transactions(transaction, options)
+    end
+
+    test "returns the internal transactions of each transaction when a reorg has moved the transactions" do
+      block = insert(:block)
+      transactions = for _ <- 1..2, do: :transaction |> insert() |> with_block(block)
+
+      for transaction <- with_reorg(transactions) do
+        insert(:internal_transaction,
+          transaction: transaction,
+          index: transaction.index,
+          block_number: transaction.block_number,
+          transaction_index: transaction.index
+        )
+      end
+
+      internal_transactions = InternalTransaction.transactions_to_internal_transactions(transactions, [])
+
+      assert Enum.map(transactions, &{&1.hash, [&1.index + 1]}) ==
+               Enum.map(transactions, &{&1.hash, Enum.map(internal_transactions[&1.hash] || [], fn it -> it.index end)})
+    end
+
+    test "returns an empty map without transactions" do
+      assert InternalTransaction.transactions_to_internal_transactions([], []) == %{}
+    end
+  end
+
+  # what transaction_to_internal_transactions/2 returns, with the given
+  # transaction and its block in place of the loaded ones
+  defp single_transaction_internal_transactions(transaction, options) do
+    transaction.hash
+    |> InternalTransaction.transaction_to_internal_transactions(options)
+    |> Enum.map(&%{&1 | transaction: transaction, block: transaction.block})
+  end
+
   describe "transaction_to_internal_transactions/1" do
     test "with transaction without internal transactions" do
       transaction = insert(:transaction)
