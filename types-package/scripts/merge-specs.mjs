@@ -117,7 +117,11 @@ function mergeNode(a, b, path) {
 
   // Enums: union, first-seen order.
   if (a.enum !== undefined && b.enum !== undefined && (a.type === b.type || a.type === undefined || b.type === undefined)) {
-    return { ...metaFirstWins(a, b), enum: dedupeDeep([...a.enum, ...b.enum]) };
+    const result = metaFirstWins(a, b);
+    const type = a.type ?? b.type;
+    if (type !== undefined) result.type = type;
+    result.enum = dedupeDeep([...a.enum, ...b.enum]);
+    return result;
   }
 
   // Genuine type conflict (and not both objects).
