@@ -5,7 +5,7 @@ defmodule Explorer.SmartContract.ReaderTest do
 
   import Mox
 
-  alias EthereumJSONRPC.Data
+  alias EthereumJSONRPC.Bytes
   alias Explorer.SmartContract.Reader
   alias Explorer.Chain.Hash
 
@@ -553,7 +553,7 @@ defmodule Explorer.SmartContract.ReaderTest do
       blockchain_values = %{
         "get" =>
           {:ok,
-           %Data{
+           %Bytes{
              bytes: <<0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0>>
            }}
       }
@@ -572,8 +572,8 @@ defmodule Explorer.SmartContract.ReaderTest do
     end
 
     test "shows arrays of 'bytes' type with any dimensions" do
-      a = %Data{bytes: <<1, 2>>}
-      b = %Data{bytes: <<3, 4>>}
+      a = %Bytes{bytes: <<1, 2>>}
+      b = %Bytes{bytes: <<3, 4>>}
 
       for {type, value, expected} <- [
             {"bytes2[]", [a, b], ["0x0102", "0x0304"]},
@@ -589,7 +589,7 @@ defmodule Explorer.SmartContract.ReaderTest do
 
     test "shows 'bytes' inside of a tuple" do
       outputs = [%{"type" => "tuple[bytes2,uint256,bytes2[]]"}]
-      values = %{"get" => {:ok, [{%Data{bytes: <<1, 2>>}, 5, [%Data{bytes: <<3, 4>>}]}]}}
+      values = %{"get" => {:ok, [{%Bytes{bytes: <<1, 2>>}, 5, [%Bytes{bytes: <<3, 4>>}]}]}}
 
       assert [%{"value" => {"0x0102", 5, ["0x0304"]}}] = Reader.link_outputs_and_values(values, outputs, "get")
     end

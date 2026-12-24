@@ -7,7 +7,7 @@ defmodule Explorer.SmartContract.Reader do
   [wiki](https://docs.soliditylang.org/en/develop/abi-spec.html).
   """
 
-  alias EthereumJSONRPC.{Contract, Data, Encoder}
+  alias EthereumJSONRPC.{Bytes, Contract, Encoder}
   alias Explorer.Chain.{Hash, SmartContract}
   alias Explorer.Chain.SmartContract.Proxy
   alias Explorer.SmartContract.Helper
@@ -879,8 +879,8 @@ defmodule Explorer.SmartContract.Reader do
   end
 
   # `nil` and an empty string stand for a missing value
-  @spec bytes_to_string(Data.t() | [Data.t() | list()] | nil | String.t()) :: String.t() | list()
+  @spec bytes_to_string(Bytes.t() | [Bytes.t() | list()] | nil | String.t()) :: String.t() | list()
   defp bytes_to_string(values) when is_list(values), do: Enum.map(values, &bytes_to_string/1)
-  defp bytes_to_string(%Data{} = value), do: to_string(value)
+  defp bytes_to_string(%Bytes{} = value), do: to_string(value)
   defp bytes_to_string(value) when value in [nil, ""], do: "0x"
 end

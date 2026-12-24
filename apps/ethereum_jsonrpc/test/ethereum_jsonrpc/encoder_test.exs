@@ -4,7 +4,7 @@ defmodule EthereumJSONRPC.EncoderTest do
 
   doctest EthereumJSONRPC.Encoder
 
-  alias EthereumJSONRPC.{Data, Encoder}
+  alias EthereumJSONRPC.{Bytes, Encoder}
 
   describe "encode_function_call/2" do
     test "generates the correct encoding with no arguments" do
@@ -169,17 +169,17 @@ defmodule EthereumJSONRPC.EncoderTest do
       assert Encoder.decode_result(%{id: "storedName", result: result}, selector) == {"storedName", {:ok, ["AION"]}}
     end
 
-    test "wraps bytes into Data" do
-      assert decode([<<1, 2, 3>>], [:bytes]) == [%Data{bytes: <<1, 2, 3>>}]
-      assert decode([<<>>], [:bytes]) == [%Data{bytes: <<>>}]
-      assert decode([<<7::256>>], [{:bytes, 32}]) == [%Data{bytes: <<7::256>>}]
+    test "wraps bytes into Bytes struct" do
+      assert decode([<<1, 2, 3>>], [:bytes]) == [%Bytes{bytes: <<1, 2, 3>>}]
+      assert decode([<<>>], [:bytes]) == [%Bytes{bytes: <<>>}]
+      assert decode([<<7::256>>], [{:bytes, 32}]) == [%Bytes{bytes: <<7::256>>}]
     end
 
     test "keeps bytes that look like a 0x-prefixed string distinguishable from a hex string" do
       result = %{id: "getData", result: "0x3078313233343536373839404142434400000000000000000000000000000000"}
       selector = %ABI.FunctionSelector{function: "getData", types: [], returns: [{:bytes, 16}]}
 
-      assert {"getData", {:ok, [%Data{bytes: "0x123456789@ABCD"} = data]}} = Encoder.decode_result(result, selector)
+      assert {"getData", {:ok, [%Bytes{bytes: "0x123456789@ABCD"} = data]}} = Encoder.decode_result(result, selector)
       assert to_string(data) == "0x30783132333435363738394041424344"
     end
 
@@ -187,12 +187,12 @@ defmodule EthereumJSONRPC.EncoderTest do
       a = <<1::256>>
       b = <<2::256>>
 
-      assert decode([[a, b]], [{:array, {:bytes, 32}}]) == [[%Data{bytes: a}, %Data{bytes: b}]]
-      assert decode([[a, b]], [{:array, {:bytes, 32}, 2}]) == [[%Data{bytes: a}, %Data{bytes: b}]]
-      assert decode([[[a], [b]]], [{:array, {:array, {:bytes, 32}}}]) == [[[%Data{bytes: a}], [%Data{bytes: b}]]]
+      assert decode([[a, b]], [{:array, {:bytes, 32}}]) == [[%Bytes{bytes: a}, %Bytes{bytes: b}]]
+      assert decode([[a, b]], [{:array, {:bytes, 32}, 2}]) == [[%Bytes{bytes: a}, %Bytes{bytes: b}]]
+      assert decode([[[a], [b]]], [{:array, {:array, {:bytes, 32}}}]) == [[[%Bytes{bytes: a}], [%Bytes{bytes: b}]]]
 
       assert decode([[{5, <<9>>, [a]}]], [{:array, {:tuple, [{:uint, 256}, :bytes, {:array, {:bytes, 32}}]}}]) ==
-               [[{5, %Data{bytes: <<9>>}, [%Data{bytes: a}]}]]
+               [[{5, %Bytes{bytes: <<9>>}, [%Bytes{bytes: a}]}]]
     end
 
     test "doesn't wrap values of other types" do
@@ -217,7 +217,7 @@ defmodule EthereumJSONRPC.EncoderTest do
 
       bytes = String.pad_trailing("Maker", 32, <<0>>)
       bytes_result = %{id: 0, result: encode([bytes], [{:bytes, 32}])}
-      assert Encoder.decode_result(bytes_result, selectors) == {0, {:ok, [%Data{bytes: bytes}]}}
+      assert Encoder.decode_result(bytes_result, selectors) == {0, {:ok, [%Bytes{bytes: bytes}]}}
     end
   end
 

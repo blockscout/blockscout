@@ -486,7 +486,7 @@ defmodule Explorer.Arbitrum.ClaimRollupMessage do
     end
   end
 
-  # Converts list of `EthereumJSONRPC.Data` into the hex-encoded 0x-prefixed strings
+  # Converts list of `EthereumJSONRPC.Bytes` into the hex-encoded 0x-prefixed strings
   defp raw_proof_to_hex(proof) do
     Enum.map(proof, &to_string/1)
   end

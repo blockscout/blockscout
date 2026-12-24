@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
-defmodule EthereumJSONRPC.Data do
+defmodule EthereumJSONRPC.Bytes do
   @moduledoc """
   A `bytes` or `bytesN` value returned by a contract call.
 
@@ -18,10 +18,10 @@ defmodule EthereumJSONRPC.Data do
   @doc """
   Converts the value to a `0x`-prefixed lowercase hex string.
 
-      iex> EthereumJSONRPC.Data.to_string(%EthereumJSONRPC.Data{bytes: <<0x30, 0x78, 0xFF>>})
+      iex> EthereumJSONRPC.Bytes.to_string(%EthereumJSONRPC.Bytes{bytes: <<0x30, 0x78, 0xFF>>})
       "0x3078ff"
 
-      iex> EthereumJSONRPC.Data.to_string(%EthereumJSONRPC.Data{bytes: <<>>})
+      iex> EthereumJSONRPC.Bytes.to_string(%EthereumJSONRPC.Bytes{bytes: <<>>})
       "0x"
   """
   @spec to_string(t()) :: String.t()

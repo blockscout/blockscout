@@ -28,7 +28,7 @@ defmodule EthereumJSONRPC.ERC20 do
     https://eips.ethereum.org/EIPS/eip-20
   """
 
-  alias EthereumJSONRPC.Data
+  alias EthereumJSONRPC.Bytes
 
   require Logger
 
@@ -181,7 +181,7 @@ defmodule EthereumJSONRPC.ERC20 do
   defp atomized_erc20_selector(@selector_symbol), do: :symbol
 
   # `bytes32` name/symbol values are null-padded; strip padding to a display string.
-  defp normalize_property(property, %Data{bytes: bytes}), do: normalize_property(property, bytes)
+  defp normalize_property(property, %Bytes{bytes: bytes}), do: normalize_property(property, bytes)
 
   defp normalize_property(property, value) when property in [:name, :symbol] and is_binary(value) do
     cleaned = String.replace(value, <<0>>, "")
