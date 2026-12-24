@@ -38,7 +38,7 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.RemoveLogsObsoleteColumns do
   # The lock wait of each step, in milliseconds. While an `ACCESS EXCLUSIVE` lock request waits for
   # a long-running query, every other query on the table queues behind it, so the wait is bounded:
   # on a timeout the step's transaction is rolled back and the operation is retried later.
-  @lock_timeout 5_000
+  @lock_timeout 60_000
 
   # Besides the migrations filling the new columns, the operation waits for all the migrations which
   # read the removed columns or create indexes on them: otherwise such a migration started after the
