@@ -24,6 +24,8 @@ defmodule EthereumJSONRPC.Contract do
 
   @typedoc """
   Result of calling a smart contract function.
+
+  `bytes` and `bytesN` values are returned as `t:EthereumJSONRPC.Bytes.t/0`, see `EthereumJSONRPC.Encoder.decode_result/3`.
   """
   @type call_result :: {:ok, term()} | {:error, String.t()}
 

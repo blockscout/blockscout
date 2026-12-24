@@ -7,7 +7,7 @@ defmodule Explorer.SmartContract.Reader do
   [wiki](https://docs.soliditylang.org/en/develop/abi-spec.html).
   """
 
-  alias EthereumJSONRPC.{Contract, Encoder}
+  alias EthereumJSONRPC.{Bytes, Contract, Encoder}
   alias Explorer.Chain.{Hash, SmartContract}
   alias Explorer.Chain.SmartContract.Proxy
   alias Explorer.SmartContract.Helper
@@ -757,25 +757,14 @@ defmodule Explorer.SmartContract.Reader do
     Map.put_new(output, "value", Enum.at(values, index))
   end
 
-  defp new_value(%{"type" => "bytes" <> number_rest} = output, values, index) do
-    if String.contains?(number_rest, "[]") do
-      values_array = Enum.at(values, index)
+  defp new_value(%{"type" => "bytes" <> size_and_dimensions} = output, values, index) do
+    value = Enum.at(values, index)
 
-      values_array = if is_list(values_array), do: values_array, else: []
-
-      values_array_formatted =
-        Enum.map(values_array, fn value ->
-          bytes_to_string(value)
-        end)
-
-      Map.put_new(output, "value", values_array_formatted)
+    if String.contains?(size_and_dimensions, "[") and not is_list(value) do
+      Map.put_new(output, "value", [])
     else
-      Map.put_new(output, "value", bytes_to_string(Enum.at(values, index)))
+      Map.put_new(output, "value", bytes_to_string(value))
     end
-  end
-
-  defp new_value(%{"type" => "bytes"} = output, values, index) do
-    Map.put_new(output, "value", bytes_to_string(Enum.at(values, index)))
   end
 
   defp new_value(%{"type" => :bytes} = output, values, index) do
@@ -889,12 +878,9 @@ defmodule Explorer.SmartContract.Reader do
     Enum.zip(tuple_types, values_list)
   end
 
-  @spec bytes_to_string(<<_::_*8>>) :: String.t()
-  defp bytes_to_string(value) do
-    if value do
-      Hash.to_string(%Hash{byte_count: byte_size(value), bytes: value})
-    else
-      "0x"
-    end
-  end
+  # `nil` and an empty string stand for a missing value
+  @spec bytes_to_string(Bytes.t() | [Bytes.t() | list()] | nil | String.t()) :: String.t() | list()
+  defp bytes_to_string(values) when is_list(values), do: Enum.map(values, &bytes_to_string/1)
+  defp bytes_to_string(%Bytes{} = value), do: to_string(value)
+  defp bytes_to_string(value) when value in [nil, ""], do: "0x"
 end

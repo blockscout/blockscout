@@ -517,33 +517,6 @@ defmodule Explorer.Helper do
   def parse_boolean(_), do: false
 
   @doc """
-  Adds 0x at the beginning of the binary hash, if it is not already there.
-  """
-  @spec add_0x_prefix(input) :: output
-        when input: nil | :error | binary() | Hash.t() | [input],
-             output: nil | :error | binary() | [output]
-  def add_0x_prefix(nil), do: nil
-
-  def add_0x_prefix(:error), do: :error
-
-  def add_0x_prefix(binary_hashes) when is_list(binary_hashes) do
-    binary_hashes
-    |> Enum.map(fn binary_hash -> add_0x_prefix(binary_hash) end)
-  end
-
-  def add_0x_prefix(%Hash{bytes: bytes}) do
-    "0x" <> Base.encode16(bytes, case: :lower)
-  end
-
-  def add_0x_prefix(binary_hash) when is_binary(binary_hash) do
-    if String.starts_with?(binary_hash, "0x") and String.printable?(binary_hash) do
-      binary_hash
-    else
-      "0x" <> Base.encode16(binary_hash, case: :lower)
-    end
-  end
-
-  @doc """
   Converts an integer to its hexadecimal string representation prefixed with "0x".
 
   The resulting hexadecimal string is in lowercase.

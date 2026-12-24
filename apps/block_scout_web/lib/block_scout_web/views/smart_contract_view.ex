@@ -75,11 +75,7 @@ defmodule BlockScoutWeb.SmartContractView do
         render_array_type_value(type, values, fetch_name(names, index))
 
       String.starts_with?(type, "bytes") ->
-        values =
-          value
-          |> Enum.join(", ")
-
-        render_array_type_value(type, values, fetch_name(names, index))
+        render_array_type_value(type, join_nested_values(value), fetch_name(names, index))
 
       true ->
         values =
@@ -136,6 +132,14 @@ defmodule BlockScoutWeb.SmartContractView do
         Logger.warning(fn -> ["Error decoding address value: #{inspect(value)}"] end)
         "(decoding error)"
     end
+  end
+
+  # Joins array items, keeping the brackets of the inner arrays
+  defp join_nested_values(values) do
+    Enum.map_join(values, ", ", fn
+      value when is_list(value) -> "[" <> join_nested_values(value) <> "]"
+      value -> value
+    end)
   end
 
   defp fetch_name(nil, _index), do: nil

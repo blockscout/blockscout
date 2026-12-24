@@ -10,8 +10,7 @@ defmodule Explorer.SmartContract.Helper do
   alias Explorer.Chain.{Address, Hash, SmartContract}
   alias Explorer.Chain.SmartContract.Proxy
   alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
-  alias Explorer.Helper, as: ExplorerHelper
-  alias Explorer.SmartContract.{CreationDataResolver, Reader, Writer}
+  alias Explorer.SmartContract.{CreationDataResolver, Writer}
 
   @api_true [api?: true]
 
@@ -365,33 +364,4 @@ defmodule Explorer.SmartContract.Helper do
   end
 
   def address_is_proxy?(%Address{smart_contract: _}, _), do: false
-
-  @doc """
-  Gets binary hash string from contract's getter.
-  """
-  @spec get_binary_string_from_contract_getter(binary(), binary(), SmartContract.abi(), list()) ::
-          binary() | [binary()] | nil | :error
-  def get_binary_string_from_contract_getter(signature, address_hash_string, abi, params \\ []) do
-    binary_hash =
-      case Reader.query_contract(
-             address_hash_string,
-             abi,
-             %{
-               "#{signature}" => params
-             },
-             false
-           ) do
-        %{^signature => {:ok, [result]}} ->
-          result
-
-        %{^signature => {:error, _error}} ->
-          :error
-
-        _ ->
-          nil
-      end
-
-    # todo: Dangerous, fix with https://github.com/blockscout/blockscout/issues/12544
-    ExplorerHelper.add_0x_prefix(binary_hash)
-  end
 end
