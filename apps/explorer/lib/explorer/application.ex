@@ -523,6 +523,7 @@ defmodule Explorer.Application do
           :indexer
         ),
         configure_mode_dependent_process(Explorer.Migrator.FillLogsCompressedData, :indexer),
+        configure_mode_dependent_process(Explorer.Migrator.RefetchLogsWithoutAddress, :indexer),
         configure_mode_dependent_process(
           Explorer.Migrator.HeavyDbIndexOperation.DropLogsAddressHashBlockNumberDescIndexDescIndex,
           :indexer

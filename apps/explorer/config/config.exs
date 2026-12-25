@@ -140,11 +140,14 @@ for migrator <- [
       Explorer.Migrator.DeleteNonConsensusLogs,
       Explorer.Migrator.FillLogsOptimizedFields,
       Explorer.Migrator.FillLogsCompressedData,
+      Explorer.Migrator.RefetchLogsWithoutAddress,
       Explorer.Migrator.BackfillAddressCounters,
       Explorer.Migrator.BackfillTokenCounters
     ] do
   config :explorer, migrator, enabled: true
 end
+
+config :explorer, Explorer.Migrator.RefetchLogsWithoutAddress, batch_size: 20, concurrency: 5
 
 for index_operation <- [
       # Heavy DB index operations

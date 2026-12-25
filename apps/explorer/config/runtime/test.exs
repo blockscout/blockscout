@@ -98,6 +98,7 @@ for migrator <- [
       Explorer.Migrator.DeleteNonConsensusLogs,
       Explorer.Migrator.FillLogsOptimizedFields,
       Explorer.Migrator.FillLogsCompressedData,
+      Explorer.Migrator.RefetchLogsWithoutAddress,
       Explorer.Migrator.BackfillAddressCounters,
       Explorer.Migrator.BackfillTokenCounters,
 
