@@ -132,6 +132,7 @@ for migrator <- [
       Explorer.Migrator.UnescapeQuotesInTokens,
       Explorer.Migrator.UnescapeAmpersandsInTokens,
       Explorer.Migrator.SanitizeDuplicateSmartContractAdditionalSources,
+      Explorer.Migrator.SanitizeSourcifyConstructorArguments,
       Explorer.Migrator.ReindexBlocksWithUncatalogedTokenTransfers,
       Explorer.Migrator.ReindexBlocksWithStaleInternalTransactions,
       Explorer.Migrator.EmptyInternalTransactionsData,
