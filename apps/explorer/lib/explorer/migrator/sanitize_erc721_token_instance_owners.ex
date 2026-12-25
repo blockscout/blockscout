@@ -21,6 +21,9 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
   alias Explorer.Migrator.{FillingMigration, TokenTransferBlockConsensus}
 
   @migration_name "sanitize_erc_721_token_instance_owners"
+  # the latest transfer of an instance and the previous ones to fall back to when
+  # its block has lost consensus
+  @transfers_per_instance 10
 
   @impl FillingMigration
   def migration_name, do: @migration_name
@@ -167,10 +170,11 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
     end)
   end
 
-  # Returns the consensus transfers of every given instance that are newer than
-  # its owner (all of them when the owner is not set). Not only the latest one:
-  # when its block loses consensus before it is locked, the owner is moved to
-  # the latest of the remaining ones.
+  # Returns the latest consensus transfers of every given instance that are newer
+  # than its owner (or just the latest ones when the owner is not set). Not only
+  # one transfer: when its block loses consensus before it is locked, the owner
+  # is moved to the latest of the remaining ones. Not all of them either: they
+  # are loaded into memory and their blocks are locked.
   defp newer_transfers_query(identifiers) do
     {token_contract_address_hashes, token_ids} = Enum.unzip(identifiers)
 
@@ -192,6 +196,15 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
         }
       )
 
+    # sorted outside the lookup: otherwise the planner could walk all the
+    # transfers of the token by block number instead of using the GIN index
+    latest_transfers_query =
+      from(
+        token_transfer in subquery(transfers_query),
+        order_by: [desc: token_transfer.block_number, desc: token_transfer.log_index],
+        limit: @transfers_per_instance
+      )
+
     from(
       pair in fragment(
         "SELECT * FROM unnest(?, ?) AS pair(token_contract_address_hash, token_id)",
@@ -199,7 +212,7 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
         type(^token_ids, {:array, :decimal})
       ),
       as: :pair,
-      inner_lateral_join: token_transfer in subquery(transfers_query),
+      inner_lateral_join: token_transfer in subquery(latest_transfers_query),
       on: true,
       join: instance in Instance,
       on:

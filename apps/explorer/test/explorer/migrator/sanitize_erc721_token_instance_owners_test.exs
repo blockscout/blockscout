@@ -98,6 +98,26 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwnersTest do
       assert_owner(token_address, 1, previous_transfer)
     end
 
+    test "loads a limited number of the latest transfers" do
+      token_address = insert_token("ERC-721")
+
+      old_transfer = insert_transfer(token_address, 1)
+      insert_instance(token_address, 1, old_transfer)
+      latest_transfer = 1..12 |> Enum.map(fn _ -> insert_transfer(token_address, 1) end) |> List.last()
+
+      # the 10 latest transfers are orphaned, the consensus one before them isn't loaded
+      orphaned_old_transfer = insert_transfer(token_address, 2)
+      insert_instance(token_address, 2, orphaned_old_transfer)
+      insert_transfer(token_address, 2)
+      orphaned_block_hashes = for _ <- 1..10, do: insert_transfer(token_address, 2).block_hash
+      Repo.update_all(from(block in Block, where: block.hash in ^orphaned_block_hashes), set: [consensus: false])
+
+      run_migration()
+
+      assert_owner(token_address, 1, latest_transfer)
+      assert_owner(token_address, 2, orphaned_old_transfer)
+    end
+
     test "skips instances of other token types" do
       token_address = insert_token("ERC-1155")
 
