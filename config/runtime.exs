@@ -950,6 +950,13 @@ config :explorer, Explorer.Migrator.SanitizeEip7708TokenTransfers,
   concurrency: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_CONCURRENCY", 1, min: 1),
   timeout: ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_TIMEOUT", "0s")
 
+config :explorer, Explorer.Migrator.SanitizeSourcifyConstructorArguments,
+  batch_size:
+    ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_SOURCIFY_CONSTRUCTOR_ARGUMENTS_BATCH_SIZE", 100, min: 1),
+  concurrency:
+    ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_SOURCIFY_CONSTRUCTOR_ARGUMENTS_CONCURRENCY", 1, min: 1),
+  timeout: ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_SOURCIFY_CONSTRUCTOR_ARGUMENTS_TIMEOUT", "0s")
+
 config :explorer, Explorer.Migrator.ReindexInternalTransactionsWithIncompatibleStatus,
   batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_REINDEX_INTERNAL_TRANSACTIONS_STATUS_BATCH_SIZE", 100),
   concurrency: ConfigHelper.parse_integer_env_var("MIGRATION_REINDEX_INTERNAL_TRANSACTIONS_STATUS_CONCURRENCY", 1),
