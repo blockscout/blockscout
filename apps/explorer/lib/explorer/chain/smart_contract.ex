@@ -911,6 +911,11 @@ defmodule Explorer.Chain.SmartContract do
     provided attributes, setting it up for verification. In this case, all contract methods
     from the ABI are freshly inserted as part of the new smart contract creation.
 
+    If the contract is inserted concurrently by another verification, the insert fails on
+    the unique address constraint and the contract is updated instead.
+
+    On success, pending verification statuses of the address are marked as passed.
+
     ## Parameters
     - `address_hash`: The hash of the address for the smart contract.
     - `attrs`: A map containing attributes such as external libraries and secondary sources.
