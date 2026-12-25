@@ -82,8 +82,8 @@ defmodule Explorer.Chain.CsvExport.Address.TokenTransfers do
           Address.checksum(token_transfer.to_address_hash),
           Address.checksum(token_transfer.token_contract_address_hash),
           type(token_transfer, address_hash),
-          token_transfer.token.decimals,
-          token_transfer.token.symbol,
+          token_transfer.token && token_transfer.token.decimals,
+          token_transfer.token && token_transfer.token.symbol,
           token_transfer.amount,
           # amounts are exported raw, `TokenDecimals` and `UIMultiplier` being
           # the separate columns they are displayed through, so that the export
