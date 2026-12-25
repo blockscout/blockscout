@@ -177,9 +177,11 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorker do
 
   # The contract may get verified with a full match via another path meanwhile. The statuses
   # are marked as passed after the contract is committed, so this attempt may still be
-  # pending then: it must not be marked as failed in between.
+  # pending then: it must not be marked as failed in between. If the job crashed before
+  # registering the attempt, it is registered here, otherwise there is nothing to mark.
   defp resolve_failed_attempt(uid, address_hash) do
     if SmartContract.verified_with_full_match?(address_hash) do
+      VerificationStatus.insert_pending_status(uid, address_hash)
       VerificationStatus.set_pending_statuses_to_passed(address_hash)
     else
       VerificationStatus.set_failed_if_pending(uid, address_hash)

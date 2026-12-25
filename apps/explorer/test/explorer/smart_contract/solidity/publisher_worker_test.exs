@@ -96,6 +96,19 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorkerTest do
       assert Repo.get_by(VerificationStatus, uid: uid).status == 1
     end
 
+    test "marks the RPC verification attempt as passed if the job crashed before registering it" do
+      address = insert(:address)
+      insert(:smart_contract, address_hash: address.hash, partially_verified: false, contract_code_md5: "123")
+      hash_string = to_string(address.hash)
+      uid = VerificationStatus.generate_uid(hash_string)
+
+      capture_log(fn ->
+        PublisherWorker.on_failure({"json_api", %{"address_hash" => hash_string}, "{}", uid}, :boom)
+      end)
+
+      assert %VerificationStatus{status: 1} = Repo.get_by(VerificationStatus, uid: uid)
+    end
+
     test "marks the RPC verification attempt as failed" do
       hash_string = to_string(insert(:address).hash)
       uid = VerificationStatus.generate_uid(hash_string)
