@@ -19,7 +19,7 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
 
   import Explorer.Helper, only: [parse_boolean: 1]
 
-  alias ABI.{FunctionSelector, TypeDecoder}
+  alias ABI.{FunctionSelector, TypeDecoder, TypeEncoder}
   alias Explorer.Chain
   alias Explorer.Chain.{Data, Hash, SmartContract}
   alias Explorer.SmartContract.RustVerifierInterface
@@ -468,9 +468,7 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
   defp replace_last_occurrence(where, _), do: where
 
   defp parse_constructor_and_return_check_function(abi) do
-    constructor_abi = Enum.find(abi, fn el -> el["type"] == "constructor" && el["inputs"] != [] end)
-
-    input_types = Enum.map(constructor_abi["inputs"], &FunctionSelector.parse_specification_type/1)
+    input_types = constructor_input_types(abi)
 
     fn assumed_arguments ->
       try do
@@ -486,6 +484,67 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
       end
     end
   end
+
+  defp constructor_input_types(abi) do
+    constructor_abi = Enum.find(abi, fn el -> el["type"] == "constructor" && el["inputs"] != [] end)
+
+    Enum.map(constructor_abi["inputs"], &FunctionSelector.parse_specification_type/1)
+  end
+
+  # Constructor arguments are always the last part of the init code, but they may be preceded by arbitrary data.
+  #   * If all types are static, the size of the encoded arguments is known, so we take exactly that many last bytes.
+  #   * Otherwise we take the longest suffix which is a canonical ABI encoding of the given types. The longest one is
+  #     preferred because arguments of `bytes` type may themselves end with another valid encoding.
+  defp find_trailing_constructor_arguments(data, types) do
+    head_size = types |> Enum.map(&abi_head_size/1) |> Enum.sum()
+    max_offset = byte_size(data) - head_size
+
+    cond do
+      max_offset < 0 ->
+        nil
+
+      Enum.any?(types, &FunctionSelector.dynamic?/1) ->
+        # in the canonical encoding the first dynamic value goes right after the head
+        first_offset_position =
+          types |> Enum.take_while(&(!FunctionSelector.dynamic?(&1))) |> Enum.map(&abi_head_size/1) |> Enum.sum()
+
+        Enum.find_value(0..max_offset, fn offset ->
+          candidate = binary_part(data, offset, byte_size(data) - offset)
+
+          if binary_part(candidate, first_offset_position, 32) == <<head_size::256>> &&
+               canonical_abi_encoding?(candidate, types),
+             do: candidate
+        end)
+
+      true ->
+        candidate = binary_part(data, max_offset, head_size)
+        if match?({:ok, _}, decode_abi(candidate, types)), do: candidate
+    end
+  end
+
+  defp canonical_abi_encoding?(data, types) do
+    case decode_abi(data, types) do
+      {:ok, values} -> TypeEncoder.encode_raw(values, types, :standard) == data
+      :error -> false
+    end
+  rescue
+    _ -> false
+  end
+
+  defp decode_abi(data, types) do
+    {:ok, TypeDecoder.decode_raw(data, types)}
+  rescue
+    _ -> :error
+  end
+
+  # Number of bytes the type occupies in the head part of the ABI encoding
+  defp abi_head_size(type) do
+    if FunctionSelector.dynamic?(type), do: 32, else: static_abi_size(type)
+  end
+
+  defp static_abi_size({:tuple, types}), do: types |> Enum.map(&static_abi_size/1) |> Enum.sum()
+  defp static_abi_size({:array, type, size}), do: size * static_abi_size(type)
+  defp static_abi_size(_), do: 32
 
   defp extract_meta_from_deployed_bytecode(code_unknown_case) do
     with true <- is_binary(code_unknown_case),
@@ -576,8 +635,10 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
   @doc """
     Function tries to parse constructor args from smart contract creation input.
       1. using `extract_meta_from_deployed_bytecode/1` we derive CBOR metadata string
-      2. using metadata we split creation_transaction_input and try to decode resulting constructor arguments
-       2.1. if we successfully decoded args using constructor's abi, then return constructor args
+      2. using metadata we split creation_transaction_input and look for constructor arguments at the end of
+         the part following the metadata. That part can't be taken as is, since the compiler may place data used
+         only by the constructor (e.g. long string literals) between the metadata and the arguments
+       2.1. if we found args matching constructor's abi, then return constructor args
        2.2 otherwise return nil
   """
   @spec parse_constructor_arguments_for_sourcify_contract(Hash.Address.t(), SmartContract.abi()) :: nil | binary
@@ -606,12 +667,13 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
       end
 
     with true <- has_constructor_with_params?(abi),
-         check_function <- parse_constructor_and_return_check_function(abi),
          false <- is_nil(creation_transaction_input) || deployed_bytecode == "0x",
          {meta, meta_length} <- extract_meta_from_deployed_bytecode(deployed_bytecode),
-         [_bytecode, constructor_args] <- String.split(creation_transaction_input, meta <> meta_length),
-         ^constructor_args <- check_function.(constructor_args) do
-      constructor_args
+         [_bytecode, data_after_meta] <- String.split(creation_transaction_input, meta <> meta_length),
+         {:ok, data_after_meta} <- Base.decode16(data_after_meta, case: :mixed),
+         constructor_args when is_binary(constructor_args) <-
+           find_trailing_constructor_arguments(data_after_meta, constructor_input_types(abi)) do
+      Base.encode16(constructor_args, case: :lower)
     else
       _ ->
         nil
