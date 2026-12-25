@@ -31,6 +31,9 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
 
   @optimization_runs 200
 
+  # Values in the ABI encoding occupy at least one 32-byte word
+  @min_abi_size 32
+
   def evaluate_authenticity(_, %{"contract_source_code" => ""}),
     do: {:error, :contract_source_code}
 
@@ -493,40 +496,55 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
 
   # Constructor arguments are always the last part of the init code, but they may be preceded by arbitrary data.
   #   * If all types are static, the size of the encoded arguments is known, so we take exactly that many last bytes.
-  #   * Otherwise we take the longest suffix which is a canonical ABI encoding of the given types. The longest one is
-  #     preferred because arguments of `bytes` type may themselves end with another valid encoding.
+  #   * Otherwise we take the longest suffix which can be decoded, provided that it's a canonical ABI encoding.
+  #     Shorter suffixes are not considered, because they may be a valid encoding nested in the actual arguments.
   defp find_trailing_constructor_arguments(data, types) do
-    head_size = types |> Enum.map(&abi_head_size/1) |> Enum.sum()
-    max_offset = byte_size(data) - head_size
+    head_size = abi_head_size(types)
 
-    cond do
-      max_offset < 0 ->
-        nil
-
-      Enum.any?(types, &FunctionSelector.dynamic?/1) ->
-        # in the canonical encoding the first dynamic value goes right after the head
-        first_offset_position =
-          types |> Enum.take_while(&(!FunctionSelector.dynamic?(&1))) |> Enum.map(&abi_head_size/1) |> Enum.sum()
-
-        Enum.find_value(0..max_offset, fn offset ->
-          candidate = binary_part(data, offset, byte_size(data) - offset)
-
-          if binary_part(candidate, first_offset_position, 32) == <<head_size::256>> &&
-               canonical_abi_encoding?(candidate, types),
-             do: candidate
-        end)
-
-      true ->
-        candidate = binary_part(data, max_offset, head_size)
-        if match?({:ok, _}, decode_abi(candidate, types)), do: candidate
+    if Enum.any?(types, &FunctionSelector.dynamic?/1) do
+      find_dynamic_constructor_arguments(data, types, head_size)
+    else
+      take_static_constructor_arguments(data, types, head_size)
     end
   end
 
-  defp canonical_abi_encoding?(data, types) do
-    case decode_abi(data, types) do
-      {:ok, values} -> TypeEncoder.encode_raw(values, types, :standard) == data
-      :error -> false
+  defp take_static_constructor_arguments(data, types, size) when byte_size(data) >= size do
+    candidate = binary_part(data, byte_size(data), -size)
+
+    if match?({:ok, _}, decode_abi(candidate, types)), do: candidate
+  end
+
+  defp take_static_constructor_arguments(_data, _types, _size), do: nil
+
+  defp find_dynamic_constructor_arguments(data, types, head_size) do
+    # Signed integers are handled as raw words, since `TypeEncoder` can't encode their minimal values
+    types = Enum.map(types, &signed_to_unsigned/1)
+
+    # In the canonical encoding the first dynamic value goes right after the head, so its offset equals to the head size
+    first_offset_position = types |> Enum.take_while(&(!FunctionSelector.dynamic?(&1))) |> abi_head_size()
+
+    data
+    |> :binary.matches(<<head_size::size(@min_abi_size)-unit(8)>>)
+    |> Enum.find_value(fn {match_position, _length} ->
+      start = match_position - first_offset_position
+
+      with true <- start >= 0,
+           candidate = binary_part(data, start, byte_size(data) - start),
+           {:ok, values} <- decode_abi(candidate, types) do
+        {candidate, values}
+      else
+        _ -> nil
+      end
+    end)
+    |> case do
+      {candidate, values} -> if canonical_abi_encoding?(candidate, values, types), do: candidate
+      nil -> nil
     end
+  end
+
+  # `TypeEncoder` raises if a value doesn't fit into its type
+  defp canonical_abi_encoding?(data, values, types) do
+    TypeEncoder.encode_raw(values, types, :standard) == data
   rescue
     _ -> false
   end
@@ -537,14 +555,22 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
     _ -> :error
   end
 
-  # Number of bytes the type occupies in the head part of the ABI encoding
-  defp abi_head_size(type) do
-    if FunctionSelector.dynamic?(type), do: 32, else: static_abi_size(type)
+  defp signed_to_unsigned({:int, _size}), do: {:uint, 256}
+  defp signed_to_unsigned({:tuple, types}), do: {:tuple, Enum.map(types, &signed_to_unsigned/1)}
+  defp signed_to_unsigned({:array, type}), do: {:array, signed_to_unsigned(type)}
+  defp signed_to_unsigned({:array, type, size}), do: {:array, signed_to_unsigned(type), size}
+  defp signed_to_unsigned(type), do: type
+
+  # Number of bytes the types occupy in the head part of the ABI encoding
+  defp abi_head_size(types) do
+    types
+    |> Enum.map(&if(FunctionSelector.dynamic?(&1), do: @min_abi_size, else: static_abi_size(&1)))
+    |> Enum.sum()
   end
 
   defp static_abi_size({:tuple, types}), do: types |> Enum.map(&static_abi_size/1) |> Enum.sum()
   defp static_abi_size({:array, type, size}), do: size * static_abi_size(type)
-  defp static_abi_size(_), do: 32
+  defp static_abi_size(_), do: @min_abi_size
 
   defp extract_meta_from_deployed_bytecode(code_unknown_case) do
     with true <- is_binary(code_unknown_case),

@@ -1365,6 +1365,8 @@ defmodule Explorer.SmartContract.Solidity.VerifierTest do
     defp encode_arguments(values, types),
       do: values |> TypeEncoder.encode_raw(types, :standard) |> Base.encode16(case: :lower)
 
+    defp abi_word(integer), do: Base.encode16(<<integer::256>>, case: :lower)
+
     test "skips constructor-only data placed before static arguments" do
       arguments =
         "000000000000000000000000815f5ba8e91e9d2fa3dc11cf76ece75a9142ceb3" <>
@@ -1408,6 +1410,39 @@ defmodule Explorer.SmartContract.Solidity.VerifierTest do
       arguments = encode_arguments([nested], [:bytes])
 
       assert parse_constructor_arguments(["bytes"], @constructor_literal <> arguments) == arguments
+    end
+
+    # Encoded manually, since `ABI.TypeEncoder` can't encode the minimal values of signed integers
+    test "supports minimal values of signed integers combined with dynamic arguments" do
+      for {type, minimum} <- [
+            {"int256", "80" <> String.duplicate("00", 31)},
+            {"int8", String.duplicate("ff", 31) <> "80"}
+          ] do
+        nested = abi_word(0) <> abi_word(64) <> abi_word(0)
+
+        arguments = minimum <> abi_word(64) <> abi_word(96) <> nested
+
+        assert parse_constructor_arguments([type, "bytes"], arguments) == arguments
+        assert parse_constructor_arguments([type, "bytes"], @constructor_literal <> arguments) == arguments
+      end
+
+      minimum = "80" <> String.duplicate("00", 31)
+      arguments = abi_word(32) <> abi_word(2) <> minimum <> abi_word(1)
+
+      assert parse_constructor_arguments(["int256[]"], @constructor_literal <> arguments) == arguments
+    end
+
+    test "doesn't take an encoding nested in non-canonically encoded arguments" do
+      nested = abi_word(32) <> abi_word(0)
+      # 65 bytes of data with non-zero padding
+      arguments = abi_word(32) <> abi_word(65) <> "01" <> nested <> String.duplicate("ff", 31)
+      assert parse_constructor_arguments(["bytes"], arguments) == nil
+
+      # trailing data which itself is a valid encoding
+      assert parse_constructor_arguments(["bytes"], nested <> nested) == nil
+
+      # value which doesn't fit into its type
+      assert parse_constructor_arguments(["uint8", "bytes"], abi_word(256) <> abi_word(64) <> abi_word(0)) == nil
     end
 
     test "returns nil when arguments can't be found" do
