@@ -44,6 +44,13 @@ defmodule Indexer.Fetcher.BlockReward do
   # new block atomically.
   @no_reward_blocks_count_key :count
   @no_reward_blocks_full_reported_key :full_reported
+  # When blocks without rewards do not fit into the table, `init/3` would stream them on every pass. So after such a
+  # pass the next one is put off: by `@min_init_backoff` at first, then twice as long after every pass in a row that
+  # overflows the table again, up to `@max_init_backoff`. A pass that does not overflow the table ends the backoff.
+  @no_reward_blocks_overflow_key :overflow
+  @init_backoff_key :init_backoff
+  @min_init_backoff :timer.minutes(10)
+  @max_init_backoff :timer.hours(6)
 
   @doc """
   Asynchronously fetches block rewards for each `t:Explorer.Chain.Explorer.block_number/0`` in `block_numbers`.
@@ -101,6 +108,10 @@ defmodule Indexer.Fetcher.BlockReward do
 
   @impl BufferedTask
   def init(initial, reducer, _) do
+    if init_put_off?(), do: initial, else: stream_blocks_without_rewards(initial, reducer)
+  end
+
+  defp stream_blocks_without_rewards(initial, reducer) do
     {:ok, final} =
       Block.stream_blocks_without_rewards(
         initial,
@@ -461,31 +472,78 @@ defmodule Indexer.Fetcher.BlockReward do
     )
   end
 
-  # The table only helps while all the blocks without rewards fit into it, so the way out is reported, once.
+  # The table only helps while all the blocks without rewards fit into it. The overflow is noted for `init/3` to put
+  # off the next pass, and the way out is reported, once.
   defp report_no_reward_blocks_table_full do
+    :ets.insert(@no_reward_blocks_table, {@no_reward_blocks_overflow_key, true})
+
     if :ets.insert_new(@no_reward_blocks_table, {@no_reward_blocks_full_reported_key, true}) do
       Logger.warning(
-        "More than #{@max_no_reward_blocks} blocks without rewards are found, they will be requested from the node " <>
-          "repeatedly. If the chain has no block rewards after some block, set INDEXER_BLOCK_REWARD_LAST_BLOCK."
+        "More than #{@max_no_reward_blocks} blocks without rewards are found. They are requested from the node " <>
+          "again on every pass over the blocks, so the passes are put off for up to " <>
+          "#{div(@max_init_backoff, :timer.hours(1))} hours. If the chain has no block rewards after some block, " <>
+          "set INDEXER_BLOCK_REWARD_LAST_BLOCK."
       )
     end
 
     :ok
   end
 
-  # Scans the whole table, so does nothing until the time of the next cleanup comes.
+  # Tells whether the pass over the blocks without rewards has to be skipped this time. The row with
+  # `@init_backoff_key` holds the current backoff, the time it ends at, and whether a pass has been made since then.
+  defp init_put_off? do
+    now = System.monotonic_time(:millisecond)
+    backoff = :ets.lookup(@no_reward_blocks_table, @init_backoff_key)
+    overflow? = :ets.take(@no_reward_blocks_table, @no_reward_blocks_overflow_key) != []
+
+    case {backoff, overflow?} do
+      {[{_key, _interval, put_off_until, _pass_made?}], _} when now < put_off_until ->
+        # an overflow noted by the tasks that were still running is not lost
+        if overflow?, do: :ets.insert(@no_reward_blocks_table, {@no_reward_blocks_overflow_key, true})
+        true
+
+      {[], true} ->
+        put_init_backoff(@min_init_backoff, now)
+        true
+
+      {[{_key, interval, _put_off_until, _pass_made?}], true} ->
+        put_init_backoff(min(interval * 2, @max_init_backoff), now)
+        true
+
+      {[{key, interval, put_off_until, false}], false} ->
+        :ets.insert(@no_reward_blocks_table, {key, interval, put_off_until, true})
+        false
+
+      {[{_key, _interval, _put_off_until, true}], false} ->
+        # the pass made after the backoff has not overflowed the table
+        :ets.delete(@no_reward_blocks_table, @init_backoff_key)
+        false
+
+      {[], false} ->
+        false
+    end
+  rescue
+    # the table does not exist when the fetcher is not started by its supervisor
+    ArgumentError -> false
+  end
+
+  defp put_init_backoff(interval, now) do
+    :ets.insert(@no_reward_blocks_table, {@init_backoff_key, interval, now + interval, false})
+  end
+
+  # Scans the whole table, so does nothing until the time of the next cleanup comes. Tasks run concurrently, so the
+  # time of the next cleanup is moved atomically, and only the task that has moved it does the scan.
   defp delete_no_reward_blocks_due_for_recheck do
     now = System.monotonic_time(:millisecond)
+    next_cleanup = {@no_reward_blocks_cleanup_key, now + @no_reward_blocks_cleanup_interval}
 
-    next_cleanup_at =
-      case :ets.lookup(@no_reward_blocks_table, @no_reward_blocks_cleanup_key) do
-        [{_key, next_cleanup_at}] -> next_cleanup_at
-        [] -> now
-      end
+    claimed? =
+      :ets.insert_new(@no_reward_blocks_table, next_cleanup) or
+        :ets.select_replace(@no_reward_blocks_table, [
+          {{@no_reward_blocks_cleanup_key, :"$1"}, [{:"=<", :"$1", now}], [{next_cleanup}]}
+        ]) == 1
 
-    if now >= next_cleanup_at do
-      :ets.insert(@no_reward_blocks_table, {@no_reward_blocks_cleanup_key, now + @no_reward_blocks_cleanup_interval})
-
+    if claimed? do
       deleted_count =
         :ets.select_delete(@no_reward_blocks_table, [
           {{:"$1", :"$2"}, [{:is_integer, :"$1"}, {:"=<", :"$2", now}], [true]}

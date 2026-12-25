@@ -334,7 +334,7 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
 
       # the rows due for a recheck are still there, so there is no room for the block
-      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+      refute :ets.member(@no_reward_blocks_table, block_number)
       assert no_reward_blocks_count() == @max_no_reward_blocks
     end
 
@@ -357,7 +357,7 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert :ok = BlockReward.run([block_number, known_block_number], json_rpc_named_arguments)
 
       # the new block does not fit, the known one gets a later recheck time
-      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+      refute :ets.member(@no_reward_blocks_table, block_number)
       assert no_reward_blocks_count() == @max_no_reward_blocks
       assert [{^known_block_number, refreshed_at}] = :ets.lookup(@no_reward_blocks_table, known_block_number)
       assert refreshed_at > recheck_at
@@ -387,7 +387,44 @@ defmodule Indexer.Fetcher.BlockRewardTest do
 
       assert no_reward_blocks_count() == @max_no_reward_blocks
       assert [{:count, @max_no_reward_blocks}] = :ets.lookup(@no_reward_blocks_table, :count)
-      assert length(BlockReward.init([], &[&1 | &2], nil)) == length(block_numbers) + 1 - free_rows
+      assert Enum.count(block_numbers, &:ets.member(@no_reward_blocks_table, &1)) == free_rows
+    end
+
+    test "puts off the next passes when blocks without rewards do not fit into the table", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      fill_no_reward_blocks_table(System.monotonic_time(:millisecond) + :timer.hours(1))
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, 2, fn [%{id: id, method: "trace_block"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: []}]}
+      end)
+
+      # the block does not fit, so the next pass is put off
+      assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
+      assert [] = BlockReward.init([], &[&1 | &2], nil)
+      assert [{:init_backoff, min_backoff, _put_off_until, false}] = :ets.lookup(@no_reward_blocks_table, :init_backoff)
+      assert [] = BlockReward.init([], &[&1 | &2], nil)
+
+      # the pass is made when the backoff is over
+      end_init_backoff()
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+
+      # the block does not fit again, so the next pass is put off for twice as long
+      assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
+      assert [] = BlockReward.init([], &[&1 | &2], nil)
+      double_backoff = min_backoff * 2
+
+      assert [{:init_backoff, ^double_backoff, _put_off_until, false}] =
+               :ets.lookup(@no_reward_blocks_table, :init_backoff)
+
+      # a pass that does not overflow the table ends the backoff
+      end_init_backoff()
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+      assert [] = :ets.lookup(@no_reward_blocks_table, :init_backoff)
     end
 
     test "with consensus block without reward with new address adds rewards for all addresses", %{
@@ -631,6 +668,11 @@ defmodule Indexer.Fetcher.BlockRewardTest do
   defp fill_no_reward_blocks_table(recheck_at, count \\ @max_no_reward_blocks) do
     :ets.insert(@no_reward_blocks_table, Enum.map(1_001..(count + 1_000), &{&1, recheck_at}))
     :ets.insert(@no_reward_blocks_table, {:count, count})
+  end
+
+  defp end_init_backoff do
+    [{key, interval, _put_off_until, pass_made?}] = :ets.lookup(@no_reward_blocks_table, :init_backoff)
+    :ets.insert(@no_reward_blocks_table, {key, interval, System.monotonic_time(:millisecond) - 1, pass_made?})
   end
 
   defp no_reward_blocks_count do
