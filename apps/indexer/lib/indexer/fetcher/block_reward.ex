@@ -36,6 +36,10 @@ defmodule Indexer.Fetcher.BlockReward do
   # An answer without rewards is trusted only for a while, as the node may have answered before it had the traces.
   @no_reward_recheck_interval :timer.hours(1)
   @max_no_reward_blocks 100_000
+  # The full table is scanned for the rows due for a recheck at most once per this interval. The time of the next
+  # scan is kept in the table itself, in the row with this key.
+  @no_reward_blocks_cleanup_interval :timer.minutes(1)
+  @no_reward_blocks_cleanup_key :next_cleanup_at
 
   @doc """
   Asynchronously fetches block rewards for each `t:Explorer.Chain.Explorer.block_number/0`` in `block_numbers`.
@@ -403,21 +407,48 @@ defmodule Indexer.Fetcher.BlockReward do
     ArgumentError -> :ok
   end
 
-  # Keeps the table within `@max_no_reward_blocks` rows. When it is full, the rows that are due for a recheck are
+  # Keeps the table within `@max_no_reward_blocks` blocks. When it is full, the rows that are due for a recheck are
   # deleted first. Blocks that are already in the table are always refreshed, new ones are only added while there is
   # room for them; the ones that do not fit are streamed by `init/3` again and get their chance then.
   defp insert_no_reward_blocks(entries) do
-    if :ets.info(@no_reward_blocks_table, :size) + length(entries) > @max_no_reward_blocks do
-      now = System.monotonic_time(:millisecond)
-      :ets.select_delete(@no_reward_blocks_table, [{{:_, :"$1"}, [{:"=<", :"$1", now}], [true]}])
+    if no_reward_blocks_count() + length(entries) > @max_no_reward_blocks do
+      delete_no_reward_blocks_due_for_recheck()
     end
 
     {known_entries, new_entries} =
       Enum.split_with(entries, fn {number, _recheck_at} -> :ets.member(@no_reward_blocks_table, number) end)
 
-    free_rows = max(@max_no_reward_blocks - :ets.info(@no_reward_blocks_table, :size), 0)
+    free_rows = max(@max_no_reward_blocks - no_reward_blocks_count(), 0)
 
     :ets.insert(@no_reward_blocks_table, known_entries ++ Enum.take(new_entries, free_rows))
+  end
+
+  # the row with the time of the next cleanup is not a block
+  defp no_reward_blocks_count do
+    size = :ets.info(@no_reward_blocks_table, :size)
+
+    if :ets.member(@no_reward_blocks_table, @no_reward_blocks_cleanup_key), do: size - 1, else: size
+  end
+
+  # Scans the whole table, so does nothing until the time of the next cleanup comes.
+  defp delete_no_reward_blocks_due_for_recheck do
+    now = System.monotonic_time(:millisecond)
+
+    next_cleanup_at =
+      case :ets.lookup(@no_reward_blocks_table, @no_reward_blocks_cleanup_key) do
+        [{_key, next_cleanup_at}] -> next_cleanup_at
+        [] -> now
+      end
+
+    if now >= next_cleanup_at do
+      :ets.insert(@no_reward_blocks_table, {@no_reward_blocks_cleanup_key, now + @no_reward_blocks_cleanup_interval})
+
+      :ets.select_delete(@no_reward_blocks_table, [
+        {{:"$1", :"$2"}, [{:is_integer, :"$1"}, {:"=<", :"$2", now}], [true]}
+      ])
+    end
+
+    :ok
   end
 
   defp defaults do

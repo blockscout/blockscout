@@ -314,7 +314,28 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
 
       assert [] = BlockReward.init([], &[&1 | &2], nil)
-      assert :ets.info(@no_reward_blocks_table, :size) == 1
+      assert no_reward_blocks_count() == 1
+    end
+
+    test "does not scan the full table of blocks without rewards again until the next cleanup time", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      now = System.monotonic_time(:millisecond)
+      fill_no_reward_blocks_table(now - 1)
+      :ets.insert(@no_reward_blocks_table, {:next_cleanup_at, now + :timer.minutes(1)})
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "trace_block"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: []}]}
+      end)
+
+      assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
+
+      # the rows due for a recheck are still there, so there is no room for the block
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+      assert no_reward_blocks_count() == @max_no_reward_blocks
     end
 
     test "keeps the full table of blocks without rewards bounded, but refreshes the blocks it has", %{
@@ -337,7 +358,7 @@ defmodule Indexer.Fetcher.BlockRewardTest do
 
       # the new block does not fit, the known one gets a later recheck time
       assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
-      assert :ets.info(@no_reward_blocks_table, :size) == @max_no_reward_blocks
+      assert no_reward_blocks_count() == @max_no_reward_blocks
       assert [{^known_block_number, refreshed_at}] = :ets.lookup(@no_reward_blocks_table, known_block_number)
       assert refreshed_at > recheck_at
     end
@@ -582,6 +603,10 @@ defmodule Indexer.Fetcher.BlockRewardTest do
   # Fills the table with blocks other than the ones the tests insert.
   defp fill_no_reward_blocks_table(recheck_at) do
     :ets.insert(@no_reward_blocks_table, Enum.map(1_001..(@max_no_reward_blocks + 1_000), &{&1, recheck_at}))
+  end
+
+  defp no_reward_blocks_count do
+    :ets.select_count(@no_reward_blocks_table, [{{:"$1", :_}, [{:is_integer, :"$1"}], [true]}])
   end
 
   defp put_last_block(last_block) do
