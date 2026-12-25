@@ -2,6 +2,8 @@
 defmodule Explorer.Chain.Cache.Counters.TokenCountersConsolidatorTest do
   use Explorer.DataCase, async: false
 
+  import ExUnit.CaptureLog
+
   alias Explorer.Chain.Cache.Counters.{Consolidation, TokenCounters, TokenCountersConsolidator}
   alias Explorer.Chain.Token
   alias Explorer.Repo
@@ -113,6 +115,67 @@ defmodule Explorer.Chain.Cache.Counters.TokenCountersConsolidatorTest do
 
       assert reloaded.transfer_count == 7
       assert reloaded.counters_updated_at == 300
+    end
+  end
+
+  describe "recount_holders/1" do
+    test "recounts the holders and keeps the transfer count with its watermark" do
+      token = insert(:token, transfer_count: 7, holder_count: 100, counters_updated_at: 300)
+      insert_transfer(token, insert(:block, number: 50))
+      insert(:address_current_token_balance, token_contract_address_hash: token.contract_address_hash, value: 10)
+
+      TokenCountersConsolidator.recount_holders([token.contract_address_hash])
+
+      assert %Token{transfer_count: 7, holder_count: 1, counters_updated_at: 300} =
+               Repo.get(Token, token.contract_address_hash)
+    end
+
+    test "skips tokens without a watermark" do
+      token = insert(:token, holder_count: 100, counters_updated_at: nil)
+
+      TokenCountersConsolidator.recount_holders([token.contract_address_hash])
+
+      assert %Token{holder_count: 100, counters_updated_at: nil} = Repo.get(Token, token.contract_address_hash)
+    end
+
+    test "keeps the changes made since the holders were counted" do
+      token = insert(:token, holder_count: 100, counters_updated_at: 300)
+      insert(:address_current_token_balance, token_contract_address_hash: token.contract_address_hash, value: 10)
+
+      # a concurrent import adds 2 holders
+      after_holders_count(fn -> Repo.update_all(Token, inc: [holder_count: 2]) end)
+
+      TokenCountersConsolidator.recount_holders([token.contract_address_hash])
+
+      assert %Token{holder_count: 3} = Repo.get(Token, token.contract_address_hash)
+    end
+
+    test "recounts a token whose transfers were consolidated since the holders were counted" do
+      token = insert(:token, holder_count: 100, counters_updated_at: 300)
+      after_holders_count(fn -> Repo.update_all(Token, set: [counters_updated_at: 400]) end)
+
+      TokenCountersConsolidator.recount_holders([token.contract_address_hash])
+
+      assert %Token{holder_count: 0, counters_updated_at: 400} = Repo.get(Token, token.contract_address_hash)
+    end
+
+    test "leaves a token reset since the holders were counted to the consolidation" do
+      token = insert(:token, holder_count: 100, counters_updated_at: 300)
+      after_holders_count(fn -> Repo.update_all(Token, set: [counters_updated_at: nil]) end)
+
+      TokenCountersConsolidator.recount_holders([token.contract_address_hash])
+
+      assert %Token{holder_count: 100, counters_updated_at: nil} = Repo.get(Token, token.contract_address_hash)
+    end
+
+    test "logs a failed recount and keeps the holder count" do
+      token = insert(:token, holder_count: 100, counters_updated_at: 300)
+      Repo.query!("ALTER TABLE address_current_token_balances RENAME TO renamed_current_token_balances")
+
+      log = capture_log(fn -> TokenCountersConsolidator.recount_holders([token.contract_address_hash]) end)
+
+      assert log =~ "Failed to recount holders of token #{token.contract_address_hash}"
+      assert %Token{holder_count: 100} = Repo.get(Token, token.contract_address_hash)
     end
   end
 
@@ -258,6 +321,22 @@ defmodule Explorer.Chain.Cache.Counters.TokenCountersConsolidatorTest do
       assert {[{marked_bytes, _block_number}], _continuation} = TokenCounters.select_dirty(10)
       assert marked_bytes == covered_token.contract_address_hash.bytes
     end
+  end
+
+  # runs the function after the holders were counted and before the recount is applied
+  defp after_holders_count(fun) do
+    handler_id = "after_holders_count"
+
+    :telemetry.attach(
+      handler_id,
+      [:explorer, :repo, :query],
+      fn _event, _measurements, %{query: query}, _config ->
+        if query =~ "COUNT(DISTINCT ctb.address_hash)", do: fun.()
+      end,
+      nil
+    )
+
+    on_exit(fn -> :telemetry.detach(handler_id) end)
   end
 
   defp insert_transfer(token, block) do

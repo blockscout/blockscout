@@ -5,6 +5,7 @@ defmodule Explorer.Chain.Address.CurrentTokenBalanceTest do
   alias Explorer.{Chain, PagingOptions, Repo}
   alias Explorer.Chain.Token
   alias Explorer.Chain.Address.CurrentTokenBalance
+  alias Explorer.Chain.Cache.BackgroundMigrations
 
   describe "token_holders_ordered_by_value/2" do
     test "returns the last value for each address" do
@@ -392,5 +393,37 @@ defmodule Explorer.Chain.Address.CurrentTokenBalanceTest do
       assert Timex.equal?(ctb.refetch_after, ~U[2031-01-01 00:00:00.000000Z])
       assert ctb.block_number == 10
     end
+  end
+
+  describe "stream_unfetched_current_token_balances/3" do
+    test "skips ERC-1155 balances without token id" do
+      initial_ctb_token_type_finished = BackgroundMigrations.get_ctb_token_type_finished()
+      on_exit(fn -> BackgroundMigrations.set_ctb_token_type_finished(initial_ctb_token_type_finished) end)
+
+      token = insert(:token, type: "ERC-1155")
+      with_token_id = insert_unfetched_balance(token, 1)
+      insert_unfetched_balance(token, nil)
+
+      fungible = for type <- ["ERC-20", "ERC-404"], do: insert_unfetched_balance(insert(:token, type: type), nil)
+
+      for ctb_token_type_finished <- [true, false] do
+        BackgroundMigrations.set_ctb_token_type_finished(ctb_token_type_finished)
+
+        {:ok, balances} = CurrentTokenBalance.stream_unfetched_current_token_balances([], &[&1 | &2])
+
+        assert balances |> Enum.map(& &1.id) |> Enum.sort() ==
+                 [with_token_id | fungible] |> Enum.map(& &1.id) |> Enum.sort()
+      end
+    end
+  end
+
+  defp insert_unfetched_balance(token, token_id) do
+    insert(:address_current_token_balance,
+      token_contract_address_hash: token.contract_address_hash,
+      token_id: token_id,
+      token_type: token.type,
+      value: nil,
+      value_fetched_at: nil
+    )
   end
 end

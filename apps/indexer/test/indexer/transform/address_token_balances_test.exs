@@ -132,5 +132,38 @@ defmodule Indexer.Transform.AddressTokenBalancesTest do
                  ])
       end
     end
+
+    test "skips transfers without token ids for the Token ERC-1155" do
+      token_transfer_params = %{
+        block_number: 1,
+        from_address_hash: "0x5b8410f67eb8040bb1cd1e8a4ff9d5f6ce678a15",
+        to_address_hash: "0x9a2ab4c5f4b9f0f9d6c5e4b3a2918273645f0e1d",
+        token_contract_address_hash: "0xe18035bf8712672935fdb4e5e431b1a0183d2dfc",
+        token_type: "ERC-20",
+        token: %{type: "ERC-1155"}
+      }
+
+      other_token_types = ["ERC-20", "ERC-404"]
+
+      other_token_transfers_params =
+        for type <- other_token_types, do: Map.merge(token_transfer_params, %{token_ids: nil, token: %{type: type}})
+
+      params_set =
+        AddressTokenBalances.params_set(%{
+          token_transfers_params:
+            other_token_transfers_params ++
+              [
+                Map.put(token_transfer_params, :token_ids, nil),
+                Map.put(token_transfer_params, :token_ids, [])
+              ]
+        })
+
+      assert MapSet.new(params_set, &{&1.token_type, &1.address_hash}) ==
+               MapSet.new(
+                 for type <- other_token_types,
+                     address_hash <- [token_transfer_params.from_address_hash, token_transfer_params.to_address_hash],
+                     do: {type, address_hash}
+               )
+    end
   end
 end
