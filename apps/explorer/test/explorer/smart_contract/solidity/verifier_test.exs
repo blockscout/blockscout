@@ -1432,6 +1432,36 @@ defmodule Explorer.SmartContract.Solidity.VerifierTest do
       assert parse_constructor_arguments(["int256[]"], @constructor_literal <> arguments) == arguments
     end
 
+    test "finds arguments when the offset word overlaps another match" do
+      # The head takes 256 bytes, so the offset word (0x00..0100) starts and ends with a zero byte.
+      # Together with the preceding `true` it contains the same sequence of bytes 31 bytes earlier.
+      arguments =
+        encode_arguments([true, "Token", 1, 2, 3, 4, 5, 6], [:bool, :string | List.duplicate({:uint, 256}, 6)])
+
+      types = ["bool", "string" | List.duplicate("uint256", 6)]
+
+      assert parse_constructor_arguments(types, arguments) == arguments
+      assert parse_constructor_arguments(types, @constructor_literal <> arguments) == arguments
+    end
+
+    test "rejects signed integers which don't fit into their types" do
+      # 128, which is out of range, and -1 without sign extension
+      for word <- [abi_word(128), abi_word(0xFF)] do
+        tail = abi_word(0)
+
+        assert parse_constructor_arguments(["int8", "bytes"], word <> abi_word(64) <> tail) == nil
+
+        assert parse_constructor_arguments(["int8[]"], abi_word(32) <> abi_word(1) <> word) == nil
+
+        assert parse_constructor_arguments(["int8[1]", "bytes"], word <> abi_word(64) <> tail) == nil
+
+        assert parse_constructor_arguments(
+                 [{"tuple", ["int8", "bytes"]}],
+                 abi_word(32) <> word <> abi_word(64) <> tail
+               ) == nil
+      end
+    end
+
     test "supports arguments containing the metadata of the contract" do
       arguments = encode_arguments([Base.decode16!("6080604052" <> @metadata, case: :lower)], [:bytes])
 

@@ -518,28 +518,41 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
 
   defp find_dynamic_constructor_arguments(data, types, head_size) do
     # Signed integers are handled as raw words, since `TypeEncoder` can't encode their minimal values
-    types = Enum.map(types, &signed_to_unsigned/1)
+    raw_types = Enum.map(types, &signed_to_unsigned/1)
 
     # In the canonical encoding the first dynamic value goes right after the head, so its offset equals to the head size
     first_offset_position = types |> Enum.take_while(&(!FunctionSelector.dynamic?(&1))) |> abi_head_size()
 
     data
-    |> :binary.matches(<<head_size::size(@min_abi_size)-unit(8)>>)
-    |> Enum.find_value(fn {match_position, _length} ->
+    |> stream_match_positions(<<head_size::size(@min_abi_size)-unit(8)>>)
+    |> Enum.find_value(fn match_position ->
       start = match_position - first_offset_position
 
       with true <- start >= 0,
            candidate = binary_part(data, start, byte_size(data) - start),
-           {:ok, values} <- decode_abi(candidate, types) do
+           {:ok, values} <- decode_abi(candidate, raw_types) do
         {candidate, values}
       else
         _ -> nil
       end
     end)
     |> case do
-      {candidate, values} -> if canonical_abi_encoding?(candidate, values, types), do: candidate
-      nil -> nil
+      {candidate, values} ->
+        if signed_values_fit?(values, types) and canonical_abi_encoding?(candidate, values, raw_types), do: candidate
+
+      nil ->
+        nil
     end
+  end
+
+  # Unlike `:binary.matches/2`, includes overlapping matches. They are possible if the head size is a multiple of 256.
+  defp stream_match_positions(data, pattern) do
+    Stream.unfold(0, fn start ->
+      case :binary.match(data, pattern, scope: {start, byte_size(data) - start}) do
+        {position, _length} -> {position, position + 1}
+        :nomatch -> nil
+      end
+    end)
   end
 
   # `TypeEncoder` raises if a value doesn't fit into its type
@@ -560,6 +573,22 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
   defp signed_to_unsigned({:array, type}), do: {:array, signed_to_unsigned(type)}
   defp signed_to_unsigned({:array, type, size}), do: {:array, signed_to_unsigned(type), size}
   defp signed_to_unsigned(type), do: type
+
+  # Checks that signed integers decoded as raw words are in the range of their types, i.e. are properly sign-extended
+  defp signed_values_fit?(values, types) when is_list(types) do
+    values |> Enum.zip(types) |> Enum.all?(fn {value, type} -> signed_value_fits?(value, type) end)
+  end
+
+  defp signed_value_fits?(raw_value, {:int, size}) do
+    <<value::signed-256>> = <<raw_value::256>>
+    limit = Integer.pow(2, size - 1)
+    value >= -limit and value < limit
+  end
+
+  defp signed_value_fits?(values, {:tuple, types}), do: values |> Tuple.to_list() |> signed_values_fit?(types)
+  defp signed_value_fits?(values, {:array, type}), do: Enum.all?(values, &signed_value_fits?(&1, type))
+  defp signed_value_fits?(values, {:array, type, _size}), do: Enum.all?(values, &signed_value_fits?(&1, type))
+  defp signed_value_fits?(_value, _type), do: true
 
   # Number of bytes the types occupy in the head part of the ABI encoding
   defp abi_head_size(types) do
