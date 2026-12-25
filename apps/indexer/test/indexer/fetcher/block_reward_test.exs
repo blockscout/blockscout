@@ -15,6 +15,10 @@ defmodule Indexer.Fetcher.BlockRewardTest do
 
   @moduletag :capture_log
 
+  # the ones of `Indexer.Fetcher.BlockReward`
+  @no_reward_blocks_table :block_reward_fetcher_no_reward_blocks
+  @max_no_reward_blocks 100_000
+
   # MUST use global mode because we aren't guaranteed to get `start_supervised`'s pid back fast enough to `allow` it to
   # use expectations and stubs from test's pid.
   setup :set_mox_global
@@ -295,6 +299,49 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert [1] = BlockReward.init([], &[&1 | &2], nil)
     end
 
+    test "makes room in the full table of blocks without rewards by dropping the ones due for a recheck", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      fill_no_reward_blocks_table(System.monotonic_time(:millisecond) - 1)
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "trace_block"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: []}]}
+      end)
+
+      assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
+
+      assert [] = BlockReward.init([], &[&1 | &2], nil)
+      assert :ets.info(@no_reward_blocks_table, :size) == 1
+    end
+
+    test "keeps the full table of blocks without rewards bounded, but refreshes the blocks it has", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      recheck_at = System.monotonic_time(:millisecond) + :timer.minutes(1)
+      fill_no_reward_blocks_table(recheck_at)
+
+      %Block{number: known_block_number} = insert(:block, number: @max_no_reward_blocks + 1_000)
+      assert [{^known_block_number, ^recheck_at}] = :ets.lookup(@no_reward_blocks_table, known_block_number)
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn requests, _options ->
+        {:ok, Enum.map(requests, fn %{id: id, method: "trace_block"} -> %{id: id, jsonrpc: "2.0", result: []} end)}
+      end)
+
+      assert :ok = BlockReward.run([block_number, known_block_number], json_rpc_named_arguments)
+
+      # the new block does not fit, the known one gets a later recheck time
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+      assert :ets.info(@no_reward_blocks_table, :size) == @max_no_reward_blocks
+      assert [{^known_block_number, refreshed_at}] = :ets.lookup(@no_reward_blocks_table, known_block_number)
+      assert refreshed_at > recheck_at
+    end
+
     test "with consensus block without reward with new address adds rewards for all addresses", %{
       block: %Block{
         hash: block_hash,
@@ -530,6 +577,11 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert_receive {:balance_fields, balance_fields}, 500
       assert {miner_hash_bytes, block_number} in balance_fields
     end
+  end
+
+  # Fills the table with blocks other than the ones the tests insert.
+  defp fill_no_reward_blocks_table(recheck_at) do
+    :ets.insert(@no_reward_blocks_table, Enum.map(1_001..(@max_no_reward_blocks + 1_000), &{&1, recheck_at}))
   end
 
   defp put_last_block(last_block) do

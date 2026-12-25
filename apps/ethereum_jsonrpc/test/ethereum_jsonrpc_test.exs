@@ -269,6 +269,7 @@ defmodule EthereumJSONRPCTest do
       end
     end
 
+    @tag :no_geth
     test "reports an error for a block the node sends no response for", %{
       json_rpc_named_arguments: json_rpc_named_arguments
     } do

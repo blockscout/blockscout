@@ -394,13 +394,30 @@ defmodule Indexer.Fetcher.BlockReward do
           not MapSet.member?(failed_numbers, number),
           do: {number, recheck_at}
 
-    if entries != [] and :ets.info(@no_reward_blocks_table, :size) < @max_no_reward_blocks do
-      :ets.insert(@no_reward_blocks_table, entries)
+    if entries != [] and :ets.whereis(@no_reward_blocks_table) != :undefined do
+      insert_no_reward_blocks(entries)
     end
 
     :ok
   rescue
     ArgumentError -> :ok
+  end
+
+  # Keeps the table within `@max_no_reward_blocks` rows. When it is full, the rows that are due for a recheck are
+  # deleted first. Blocks that are already in the table are always refreshed, new ones are only added while there is
+  # room for them; the ones that do not fit are streamed by `init/3` again and get their chance then.
+  defp insert_no_reward_blocks(entries) do
+    if :ets.info(@no_reward_blocks_table, :size) + length(entries) > @max_no_reward_blocks do
+      now = System.monotonic_time(:millisecond)
+      :ets.select_delete(@no_reward_blocks_table, [{{:_, :"$1"}, [{:"=<", :"$1", now}], [true]}])
+    end
+
+    {known_entries, new_entries} =
+      Enum.split_with(entries, fn {number, _recheck_at} -> :ets.member(@no_reward_blocks_table, number) end)
+
+    free_rows = max(@max_no_reward_blocks - :ets.info(@no_reward_blocks_table, :size), 0)
+
+    :ets.insert(@no_reward_blocks_table, known_entries ++ Enum.take(new_entries, free_rows))
   end
 
   defp defaults do
