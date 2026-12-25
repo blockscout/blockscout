@@ -7,14 +7,14 @@ defmodule BlockScoutWeb.ViewingBlocksTest do
 
   setup do
     timestamp = Timex.now() |> Timex.shift(hours: -1)
-    [oldest_block | _] = Enum.map(308..310, &insert(:block, number: &1, timestamp: timestamp, gas_used: 10))
+    # Block numbers come from the factory: a hard-coded number can clash with a generated one
+    [oldest_block | _] = insert_list(3, :block, timestamp: timestamp, gas_used: 10)
 
     newest_block =
       insert(:block, %{
         gas_limit: 5_030_101,
         gas_used: 1_010_101,
         nonce: 123_456_789,
-        number: 311,
         size: 9_999_999,
         timestamp: timestamp
       })
@@ -24,7 +24,7 @@ defmodule BlockScoutWeb.ViewingBlocksTest do
 
   describe "block details page" do
     test "show block detail page", %{session: session} do
-      block = insert(:block, number: 42)
+      block = insert(:block)
 
       session
       |> BlockPage.visit_page(block)
@@ -33,7 +33,7 @@ defmodule BlockScoutWeb.ViewingBlocksTest do
     end
 
     test "block detail page has transactions", %{session: session} do
-      block = insert(:block, number: 42)
+      block = insert(:block)
 
       transaction =
         :transaction
@@ -48,7 +48,7 @@ defmodule BlockScoutWeb.ViewingBlocksTest do
     end
 
     test "contract creation is shown for to_address in transaction list", %{session: session} do
-      block = insert(:block, number: 42)
+      block = insert(:block)
 
       contract_address = insert(:contract_address)
 
@@ -140,12 +140,15 @@ defmodule BlockScoutWeb.ViewingBlocksTest do
       |> assert_has(BlockListPage.block(block))
     end
 
-    test "inserts place holder blocks on render for out of order blocks", %{session: session} do
-      insert(:block, number: 315)
+    test "inserts place holder blocks on render for out of order blocks", %{
+      first_shown_block: block,
+      session: session
+    } do
+      insert(:block, number: block.number + 4)
 
       session
       |> BlockListPage.visit_page()
-      |> assert_has(BlockListPage.block(%Block{number: 314}))
+      |> assert_has(BlockListPage.block(%Block{number: block.number + 3}))
       |> assert_has(BlockListPage.place_holder_blocks(3))
     end
   end

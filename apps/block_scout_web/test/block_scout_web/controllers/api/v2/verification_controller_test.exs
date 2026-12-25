@@ -406,6 +406,10 @@ defmodule BlockScoutWeb.API.V2.VerificationControllerTest do
 
         Application.put_env(:explorer, :solc_bin_api_url, "https://binaries.soliditylang.org")
 
+        set_mox_global()
+        Application.put_env(:tesla, :adapter, Explorer.Mock.TeslaAdapter)
+        TestHelper.stub_vyper_releases_request()
+
         path = File.cwd!() <> "/../explorer/test/support/fixture/smart_contract/vyper.vy"
         contract = File.read!(path)
 
