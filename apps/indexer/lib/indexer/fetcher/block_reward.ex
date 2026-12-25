@@ -40,6 +40,10 @@ defmodule Indexer.Fetcher.BlockReward do
   # scan is kept in the table itself, in the row with this key.
   @no_reward_blocks_cleanup_interval :timer.minutes(1)
   @no_reward_blocks_cleanup_key :next_cleanup_at
+  # The number of blocks in the table is kept in the row with this key, so that concurrent tasks reserve room for a
+  # new block atomically.
+  @no_reward_blocks_count_key :count
+  @no_reward_blocks_full_reported_key :full_reported
 
   @doc """
   Asynchronously fetches block rewards for each `t:Explorer.Chain.Explorer.block_number/0`` in `block_numbers`.
@@ -407,27 +411,66 @@ defmodule Indexer.Fetcher.BlockReward do
     ArgumentError -> :ok
   end
 
-  # Keeps the table within `@max_no_reward_blocks` blocks. When it is full, the rows that are due for a recheck are
-  # deleted first. Blocks that are already in the table are always refreshed, new ones are only added while there is
-  # room for them; the ones that do not fit are streamed by `init/3` again and get their chance then.
+  # Keeps the table within `@max_no_reward_blocks` blocks. Blocks that are already in the table are always refreshed.
+  # New ones are only added while there is room for them: when the table is full, the rows that are due for a recheck
+  # are deleted first, and the blocks that still do not fit are streamed by `init/3` again and get their chance then.
   defp insert_no_reward_blocks(entries) do
-    if no_reward_blocks_count() + length(entries) > @max_no_reward_blocks do
-      delete_no_reward_blocks_due_for_recheck()
+    new_entries =
+      Enum.reject(entries, fn {number, recheck_at} ->
+        :ets.update_element(@no_reward_blocks_table, number, {2, recheck_at})
+      end)
+
+    if new_entries != [] do
+      if no_reward_blocks_count() + length(new_entries) > @max_no_reward_blocks do
+        delete_no_reward_blocks_due_for_recheck()
+      end
+
+      all_inserted? = new_entries |> Enum.map(&insert_new_no_reward_block/1) |> Enum.all?()
+
+      if !all_inserted?, do: report_no_reward_blocks_table_full()
     end
 
-    {known_entries, new_entries} =
-      Enum.split_with(entries, fn {number, _recheck_at} -> :ets.member(@no_reward_blocks_table, number) end)
-
-    free_rows = max(@max_no_reward_blocks - no_reward_blocks_count(), 0)
-
-    :ets.insert(@no_reward_blocks_table, known_entries ++ Enum.take(new_entries, free_rows))
+    :ok
   end
 
-  # the row with the time of the next cleanup is not a block
-  defp no_reward_blocks_count do
-    size = :ets.info(@no_reward_blocks_table, :size)
+  # Tasks run concurrently, so the room for the block is reserved in the counter before the block is inserted.
+  defp insert_new_no_reward_block(entry) do
+    cond do
+      update_no_reward_blocks_count(1) > @max_no_reward_blocks ->
+        update_no_reward_blocks_count(-1)
+        false
 
-    if :ets.member(@no_reward_blocks_table, @no_reward_blocks_cleanup_key), do: size - 1, else: size
+      :ets.insert_new(@no_reward_blocks_table, entry) ->
+        true
+
+      true ->
+        # another task has inserted the block in the meantime
+        update_no_reward_blocks_count(-1)
+        true
+    end
+  end
+
+  defp no_reward_blocks_count, do: update_no_reward_blocks_count(0)
+
+  defp update_no_reward_blocks_count(increment) do
+    :ets.update_counter(
+      @no_reward_blocks_table,
+      @no_reward_blocks_count_key,
+      {2, increment},
+      {@no_reward_blocks_count_key, 0}
+    )
+  end
+
+  # The table only helps while all the blocks without rewards fit into it, so the way out is reported, once.
+  defp report_no_reward_blocks_table_full do
+    if :ets.insert_new(@no_reward_blocks_table, {@no_reward_blocks_full_reported_key, true}) do
+      Logger.warning(
+        "More than #{@max_no_reward_blocks} blocks without rewards are found, they will be requested from the node " <>
+          "repeatedly. If the chain has no block rewards after some block, set INDEXER_BLOCK_REWARD_LAST_BLOCK."
+      )
+    end
+
+    :ok
   end
 
   # Scans the whole table, so does nothing until the time of the next cleanup comes.
@@ -443,9 +486,12 @@ defmodule Indexer.Fetcher.BlockReward do
     if now >= next_cleanup_at do
       :ets.insert(@no_reward_blocks_table, {@no_reward_blocks_cleanup_key, now + @no_reward_blocks_cleanup_interval})
 
-      :ets.select_delete(@no_reward_blocks_table, [
-        {{:"$1", :"$2"}, [{:is_integer, :"$1"}, {:"=<", :"$2", now}], [true]}
-      ])
+      deleted_count =
+        :ets.select_delete(@no_reward_blocks_table, [
+          {{:"$1", :"$2"}, [{:is_integer, :"$1"}, {:"=<", :"$2", now}], [true]}
+        ])
+
+      update_no_reward_blocks_count(-deleted_count)
     end
 
     :ok

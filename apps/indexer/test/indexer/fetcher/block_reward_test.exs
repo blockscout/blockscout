@@ -363,6 +363,33 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert refreshed_at > recheck_at
     end
 
+    test "does not exceed the capacity of the table of blocks without rewards when tasks run concurrently", %{
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      free_rows = 5
+
+      fill_no_reward_blocks_table(
+        System.monotonic_time(:millisecond) + :timer.minutes(1),
+        @max_no_reward_blocks - free_rows
+      )
+
+      block_numbers = Enum.map(2..41, fn number -> insert(:block, number: number).number end)
+
+      stub(EthereumJSONRPC.Mox, :json_rpc, fn requests, _options ->
+        {:ok, Enum.map(requests, fn %{id: id, method: "trace_block"} -> %{id: id, jsonrpc: "2.0", result: []} end)}
+      end)
+
+      block_numbers
+      |> Task.async_stream(&BlockReward.run([&1], json_rpc_named_arguments), max_concurrency: 40)
+      |> Enum.each(fn result -> assert {:ok, :ok} = result end)
+
+      assert no_reward_blocks_count() == @max_no_reward_blocks
+      assert [{:count, @max_no_reward_blocks}] = :ets.lookup(@no_reward_blocks_table, :count)
+      assert length(BlockReward.init([], &[&1 | &2], nil)) == length(block_numbers) + 1 - free_rows
+    end
+
     test "with consensus block without reward with new address adds rewards for all addresses", %{
       block: %Block{
         hash: block_hash,
@@ -601,8 +628,9 @@ defmodule Indexer.Fetcher.BlockRewardTest do
   end
 
   # Fills the table with blocks other than the ones the tests insert.
-  defp fill_no_reward_blocks_table(recheck_at) do
-    :ets.insert(@no_reward_blocks_table, Enum.map(1_001..(@max_no_reward_blocks + 1_000), &{&1, recheck_at}))
+  defp fill_no_reward_blocks_table(recheck_at, count \\ @max_no_reward_blocks) do
+    :ets.insert(@no_reward_blocks_table, Enum.map(1_001..(count + 1_000), &{&1, recheck_at}))
+    :ets.insert(@no_reward_blocks_table, {:count, count})
   end
 
   defp no_reward_blocks_count do
