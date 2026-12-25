@@ -1141,12 +1141,19 @@ defmodule Explorer.Chain.SmartContract do
           |> lock("FOR UPDATE")
           |> repo.one()
 
-        # Re-check under the row lock: a concurrent verification may have stored a
-        # full match after the caller's own `verified_with_full_match?/2` check.
-        if partial_match_over_full_match?(smart_contract, attrs) do
-          {:error, full_match_downgrade_changeset(smart_contract)}
-        else
-          {:ok, smart_contract}
+        cond do
+          # The row may be gone by now: the caller's lookup is not covered by
+          # this transaction.
+          is_nil(smart_contract) ->
+            {:error, smart_contract_not_found_changeset(address_hash)}
+
+          # Re-check under the row lock: a concurrent verification may have stored a
+          # full match after the caller's own `verified_with_full_match?/2` check.
+          partial_match_over_full_match?(smart_contract, attrs) ->
+            {:error, full_match_downgrade_changeset(smart_contract)}
+
+          true ->
+            {:ok, smart_contract}
         end
       end)
       |> Multi.run(:delete_sources, fn repo, _ ->
@@ -1234,6 +1241,15 @@ defmodule Explorer.Chain.SmartContract do
   end
 
   defp partial_match_over_full_match?(_smart_contract, _attrs), do: false
+
+  defp smart_contract_not_found_changeset(address_hash) do
+    changeset =
+      %__MODULE__{address_hash: address_hash}
+      |> Changeset.change()
+      |> Changeset.add_error(:address_hash, "Smart contract to update is not found")
+
+    %{changeset | action: :update}
+  end
 
   defp full_match_downgrade_changeset(smart_contract) do
     changeset =

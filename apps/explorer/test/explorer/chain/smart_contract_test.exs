@@ -291,6 +291,31 @@ defmodule Explorer.Chain.SmartContractTest do
     end
   end
 
+  describe "update_smart_contract/3 without an existing contract" do
+    test "returns an error instead of raising" do
+      address = insert(:contract_address)
+
+      attrs = %{
+        address_hash: to_string(address.hash),
+        name: "SimpleStorage",
+        compiler_version: "0.4.23",
+        optimization: false,
+        contract_source_code: "contract SimpleStorage {}",
+        abi: [],
+        partially_verified: false
+      }
+
+      capture_log(fn ->
+        assert {:error, %Ecto.Changeset{action: :update, errors: errors}} =
+                 SmartContract.update_smart_contract(attrs, [], [])
+
+        assert Keyword.has_key?(errors, :address_hash)
+      end)
+
+      refute Repo.get_by(SmartContract, address_hash: address.hash)
+    end
+  end
+
   describe "update_smart_contract/1" do
     setup do
       smart_contract_bytecode =
