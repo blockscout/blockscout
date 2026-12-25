@@ -481,28 +481,32 @@ defmodule Indexer.Transform.TokenTransfers do
   defp parse_erc1155_params(%{third_topic: third_topic, fourth_topic: fourth_topic, data: data} = log) do
     [token_id, value] = decode_data(data, [{:uint, 256}, {:uint, 256}])
 
-    from_address_hash = truncate_address_hash(third_topic)
-    to_address_hash = truncate_address_hash(fourth_topic)
+    if is_nil(token_id) or is_nil(value) do
+      nil
+    else
+      from_address_hash = truncate_address_hash(third_topic)
+      to_address_hash = truncate_address_hash(fourth_topic)
 
-    token_transfer = %{
-      amount: value,
-      block_number: log.block_number,
-      block_hash: log.block_hash,
-      log_index: log.index,
-      from_address_hash: from_address_hash,
-      to_address_hash: to_address_hash,
-      token_contract_address_hash: log.address_hash,
-      transaction_hash: log.transaction_hash,
-      token_type: "ERC-1155",
-      token_ids: [token_id]
-    }
+      token_transfer = %{
+        amount: value,
+        block_number: log.block_number,
+        block_hash: log.block_hash,
+        log_index: log.index,
+        from_address_hash: from_address_hash,
+        to_address_hash: to_address_hash,
+        token_contract_address_hash: log.address_hash,
+        transaction_hash: log.transaction_hash,
+        token_type: "ERC-1155",
+        token_ids: [token_id]
+      }
 
-    token = %{
-      contract_address_hash: log.address_hash,
-      type: "ERC-1155"
-    }
+      token = %{
+        contract_address_hash: log.address_hash,
+        type: "ERC-1155"
+      }
 
-    {token, token_transfer}
+      {token, token_transfer}
+    end
   end
 
   @spec parse_erc404_params(map()) ::
