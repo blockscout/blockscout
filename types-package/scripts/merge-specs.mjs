@@ -79,6 +79,14 @@ function isConflictUnion(node) {
   return isPlainObject(node) && node.anyOf !== undefined && Object.keys(node).length === 1;
 }
 
+function matchesEnumType(value, type, nullable) {
+  if (value === null) return nullable === true;
+  if (type === "integer") return Number.isInteger(value);
+  if (type === "array") return Array.isArray(value);
+  if (type === "object") return isPlainObject(value);
+  return typeof value === type;
+}
+
 /** Merge two schema nodes describing the same location in two specs. */
 function mergeNode(a, b, path) {
   if (deepEqual(a, b)) return a;
@@ -117,7 +125,17 @@ function mergeNode(a, b, path) {
 
   // Enums: union, first-seen order.
   if (a.enum !== undefined && b.enum !== undefined && (a.type === b.type || a.type === undefined || b.type === undefined)) {
-    return { ...metaFirstWins(a, b), enum: dedupeDeep([...a.enum, ...b.enum]) };
+    const result = metaFirstWins(a, b);
+    const type = a.type ?? b.type;
+    if (a.type !== b.type) {
+      const untyped = a.type === undefined ? a : b;
+      if (!untyped.enum.every((value) => matchesEnumType(value, type, result.nullable))) {
+        return conflictUnion(a, b, path, `enum values incompatible with ${type}`);
+      }
+    }
+    if (type !== undefined) result.type = type;
+    result.enum = dedupeDeep([...a.enum, ...b.enum]);
+    return result;
   }
 
   // Genuine type conflict (and not both objects).
