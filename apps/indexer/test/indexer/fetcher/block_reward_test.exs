@@ -15,6 +15,10 @@ defmodule Indexer.Fetcher.BlockRewardTest do
 
   @moduletag :capture_log
 
+  # the ones of `Indexer.Fetcher.BlockReward`
+  @no_reward_blocks_table :block_reward_fetcher_no_reward_blocks
+  @max_no_reward_blocks 100_000
+
   # MUST use global mode because we aren't guaranteed to get `start_supervised`'s pid back fast enough to `allow` it to
   # use expectations and stubs from test's pid.
   setup :set_mox_global
@@ -59,10 +63,23 @@ defmodule Indexer.Fetcher.BlockRewardTest do
 
       assert [] = BlockReward.init([], &[&1 | &2], nil)
     end
+
+    test "skips blocks after the configured last block" do
+      put_last_block(5)
+
+      insert(:block, number: 4)
+      insert(:block, number: 5)
+      insert(:block, number: 6)
+
+      assert [4, 5] = [] |> BlockReward.init(&[&1 | &2], nil) |> Enum.sort()
+    end
   end
 
   describe "async_fetch/1" do
-    setup %{json_rpc_named_arguments: json_rpc_named_arguments} do
+    setup %{json_rpc_named_arguments: json_rpc_named_arguments} = context do
+      # Must be configured before the fetcher starts, as its initial stream already applies the limit.
+      if context[:last_block], do: put_last_block(context[:last_block])
+
       BlockReward.Supervisor.Case.start_supervised!(json_rpc_named_arguments: json_rpc_named_arguments)
 
       block = insert(:block, number: 1)
@@ -103,6 +120,25 @@ defmodule Indexer.Fetcher.BlockRewardTest do
 
       assert count(Chain.Block.Reward) == 1
       assert_receive {:balance_fields, [{^miner_hash_bytes, ^block_number}]}, 500
+    end
+
+    @tag last_block: 0
+    test "does not fetch rewards of blocks after the configured last block", %{
+      block: %Block{number: block_number}
+    } do
+      parent = self()
+
+      stub(EthereumJSONRPC.Mox, :json_rpc, fn _request, _options ->
+        send(parent, :json_rpc_called)
+        {:ok, []}
+      end)
+
+      assert :ok = BlockReward.async_fetch([block_number], false)
+
+      wait_for_tasks(BlockReward)
+
+      refute_receive :json_rpc_called, 500
+      assert count(Chain.Block.Reward) == 0
     end
 
     test "with consensus block with reward", %{
@@ -200,6 +236,195 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert count(Chain.Block.Reward) == 1
       assert count(Chain.Address.CoinBalance) == 1
       assert_receive {:balance_fields, [{^miner_hash_bytes, ^block_number}]}, 500
+    end
+
+    test "remembers a block, for which the node returns no rewards, so that init/3 skips it", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      # creates the table of blocks without rewards, as the fetcher's supervisor does
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "trace_block"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: []}]}
+      end)
+
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+
+      assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
+
+      assert count(Chain.Block.Reward) == 0
+      assert [] = BlockReward.init([], &[&1 | &2], nil)
+    end
+
+    test "does not remember a block, for which the node returns an error", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "trace_block"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: -32000, message: "unavailable"}}]}
+      end)
+
+      assert {:retry, [^block_number]} = BlockReward.run([block_number], json_rpc_named_arguments)
+
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+    end
+
+    test "does not remember a block, for which the node returns no response", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{method: "trace_block"}], _options -> {:ok, []} end)
+
+      assert {:retry, [^block_number]} = BlockReward.run([block_number], json_rpc_named_arguments)
+
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+    end
+
+    test "remembers the genesis block, for which no request is sent", %{
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      insert(:block, number: 0)
+
+      stub(EthereumJSONRPC.Mox, :json_rpc, fn [], _options -> {:ok, []} end)
+
+      assert :ok = BlockReward.run([0], json_rpc_named_arguments)
+
+      assert [1] = BlockReward.init([], &[&1 | &2], nil)
+    end
+
+    test "makes room in the full table of blocks without rewards by dropping the ones due for a recheck", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      fill_no_reward_blocks_table(System.monotonic_time(:millisecond) - 1)
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "trace_block"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: []}]}
+      end)
+
+      assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
+
+      assert [] = BlockReward.init([], &[&1 | &2], nil)
+      assert no_reward_blocks_count() == 1
+    end
+
+    test "does not scan the full table of blocks without rewards again until the next cleanup time", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      now = System.monotonic_time(:millisecond)
+      fill_no_reward_blocks_table(now - 1)
+      :ets.insert(@no_reward_blocks_table, {:next_cleanup_at, now + :timer.minutes(1)})
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "trace_block"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: []}]}
+      end)
+
+      assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
+
+      # the rows due for a recheck are still there, so there is no room for the block
+      refute :ets.member(@no_reward_blocks_table, block_number)
+      assert no_reward_blocks_count() == @max_no_reward_blocks
+    end
+
+    test "keeps the full table of blocks without rewards bounded, but refreshes the blocks it has", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      recheck_at = System.monotonic_time(:millisecond) + :timer.minutes(1)
+      fill_no_reward_blocks_table(recheck_at)
+
+      %Block{number: known_block_number} = insert(:block, number: @max_no_reward_blocks + 1_000)
+      assert [{^known_block_number, ^recheck_at}] = :ets.lookup(@no_reward_blocks_table, known_block_number)
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn requests, _options ->
+        {:ok, Enum.map(requests, fn %{id: id, method: "trace_block"} -> %{id: id, jsonrpc: "2.0", result: []} end)}
+      end)
+
+      assert :ok = BlockReward.run([block_number, known_block_number], json_rpc_named_arguments)
+
+      # the new block does not fit, the known one gets a later recheck time
+      refute :ets.member(@no_reward_blocks_table, block_number)
+      assert no_reward_blocks_count() == @max_no_reward_blocks
+      assert [{^known_block_number, refreshed_at}] = :ets.lookup(@no_reward_blocks_table, known_block_number)
+      assert refreshed_at > recheck_at
+    end
+
+    test "does not exceed the capacity of the table of blocks without rewards when tasks run concurrently", %{
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      free_rows = 5
+
+      fill_no_reward_blocks_table(
+        System.monotonic_time(:millisecond) + :timer.minutes(1),
+        @max_no_reward_blocks - free_rows
+      )
+
+      block_numbers = Enum.map(2..41, fn number -> insert(:block, number: number).number end)
+
+      stub(EthereumJSONRPC.Mox, :json_rpc, fn requests, _options ->
+        {:ok, Enum.map(requests, fn %{id: id, method: "trace_block"} -> %{id: id, jsonrpc: "2.0", result: []} end)}
+      end)
+
+      block_numbers
+      |> Task.async_stream(&BlockReward.run([&1], json_rpc_named_arguments), max_concurrency: 40)
+      |> Enum.each(fn result -> assert {:ok, :ok} = result end)
+
+      assert no_reward_blocks_count() == @max_no_reward_blocks
+      assert [{:count, @max_no_reward_blocks}] = :ets.lookup(@no_reward_blocks_table, :count)
+      assert Enum.count(block_numbers, &:ets.member(@no_reward_blocks_table, &1)) == free_rows
+    end
+
+    test "puts off the next passes when blocks without rewards do not fit into the table", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      fill_no_reward_blocks_table(System.monotonic_time(:millisecond) + :timer.hours(1))
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, 2, fn [%{id: id, method: "trace_block"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: []}]}
+      end)
+
+      # the block does not fit, so the next pass is put off
+      assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
+      assert [] = BlockReward.init([], &[&1 | &2], nil)
+      assert [{:init_backoff, min_backoff, _put_off_until, false}] = :ets.lookup(@no_reward_blocks_table, :init_backoff)
+      assert [] = BlockReward.init([], &[&1 | &2], nil)
+
+      # the pass is made when the backoff is over
+      end_init_backoff()
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+
+      # the block does not fit again, so the next pass is put off for twice as long
+      assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
+      assert [] = BlockReward.init([], &[&1 | &2], nil)
+      double_backoff = min_backoff * 2
+
+      assert [{:init_backoff, ^double_backoff, _put_off_until, false}] =
+               :ets.lookup(@no_reward_blocks_table, :init_backoff)
+
+      # a pass that does not overflow the table ends the backoff
+      end_init_backoff()
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+      assert [] = :ets.lookup(@no_reward_blocks_table, :init_backoff)
     end
 
     test "with consensus block without reward with new address adds rewards for all addresses", %{
@@ -437,6 +662,28 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert_receive {:balance_fields, balance_fields}, 500
       assert {miner_hash_bytes, block_number} in balance_fields
     end
+  end
+
+  # Fills the table with blocks other than the ones the tests insert.
+  defp fill_no_reward_blocks_table(recheck_at, count \\ @max_no_reward_blocks) do
+    :ets.insert(@no_reward_blocks_table, Enum.map(1_001..(count + 1_000), &{&1, recheck_at}))
+    :ets.insert(@no_reward_blocks_table, {:count, count})
+  end
+
+  defp end_init_backoff do
+    [{key, interval, _put_off_until, pass_made?}] = :ets.lookup(@no_reward_blocks_table, :init_backoff)
+    :ets.insert(@no_reward_blocks_table, {key, interval, System.monotonic_time(:millisecond) - 1, pass_made?})
+  end
+
+  defp no_reward_blocks_count do
+    :ets.select_count(@no_reward_blocks_table, [{{:"$1", :_}, [{:is_integer, :"$1"}], [true]}])
+  end
+
+  defp put_last_block(last_block) do
+    config = Application.get_env(:indexer, BlockReward, [])
+    Application.put_env(:indexer, BlockReward, Keyword.put(config, :last_block, last_block))
+
+    on_exit(fn -> Application.put_env(:indexer, BlockReward, config) end)
   end
 
   defp count(schema) do

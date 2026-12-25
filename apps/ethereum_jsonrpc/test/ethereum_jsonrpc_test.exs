@@ -291,12 +291,30 @@ defmodule EthereumJSONRPCTest do
     @tag :no_geth
     test "fetches beneficiaries from variant API", %{json_rpc_named_arguments: json_rpc_named_arguments} do
       if json_rpc_named_arguments[:transport] == EthereumJSONRPC.Mox do
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id}], _ ->
+          {:ok, [%{id: id, result: []}]}
+        end)
+
+        assert EthereumJSONRPC.fetch_beneficiaries([1], json_rpc_named_arguments) ==
+                 {:ok, %FetchedBeneficiaries{params_set: MapSet.new(), errors: []}}
+      end
+    end
+
+    @tag :no_geth
+    test "reports an error for a block the node sends no response for", %{
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      if json_rpc_named_arguments[:transport] == EthereumJSONRPC.Mox do
         expect(EthereumJSONRPC.Mox, :json_rpc, fn _, _ ->
           {:ok, []}
         end)
 
         assert EthereumJSONRPC.fetch_beneficiaries([1], json_rpc_named_arguments) ==
-                 {:ok, %FetchedBeneficiaries{params_set: MapSet.new(), errors: []}}
+                 {:ok,
+                  %FetchedBeneficiaries{
+                    params_set: MapSet.new(),
+                    errors: [%{code: 404, message: "No response", data: %{block_quantity: "0x1"}}]
+                  }}
       end
     end
   end

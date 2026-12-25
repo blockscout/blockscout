@@ -816,6 +816,71 @@ defmodule Indexer.Block.FetcherTest do
 
       assert Repo.one!(select(Chain.Block.Reward, fragment("COUNT(*)"))) == 2
     end
+
+    test "does not request rewards of blocks after the configured last block", %{
+      block_fetcher: %Fetcher{json_rpc_named_arguments: json_rpc_named_arguments} = block_fetcher
+    } do
+      block_number = 7_374_455
+
+      configuration = Application.get_env(:indexer, Indexer.Fetcher.BlockReward, [])
+
+      Application.put_env(
+        :indexer,
+        Indexer.Fetcher.BlockReward,
+        Keyword.put(configuration, :last_block, block_number - 1)
+      )
+
+      on_exit(fn -> Application.put_env(:indexer, Indexer.Fetcher.BlockReward, configuration) end)
+
+      Indexer.Fetcher.Filecoin.AddressInfo.Supervisor.Case.start_supervised!(
+        json_rpc_named_arguments: json_rpc_named_arguments
+      )
+
+      if json_rpc_named_arguments[:transport] == EthereumJSONRPC.Mox do
+        # the only expected request is the one for the block: `trace_block` must not be called
+        EthereumJSONRPC.Mox
+        |> expect(:json_rpc, fn [%{id: id, method: "eth_getBlockByNumber", params: ["0x708677", true]}], _options ->
+          {:ok,
+           [
+             %{
+               id: id,
+               result: %{
+                 "author" => "0x5a0b54d5dc17e0aadc383d2db43b0a0d3e029c4c",
+                 "difficulty" => "0x6bc767dd80781",
+                 "extraData" => "0x5050594520737061726b706f6f6c2d6574682d7477",
+                 "gasLimit" => "0x7a121d",
+                 "gasUsed" => "0x79cbe9",
+                 "hash" => "0x1b6fb99af0b51af6685a191b2f7bcba684f8565629bf084c70b2530479407455",
+                 "logsBloom" => "0x" <> String.duplicate("0", 512),
+                 "miner" => "0x5a0b54d5dc17e0aadc383d2db43b0a0d3e029c4c",
+                 "mixHash" => "0xda53ae7c2b3c529783d6cdacdb90587fd70eb651c0f04253e8ff17de97844010",
+                 "nonce" => "0x0946e5f01fce12bc",
+                 "number" => "0x708677",
+                 "parentHash" => "0x62543e836e0ef7edfa9e38f26526092c4be97efdf5ba9e0f53a4b0b7d5bc930a",
+                 "receiptsRoot" => "0xa7d2b82bd8526de11736c18bd5cc8cfe2692106c4364526f3310ad56d78669c4",
+                 "sealFields" => [
+                   "0xa0da53ae7c2b3c529783d6cdacdb90587fd70eb651c0f04253e8ff17de97844010",
+                   "0x880946e5f01fce12bc"
+                 ],
+                 "sha3Uncles" => "0x483a8a21a5825ad270f358b3ea56e060bbb8b3082d9a92ec8fa17a5c7e6fc1b6",
+                 "size" => "0x544c",
+                 "stateRoot" => "0x85daa9cd528004c1609d4cb3520fd958e85983bb4183124a4a9f7137fd39c691",
+                 "timestamp" => "0x5c8bc76e",
+                 "totalDifficulty" => "0x201a42c35142ae94458",
+                 "transactions" => [],
+                 "transactionsRoot" => "0xcd6c12fa43cd4e92ad5c0bf232b30488bbcbfe273c5b4af0366fced0767d54db",
+                 "uncles" => []
+               }
+             }
+           ]}
+        end)
+      end
+
+      assert {:ok, %{errors: []}} = Fetcher.fetch_and_import_range(block_fetcher, block_number..block_number)
+
+      assert Repo.one!(select(Chain.Block, fragment("COUNT(*)"))) == 1
+      assert Repo.one!(select(Chain.Block.Reward, fragment("COUNT(*)"))) == 0
+    end
   end
 
   if @chain_identity == {:optimism, :celo} do
