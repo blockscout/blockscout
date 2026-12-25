@@ -143,15 +143,27 @@ defmodule Indexer.Transform.AddressTokenBalancesTest do
         token: %{type: "ERC-1155"}
       }
 
+      other_token_types = ["ERC-20", "ERC-404"]
+
+      other_token_transfers_params =
+        for type <- other_token_types, do: Map.merge(token_transfer_params, %{token_ids: nil, token: %{type: type}})
+
       params_set =
         AddressTokenBalances.params_set(%{
-          token_transfers_params: [
-            Map.put(token_transfer_params, :token_ids, nil),
-            Map.put(token_transfer_params, :token_ids, [])
-          ]
+          token_transfers_params:
+            other_token_transfers_params ++
+              [
+                Map.put(token_transfer_params, :token_ids, nil),
+                Map.put(token_transfer_params, :token_ids, [])
+              ]
         })
 
-      assert params_set == MapSet.new()
+      assert MapSet.new(params_set, &{&1.token_type, &1.address_hash}) ==
+               MapSet.new(
+                 for type <- other_token_types,
+                     address_hash <- [token_transfer_params.from_address_hash, token_transfer_params.to_address_hash],
+                     do: {type, address_hash}
+               )
     end
   end
 end

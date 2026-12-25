@@ -401,14 +401,18 @@ defmodule Explorer.Chain.Address.CurrentTokenBalanceTest do
       on_exit(fn -> BackgroundMigrations.set_ctb_token_type_finished(initial_ctb_token_type_finished) end)
 
       token = insert(:token, type: "ERC-1155")
-      %CurrentTokenBalance{id: id} = insert_unfetched_balance(token, 1)
+      with_token_id = insert_unfetched_balance(token, 1)
       insert_unfetched_balance(token, nil)
+
+      fungible = for type <- ["ERC-20", "ERC-404"], do: insert_unfetched_balance(insert(:token, type: type), nil)
 
       for ctb_token_type_finished <- [true, false] do
         BackgroundMigrations.set_ctb_token_type_finished(ctb_token_type_finished)
 
-        assert {:ok, [%CurrentTokenBalance{id: ^id}]} =
-                 CurrentTokenBalance.stream_unfetched_current_token_balances([], &[&1 | &2])
+        {:ok, balances} = CurrentTokenBalance.stream_unfetched_current_token_balances([], &[&1 | &2])
+
+        assert balances |> Enum.map(& &1.id) |> Enum.sort() ==
+                 [with_token_id | fungible] |> Enum.map(& &1.id) |> Enum.sort()
       end
     end
   end
