@@ -914,7 +914,8 @@ defmodule Explorer.Chain.SmartContract do
     If the contract is inserted concurrently by another verification, the insert fails on
     the unique address constraint and the contract is updated instead.
 
-    On success, pending verification statuses of the address are marked as passed.
+    When the contract ends up verified with a full match, pending verification statuses of
+    the address are marked as passed.
 
     ## Parameters
     - `address_hash`: The hash of the address for the smart contract.
@@ -947,11 +948,12 @@ defmodule Explorer.Chain.SmartContract do
           update_existing_smart_contract(smart_contract, address_hash, attrs, verification_with_files?)
       end
 
-    with {:ok, _} <- result do
-      # The contract is now verified through some path. Reconcile any verification-status
-      # rows for this address that were left pending (e.g. an RPC worker that raised before
-      # updating the status, or verification that completed via a path which does not write
-      # the status table). See Explorer.Chain.SmartContract.VerificationStatus.
+    with {:ok, %__MODULE__{partially_verified: partially_verified}} when partially_verified != true <- result do
+      # The contract is now verified with a full match through some path, so it can't be
+      # re-verified. Reconcile any verification-status rows for this address that are
+      # pending (e.g. verification completed via a path which does not write the status
+      # table). A partial match doesn't resolve other attempts: they may still get a full
+      # match or fail. See Explorer.Chain.SmartContract.VerificationStatus.
       VerificationStatus.set_pending_statuses_to_passed(address_hash)
     end
 
