@@ -3,9 +3,11 @@ defmodule Explorer.Chain.SmartContractTest do
   use Explorer.DataCase, async: false
 
   import ExUnit.CaptureLog
+  import Mock
   import Mox
   alias Explorer.Chain.{Address, SmartContract, SmartContractAdditionalSource}
   alias Explorer.Chain.SmartContract.VerificationStatus
+  alias Explorer.SmartContract.Helper
 
   doctest Explorer.Chain.SmartContract
 
@@ -211,6 +213,81 @@ defmodule Explorer.Chain.SmartContractTest do
       assert {:error, _} = SmartContract.create_or_update_smart_contract(address.hash, attrs, false)
 
       assert Repo.get_by(VerificationStatus, uid: "pending-uid").status == 0
+    end
+
+    test "updates the contract when a concurrent verification creates it after the lookup", %{
+      valid_attrs: valid_attrs,
+      address: address
+    } do
+      test_pid = self()
+
+      # Simulates the lost race: the competing row appears after the existence
+      # check of `create_or_update_smart_contract/3`, right before its insert.
+      add_contract_code_md5 = fn attrs ->
+        unless Process.get(:competing_contract_inserted) do
+          Process.put(:competing_contract_inserted, true)
+
+          insert(:smart_contract,
+            address_hash: address.hash,
+            name: "Competitor",
+            partially_verified: true,
+            contract_code_md5: "123"
+          )
+
+          send(test_pid, :competing_contract_inserted)
+        end
+
+        :meck.passthrough([attrs])
+      end
+
+      with_mock Helper, [:passthrough], add_contract_code_md5: add_contract_code_md5 do
+        log =
+          capture_log(fn ->
+            assert {:ok, %SmartContract{name: "SimpleStorage", partially_verified: false}} =
+                     SmartContract.create_or_update_smart_contract(address.hash, valid_attrs, false)
+          end)
+
+        assert log =~ "was created concurrently"
+      end
+
+      assert_received :competing_contract_inserted
+
+      assert [%SmartContract{name: "SimpleStorage", partially_verified: false}] =
+               Repo.all(from(sc in SmartContract, where: sc.address_hash == ^address.hash))
+    end
+
+    test "keeps a concurrently created full match when the losing verification is a partial match", %{
+      valid_attrs: valid_attrs,
+      address: address
+    } do
+      add_contract_code_md5 = fn attrs ->
+        unless Process.get(:competing_contract_inserted) do
+          Process.put(:competing_contract_inserted, true)
+
+          insert(:smart_contract,
+            address_hash: address.hash,
+            name: "Competitor",
+            partially_verified: false,
+            contract_code_md5: "123"
+          )
+        end
+
+        :meck.passthrough([attrs])
+      end
+
+      attrs = %{valid_attrs | partially_verified: true}
+
+      with_mock Helper, [:passthrough], add_contract_code_md5: add_contract_code_md5 do
+        capture_log(fn ->
+          assert {:error, %Ecto.Changeset{errors: errors}} =
+                   SmartContract.create_or_update_smart_contract(address.hash, attrs, false)
+
+          assert Keyword.has_key?(errors, :partially_verified)
+        end)
+      end
+
+      assert %SmartContract{name: "Competitor", partially_verified: false} =
+               Repo.get_by(SmartContract, address_hash: address.hash)
     end
   end
 

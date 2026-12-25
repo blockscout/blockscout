@@ -931,30 +931,15 @@ defmodule Explorer.Chain.SmartContract do
           boolean()
         ) :: {:error, Ecto.Changeset.t() | String.t()} | {:ok, Explorer.Chain.SmartContract.t()}
   def create_or_update_smart_contract(address_hash, attrs, verification_with_files?) do
-    smart_contract =
-      address_hash
-      |> address_hash_to_smart_contract(api?: true)
-
+    # The lookup goes to the primary database: a lagging replica could report an
+    # already verified contract as missing.
     result =
-      cond do
-        is_nil(smart_contract) ->
-          create_smart_contract(attrs, attrs.external_libraries, attrs.secondary_sources)
+      case address_hash_to_smart_contract(address_hash) do
+        nil ->
+          create_smart_contract_or_update_on_conflict(address_hash, attrs, verification_with_files?)
 
-        smart_contract.partially_verified && attrs.partially_verified &&
-            Application.get_env(:block_scout_web, :contract)[:partial_reverification_disabled] ->
-          changeset =
-            invalid_contract_changeset(
-              %SmartContract{address_hash: address_hash},
-              Helper.add_contract_code_md5(attrs),
-              "Cannot update partially verified smart contract with another partially verified contract",
-              nil,
-              verification_with_files?
-            )
-
-          {:error, %{changeset | action: :insert}}
-
-        true ->
-          update_smart_contract(attrs, attrs.external_libraries, attrs.secondary_sources)
+        smart_contract ->
+          update_existing_smart_contract(smart_contract, address_hash, attrs, verification_with_files?)
       end
 
     with {:ok, _} <- result do
@@ -967,6 +952,60 @@ defmodule Explorer.Chain.SmartContract do
 
     result
   end
+
+  # Creates the smart contract, falling back to the update path when a concurrent
+  # verification of the same address has inserted the row between the caller's
+  # lookup and this insert (the lookup is not covered by the insert transaction).
+  @spec create_smart_contract_or_update_on_conflict(binary() | Hash.t(), map(), boolean()) ::
+          {:ok, __MODULE__.t()} | {:error, Ecto.Changeset.t() | String.t()}
+  defp create_smart_contract_or_update_on_conflict(address_hash, attrs, verification_with_files?) do
+    with {:error, %Changeset{} = changeset} = error <-
+           create_smart_contract(attrs, attrs.external_libraries, attrs.secondary_sources),
+         true <- address_hash_taken?(changeset) || error,
+         %__MODULE__{} = smart_contract <- address_hash_to_smart_contract(address_hash) || error do
+      Logger.info(fn ->
+        [
+          "Smart contract for ",
+          to_string(address_hash),
+          " was created concurrently, updating it instead"
+        ]
+      end)
+
+      update_existing_smart_contract(smart_contract, address_hash, attrs, verification_with_files?)
+    end
+  end
+
+  @spec update_existing_smart_contract(__MODULE__.t(), binary() | Hash.t(), map(), boolean()) ::
+          {:ok, __MODULE__.t()} | {:error, Ecto.Changeset.t()}
+  defp update_existing_smart_contract(smart_contract, address_hash, attrs, verification_with_files?) do
+    if smart_contract.partially_verified && attrs.partially_verified &&
+         Application.get_env(:block_scout_web, :contract)[:partial_reverification_disabled] do
+      changeset =
+        invalid_contract_changeset(
+          %SmartContract{address_hash: address_hash},
+          Helper.add_contract_code_md5(attrs),
+          "Cannot update partially verified smart contract with another partially verified contract",
+          nil,
+          verification_with_files?
+        )
+
+      {:error, %{changeset | action: :insert}}
+    else
+      update_smart_contract(attrs, attrs.external_libraries, attrs.secondary_sources)
+    end
+  end
+
+  # Checks whether the changeset of a smart contract failed on the unique
+  # constraint of `address_hash`.
+  @spec address_hash_taken?(Ecto.Changeset.t()) :: boolean()
+  defp address_hash_taken?(%Changeset{data: %__MODULE__{}, errors: errors}) do
+    Enum.any?(errors, fn
+      {:address_hash, {_message, opts}} -> opts[:constraint] == :unique
+      _ -> false
+    end)
+  end
+
+  defp address_hash_taken?(_changeset), do: false
 
   @doc """
     Inserts a new smart contract and associated data into the database.
