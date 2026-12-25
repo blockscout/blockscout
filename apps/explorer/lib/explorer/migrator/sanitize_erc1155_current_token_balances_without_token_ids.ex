@@ -23,9 +23,8 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
 
   alias Ecto.Multi
   alias Explorer.Chain.Address.CurrentTokenBalance
-  alias Explorer.Chain.Cache.BlockNumber
-  alias Explorer.Chain.Cache.Counters.{Consolidation, TokenCounters, TokenCountersConsolidator}
-  alias Explorer.Chain.{Import, Token}
+  alias Explorer.Chain.Cache.Counters.TokenCountersConsolidator
+  alias Explorer.Chain.{Hash, Import}
   alias Explorer.Chain.Import.Runner.Address.CurrentTokenBalances
   alias Explorer.Chain.Import.Runner.Tokens
   alias Explorer.MicroserviceInterfaces.MultichainSearch
@@ -33,9 +32,7 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
   alias Explorer.Repo
 
   @migration_name "sanitize_erc_1155_current_token_balances_without_token_ids"
-  @recount_batch_size 50
-  # extra passes recounting the tokens whose recount failed on a previous pass
-  @max_recount_retry_passes 3
+  @tokens_to_recount_key "tokens_to_recount"
 
   @impl FillingMigration
   def migration_name, do: @migration_name
@@ -57,7 +54,11 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
   def last_unprocessed_identifiers(%{"page" => page, "max_page" => max_page} = state) do
     next_page = min(page + batch_size(), max_page)
 
-    {[{page, next_page}], Map.put(state, "page", next_page)}
+    # `update_batch/1` saves the tokens to recount by itself, so the ones loaded
+    # with the state after a restart must not overwrite them
+    new_state = state |> Map.delete(@tokens_to_recount_key) |> Map.put("page", next_page)
+
+    {[{page, next_page}], new_state}
   end
 
   def last_unprocessed_identifiers(state) do
@@ -66,57 +67,32 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
 
   @impl FillingMigration
   def update_batch([{from_page, to_page}]) do
-    {:ok, %{reset_token_counters: reset_token_hashes}} =
+    {:ok, _} =
       Multi.new()
       |> Multi.run(:deleted, fn repo, _ -> delete_balances(repo, from_page, to_page) end)
-      # both the holder counts update and the counters reset lock the tokens of
-      # the deleted positive balances, so the tokens are locked here at once
-      |> Multi.run(:tokens, fn repo, %{deleted: deleted} ->
-        deleted
-        |> positive_balances()
-        |> Enum.map(& &1.token_contract_address_hash)
-        |> Enum.uniq()
-        |> lock_tokens(repo)
-      end)
       |> Multi.run(:holder_counts, fn repo, %{deleted: deleted} ->
         deltas = CurrentTokenBalances.token_holder_count_deltas(repo, %{deleted: deleted, inserted: []}, :infinity)
         Tokens.update_holder_counts_with_deltas(repo, deltas, %{timeout: :infinity, timestamps: Import.timestamps()})
       end)
-      |> Multi.run(:reset_token_counters, fn repo, %{tokens: token_hashes} ->
-        {:ok, reset_token_counters(repo, token_hashes)}
-      end)
+      |> Multi.run(:tokens_to_recount, fn _repo, %{deleted: deleted} -> save_tokens_to_recount(deleted) end)
       |> Multi.run(:multichain_search, fn _repo, %{deleted: deleted} ->
         {:ok, send_zero_balances_to_multichain_search(deleted)}
       end)
       |> Repo.transaction(timeout: :infinity)
-
-    # the consolidator could take the markers set in the transaction before the
-    # commit, when the counters weren't reset yet, so they are set again
-    mark_tokens_dirty(reset_token_hashes)
-    TokenCounters.invalidate(reset_token_hashes)
 
     # the scanned pages are the processed elements, so the timeout between
     # batches applies to the ranges without such balances as well
     to_page - from_page
   end
 
-  # The markers of the tokens with reset counters are kept in memory only, so
-  # a restart loses them, and a token without new transfers or reads would keep
-  # its counters reset. Such tokens are recounted here: the migration isn't
-  # completed before it finishes, so after a restart it runs again. The reset
-  # updates the tokens, so the ones not updated since the migration started are
-  # left to `Explorer.Migrator.BackfillTokenCounters`.
   @impl FillingMigration
   def on_finish do
-    %MigrationStatus{inserted_at: started_at} = MigrationStatus.fetch(@migration_name)
-
-    from(token in Token,
-      where: token.type == "ERC-1155" and is_nil(token.counters_updated_at),
-      where: token.updated_at >= ^started_at,
-      select: token.contract_address_hash
-    )
-    |> Repo.all(timeout: :infinity)
-    |> recount_tokens(@max_recount_retry_passes)
+    tokens_to_recount()
+    |> Enum.map(fn token_hash_string ->
+      {:ok, token_hash} = Hash.Address.cast(token_hash_string)
+      token_hash
+    end)
+    |> TokenCountersConsolidator.recount_holders()
   end
 
   @impl FillingMigration
@@ -182,51 +158,30 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
     end
   end
 
-  defp lock_tokens([], _repo), do: {:ok, []}
-
-  defp lock_tokens(token_hashes, repo) do
-    {:ok, token_hashes |> Token.lock_query() |> repo.all(timeout: :infinity)}
-  end
-
   # The holder count deltas are computed from the balances each transaction
   # sees, so a balance of the same address and token imported concurrently can
-  # make both transactions miss each other's change. The holder counts of the
-  # affected tokens are therefore recounted by the token counters consolidation,
-  # which is safe against concurrent updates. The counters are reset in the
-  # deletion transaction, so a restart can't lose the recount.
-  defp reset_token_counters(repo, token_hashes) do
-    token_hashes
-    |> Map.new(&{&1.bytes, 0})
-    |> TokenCountersConsolidator.reset_covered_watermarks(repo)
+  # make both transactions miss each other's change. The holders of the affected
+  # tokens are therefore recounted when the scan ends. The tokens are saved in
+  # the deletion transaction, so a restart can't lose them.
+  defp save_tokens_to_recount(deleted) do
+    case positive_balances(deleted) do
+      [] ->
+        {:ok, nil}
+
+      balances ->
+        token_hashes = Enum.map(balances, &to_string(&1.token_contract_address_hash))
+
+        MigrationStatus.update_meta(@migration_name, %{
+          @tokens_to_recount_key => Enum.uniq(tokens_to_recount() ++ token_hashes)
+        })
+    end
   end
 
-  defp recount_tokens([], _retry_passes), do: :ok
-
-  # a token whose recount keeps failing is left to the consolidator, so that it
-  # doesn't keep the migration unfinished
-  defp recount_tokens(token_hashes, retry_passes) when retry_passes < 0 do
-    token_hashes |> Enum.map(& &1.bytes) |> mark_tokens_dirty()
-  end
-
-  defp recount_tokens(token_hashes, retry_passes) do
-    safe_block = Consolidation.await_safe_block("#{@migration_name} migration")
-
-    token_hashes
-    |> Enum.chunk_every(@recount_batch_size)
-    |> Enum.each(&TokenCountersConsolidator.consolidate_tokens(&1, safe_block))
-
-    # the consolidation logs and skips a token whose recount failed, so it keeps
-    # its counters reset and is recounted in the next pass
-    from(token in Token,
-      where: token.contract_address_hash in ^token_hashes and is_nil(token.counters_updated_at),
-      select: token.contract_address_hash
-    )
-    |> Repo.all(timeout: :infinity)
-    |> recount_tokens(retry_passes - 1)
-  end
-
-  defp mark_tokens_dirty(token_hash_bytes) do
-    TokenCounters.mark_dirty(Enum.map(token_hash_bytes, &{&1, BlockNumber.get_max()}))
+  defp tokens_to_recount do
+    case MigrationStatus.fetch(@migration_name) do
+      %MigrationStatus{meta: %{@tokens_to_recount_key => token_hashes}} -> token_hashes
+      _ -> []
+    end
   end
 
   defp positive_balances(balances) do
