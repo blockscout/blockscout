@@ -77,9 +77,11 @@ defmodule EthereumJSONRPC.FetchedBeneficiaries do
     }
   """
   def from_responses(responses, id_to_params) when is_list(responses) and is_map(id_to_params) do
-    responses
-    |> EthereumJSONRPC.sanitize_responses(id_to_params)
+    sanitized_responses = EthereumJSONRPC.sanitize_responses(responses, id_to_params)
+
+    sanitized_responses
     |> Enum.map(&response_to_params_set(&1, id_to_params))
+    |> Kernel.++(missing_responses_to_errors(sanitized_responses, id_to_params))
     |> Enum.reduce(
       %EthereumJSONRPC.FetchedBeneficiaries{},
       fn
@@ -90,6 +92,18 @@ defmodule EthereumJSONRPC.FetchedBeneficiaries do
           %EthereumJSONRPC.FetchedBeneficiaries{acc | errors: [reason | errors]}
       end
     )
+  end
+
+  # A node may leave a request of the batch without a response. Such a block must not look like the one without
+  # rewards, so an error is reported for it. No request is sent for the genesis block, so it is not expected here.
+  defp missing_responses_to_errors(responses, id_to_params) do
+    answered_ids = MapSet.new(responses, & &1.id)
+
+    for %{id: id} <- requests(id_to_params), not MapSet.member?(answered_ids, id) do
+      %{block_quantity: block_quantity} = Map.fetch!(id_to_params, id)
+
+      {:error, %{code: 404, message: "No response", data: %{block_quantity: block_quantity}}}
+    end
   end
 
   @doc """

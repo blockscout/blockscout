@@ -268,6 +268,33 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
     end
 
+    test "does not remember a block, for which the node returns no response", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{method: "trace_block"}], _options -> {:ok, []} end)
+
+      assert {:retry, [^block_number]} = BlockReward.run([block_number], json_rpc_named_arguments)
+
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+    end
+
+    test "remembers the genesis block, for which no request is sent", %{
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      insert(:block, number: 0)
+
+      stub(EthereumJSONRPC.Mox, :json_rpc, fn [], _options -> {:ok, []} end)
+
+      assert :ok = BlockReward.run([0], json_rpc_named_arguments)
+
+      assert [1] = BlockReward.init([], &[&1 | &2], nil)
+    end
+
     test "with consensus block without reward with new address adds rewards for all addresses", %{
       block: %Block{
         hash: block_hash,
