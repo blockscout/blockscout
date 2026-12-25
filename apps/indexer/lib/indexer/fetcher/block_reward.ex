@@ -29,6 +29,14 @@ defmodule Indexer.Fetcher.BlockReward do
   @default_max_batch_size 10
   @default_max_concurrency 4
 
+  # Blocks for which the node answered without any reward (e.g. the genesis block). Such a block never gets a
+  # `block_rewards` row, so `init/3` would stream it on every pass and, as the queue is never empty at the end of the
+  # pass, `Indexer.BufferedTask` would start the next pass (a scan of all the blocks) right after the previous one.
+  @no_reward_blocks_table :block_reward_fetcher_no_reward_blocks
+  # An answer without rewards is trusted only for a while, as the node may have answered before it had the traces.
+  @no_reward_recheck_interval :timer.hours(1)
+  @max_no_reward_blocks 100_000
+
   @doc """
   Asynchronously fetches block rewards for each `t:Explorer.Chain.Explorer.block_number/0`` in `block_numbers`.
   """
@@ -37,23 +45,29 @@ defmodule Indexer.Fetcher.BlockReward do
     if BlockRewardSupervisor.disabled?() do
       :ok
     else
-      case within_last_block(block_numbers) do
+      case Enum.filter(block_numbers, &fetchable?/1) do
         [] -> :ok
         numbers -> BufferedTask.buffer(__MODULE__, numbers, realtime?)
       end
     end
   end
 
-  # Block rewards only exist up to a chain-specific block (e.g. the Merge on Ethereum mainnet);
-  # INDEXER_BLOCK_REWARD_LAST_BLOCK skips fetching them for later blocks.
-  defp last_block, do: Application.get_env(:indexer, __MODULE__)[:last_block]
+  @doc """
+  Checks whether block rewards have to be fetched for the block with the given number.
 
-  defp within_last_block(block_numbers) do
+  Block rewards only exist up to a chain-specific block (e.g. the Merge on Ethereum mainnet). When
+  `INDEXER_BLOCK_REWARD_LAST_BLOCK` is set, rewards of later blocks are fetched neither by this fetcher nor on block
+  import.
+  """
+  @spec fetchable?(Block.block_number()) :: boolean()
+  def fetchable?(block_number) when is_integer(block_number) do
     case last_block() do
-      nil -> block_numbers
-      last -> Enum.filter(block_numbers, &(&1 <= last))
+      nil -> true
+      last_block -> block_number <= last_block
     end
   end
+
+  defp last_block, do: Application.get_env(:indexer, __MODULE__)[:last_block]
 
   @doc false
   # credo:disable-for-next-line Credo.Check.Design.DuplicatedCode
@@ -71,6 +85,9 @@ defmodule Indexer.Fetcher.BlockReward do
       |> Keyword.merge(mergeable_init_options)
       |> Keyword.put(:state, state)
 
+    # Called by `Indexer.Fetcher.BlockReward.Supervisor`, so the table lives as long as the supervisor does.
+    create_no_reward_blocks_table()
+
     Supervisor.child_spec({BufferedTask, [{__MODULE__, merged_init_options}, gen_server_options]}, id: __MODULE__)
   end
 
@@ -80,7 +97,7 @@ defmodule Indexer.Fetcher.BlockReward do
       Block.stream_blocks_without_rewards(
         initial,
         fn %{number: number}, acc ->
-          reducer.(number, acc)
+          if no_reward_block?(number), do: acc, else: reducer.(number, acc)
         end,
         false,
         last_block()
@@ -109,6 +126,8 @@ defmodule Indexer.Fetcher.BlockReward do
     |> EthereumJSONRPC.fetch_beneficiaries(json_rpc_named_arguments)
     |> case do
       {:ok, fetched_beneficiaries} ->
+        remember_no_reward_blocks(fetched_beneficiaries, consensus_numbers)
+
         run_fetched_beneficiaries(fetched_beneficiaries, hash_string_by_number)
 
       :ignore ->
@@ -343,6 +362,45 @@ defmodule Indexer.Fetcher.BlockReward do
   defp fetched_beneficiary_error_to_iodata(%{code: code, message: message, data: %{block_quantity: block_quantity}})
        when is_integer(code) and is_binary(message) and is_binary(block_quantity) do
     ["@", block_quantity |> quantity_to_integer() |> to_string(), ": (", to_string(code), ") ", message, ?\n]
+  end
+
+  defp create_no_reward_blocks_table do
+    if :ets.whereis(@no_reward_blocks_table) == :undefined do
+      :ets.new(@no_reward_blocks_table, [:set, :named_table, :public, read_concurrency: true])
+    end
+
+    :ok
+  end
+
+  defp no_reward_block?(number) do
+    case :ets.lookup(@no_reward_blocks_table, number) do
+      [{^number, recheck_at}] -> System.monotonic_time(:millisecond) < recheck_at
+      [] -> false
+    end
+  rescue
+    # the table does not exist when the fetcher is not started by its supervisor
+    ArgumentError -> false
+  end
+
+  # Remembers the blocks, for which the node answered with neither a reward nor an error.
+  defp remember_no_reward_blocks(%FetchedBeneficiaries{params_set: params_set, errors: errors}, numbers) do
+    answered_numbers = MapSet.new(params_set, & &1.block_number)
+    failed_numbers = errors |> fetched_beneficiaries_errors_to_entries() |> MapSet.new()
+    recheck_at = System.monotonic_time(:millisecond) + @no_reward_recheck_interval
+
+    entries =
+      for number <- numbers,
+          not MapSet.member?(answered_numbers, number),
+          not MapSet.member?(failed_numbers, number),
+          do: {number, recheck_at}
+
+    if entries != [] and :ets.info(@no_reward_blocks_table, :size) < @max_no_reward_blocks do
+      :ets.insert(@no_reward_blocks_table, entries)
+    end
+
+    :ok
+  rescue
+    ArgumentError -> :ok
   end
 
   defp defaults do

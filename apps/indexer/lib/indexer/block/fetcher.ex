@@ -807,9 +807,11 @@ defmodule Indexer.Block.Fetcher do
   end
 
   defp fetch_beneficiaries(blocks, all_transactions, json_rpc_named_arguments) do
-    case Application.get_env(:indexer, :fetch_rewards_way) do
-      "manual" -> fetch_beneficiaries_manual(blocks, all_transactions)
-      _ -> fetch_beneficiaries_by_trace_block(blocks, json_rpc_named_arguments)
+    # blocks after `INDEXER_BLOCK_REWARD_LAST_BLOCK` have no rewards, so nothing is requested or calculated for them
+    case {Enum.filter(blocks, &BlockReward.fetchable?(&1.number)), Application.get_env(:indexer, :fetch_rewards_way)} do
+      {[], _} -> %FetchedBeneficiaries{}
+      {rewarded_blocks, "manual"} -> fetch_beneficiaries_manual(rewarded_blocks, all_transactions)
+      {rewarded_blocks, _} -> fetch_beneficiaries_by_trace_block(rewarded_blocks, json_rpc_named_arguments)
     end
   end
 

@@ -175,6 +175,24 @@ defmodule ConfigHelper do
   end
 
   @doc """
+  Parses a non-negative integer from the env var. Returns `nil` when the env var is unset or blank.
+  Surrounding whitespace is ignored.
+
+  Unlike `parse_integer_or_nil_env_var/1`, raises when the env var is set to anything else, so that a mistyped value
+  is not silently treated as an unset one.
+  """
+  @spec parse_integer_or_nil_env_var!(String.t()) :: non_neg_integer() | nil
+  def parse_integer_or_nil_env_var!(env_var) do
+    raw_value = env_var |> System.get_env("") |> String.trim()
+
+    case {raw_value, Integer.parse(raw_value)} do
+      {"", _} -> nil
+      {_, {integer, ""}} when integer >= 0 -> integer
+      _ -> raise "#{env_var} must be a non-negative integer, got: #{raw_value}"
+    end
+  end
+
+  @doc """
   Parses a time value (e.g. `10s`, `5m`, `1h`) from the env var into milliseconds.
 
   Options:

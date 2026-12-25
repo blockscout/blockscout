@@ -234,6 +234,40 @@ defmodule Indexer.Fetcher.BlockRewardTest do
       assert_receive {:balance_fields, [{^miner_hash_bytes, ^block_number}]}, 500
     end
 
+    test "remembers a block, for which the node returns no rewards, so that init/3 skips it", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      # creates the table of blocks without rewards, as the fetcher's supervisor does
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "trace_block"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: []}]}
+      end)
+
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+
+      assert :ok = BlockReward.run([block_number], json_rpc_named_arguments)
+
+      assert count(Chain.Block.Reward) == 0
+      assert [] = BlockReward.init([], &[&1 | &2], nil)
+    end
+
+    test "does not remember a block, for which the node returns an error", %{
+      block: %Block{number: block_number},
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      BlockReward.child_spec([[json_rpc_named_arguments: json_rpc_named_arguments], []])
+
+      expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, method: "trace_block"}], _options ->
+        {:ok, [%{id: id, jsonrpc: "2.0", error: %{code: -32000, message: "unavailable"}}]}
+      end)
+
+      assert {:retry, [^block_number]} = BlockReward.run([block_number], json_rpc_named_arguments)
+
+      assert [^block_number] = BlockReward.init([], &[&1 | &2], nil)
+    end
+
     test "with consensus block without reward with new address adds rewards for all addresses", %{
       block: %Block{
         hash: block_hash,
