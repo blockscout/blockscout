@@ -32,6 +32,32 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwnersTest do
       assert_owner(token_address, 2, actual_transfer)
     end
 
+    test "moves outdated owners to the latest of several newer transfers" do
+      token_address = insert_token("ERC-721")
+
+      old_transfer = insert_transfer(token_address, 1)
+      insert_transfer(token_address, 1)
+      newer_transfer = insert_transfer(token_address, 1)
+      latest_transfer = insert_next_transfer_in_block(token_address, 1, newer_transfer)
+      insert_instance(token_address, 1, old_transfer)
+
+      run_migration()
+
+      assert_owner(token_address, 1, latest_transfer)
+    end
+
+    test "moves outdated owners to a later transfer of the same block" do
+      token_address = insert_token("ERC-721")
+
+      old_transfer = insert_transfer(token_address, 1)
+      latest_transfer = insert_next_transfer_in_block(token_address, 1, old_transfer)
+      insert_instance(token_address, 1, old_transfer)
+
+      run_migration()
+
+      assert_owner(token_address, 1, latest_transfer)
+    end
+
     test "fills not set owners" do
       token_address = insert_token("ERC-721")
 
@@ -134,6 +160,19 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwnersTest do
       assert_owner(token_address, 1, processed_transfer)
       assert_owner(token_address, 2, latest_transfer)
     end
+
+    test "continues from a token id of the maximum size" do
+      token_address = insert_token("ERC-721")
+      max_token_id = 2 ** 256 - 1
+
+      old_transfer = insert_transfer(token_address, max_token_id)
+      latest_transfer = insert_transfer(token_address, max_token_id)
+      insert_instance(token_address, max_token_id, old_transfer)
+
+      run_migration()
+
+      assert_owner(token_address, max_token_id, latest_transfer)
+    end
   end
 
   defp insert_token(type) do
@@ -159,6 +198,15 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwnersTest do
         ],
         params
       )
+    )
+  end
+
+  defp insert_next_transfer_in_block(token_address, token_id, transfer) do
+    insert_transfer(token_address, token_id,
+      transaction: transfer.transaction,
+      block: transfer.block,
+      block_number: transfer.block_number,
+      log_index: transfer.log_index + 1
     )
   end
 

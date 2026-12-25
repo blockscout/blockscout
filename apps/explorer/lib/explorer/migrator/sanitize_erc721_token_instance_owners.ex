@@ -17,8 +17,8 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
   alias Explorer.Chain.{Block, Hash, Import, Token, TokenTransfer}
   alias Explorer.Chain.Import.Runner.TokenInstances
   alias Explorer.Chain.Token.Instance
+  alias Explorer.{Helper, Repo}
   alias Explorer.Migrator.{FillingMigration, TokenTransferBlockConsensus}
-  alias Explorer.Repo
 
   @migration_name "sanitize_erc_721_token_instance_owners"
 
@@ -30,11 +30,23 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
 
   @impl FillingMigration
   def unprocessed_data_query(state) do
+    # `OFFSET 0` keeps the token a lookup by the instance: a plain join can be
+    # planned to read all the tokens before the saved position or to sort all the
+    # instances after it, and that would be repeated for every batch
+    token_query =
+      from(
+        token in Token,
+        where: token.contract_address_hash == parent_as(:instance).token_contract_address_hash,
+        where: token.type == "ERC-721",
+        offset: 0,
+        select: %{type: token.type}
+      )
+
     from(
       instance in Instance,
-      join: token in Token,
-      on: token.contract_address_hash == instance.token_contract_address_hash,
-      where: token.type == "ERC-721",
+      as: :instance,
+      inner_lateral_join: token in subquery(token_query),
+      on: true,
       where: ^after_last_processed(state),
       order_by: [asc: instance.token_contract_address_hash, asc: instance.token_id],
       select: {instance.token_contract_address_hash, instance.token_id}
@@ -113,7 +125,7 @@ defmodule Explorer.Migrator.SanitizeErc721TokenInstanceOwners do
         instance.token_contract_address_hash,
         instance.token_id,
         type(^token_contract_address_hash, Hash.Address),
-        type(^Decimal.new(token_id), :decimal)
+        type(^Helper.string_to_decimal!(token_id), :decimal)
       )
     )
   end
