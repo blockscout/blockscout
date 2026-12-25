@@ -1432,6 +1432,12 @@ defmodule Explorer.SmartContract.Solidity.VerifierTest do
       assert parse_constructor_arguments(["int256[]"], @constructor_literal <> arguments) == arguments
     end
 
+    test "supports arguments containing the metadata of the contract" do
+      arguments = encode_arguments([Base.decode16!("6080604052" <> @metadata, case: :lower)], [:bytes])
+
+      assert parse_constructor_arguments(["bytes"], arguments) == arguments
+    end
+
     test "doesn't take an encoding nested in non-canonically encoded arguments" do
       nested = abi_word(32) <> abi_word(0)
       # 65 bytes of data with non-zero padding

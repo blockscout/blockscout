@@ -694,8 +694,9 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
 
     with true <- has_constructor_with_params?(abi),
          false <- is_nil(creation_transaction_input) || deployed_bytecode == "0x",
-         {meta, meta_length} <- extract_meta_from_deployed_bytecode(deployed_bytecode),
-         [_bytecode, data_after_meta] <- String.split(creation_transaction_input, meta <> meta_length),
+         {meta, meta_length} when meta != "" <- extract_meta_from_deployed_bytecode(deployed_bytecode),
+         # the arguments may contain the metadata as well, so only the first occurrence is considered
+         [_bytecode, data_after_meta] <- String.split(creation_transaction_input, meta <> meta_length, parts: 2),
          {:ok, data_after_meta} <- Base.decode16(data_after_meta, case: :mixed),
          constructor_args when is_binary(constructor_args) <-
            find_trailing_constructor_arguments(data_after_meta, constructor_input_types(abi)) do
