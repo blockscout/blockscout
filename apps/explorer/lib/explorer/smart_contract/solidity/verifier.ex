@@ -19,7 +19,7 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
 
   import Explorer.Helper, only: [parse_boolean: 1]
 
-  alias ABI.{FunctionSelector, TypeDecoder}
+  alias ABI.{FunctionSelector, TypeDecoder, TypeEncoder}
   alias Explorer.Chain
   alias Explorer.Chain.{Data, Hash, SmartContract}
   alias Explorer.SmartContract.RustVerifierInterface
@@ -30,6 +30,9 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
   @bytecode_hash_options ["default", "none", "bzzr1"]
 
   @optimization_runs 200
+
+  # Values in the ABI encoding occupy at least one 32-byte word
+  @min_abi_size 32
 
   def evaluate_authenticity(_, %{"contract_source_code" => ""}),
     do: {:error, :contract_source_code}
@@ -468,9 +471,7 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
   defp replace_last_occurrence(where, _), do: where
 
   defp parse_constructor_and_return_check_function(abi) do
-    constructor_abi = Enum.find(abi, fn el -> el["type"] == "constructor" && el["inputs"] != [] end)
-
-    input_types = Enum.map(constructor_abi["inputs"], &FunctionSelector.parse_specification_type/1)
+    input_types = constructor_input_types(abi)
 
     fn assumed_arguments ->
       try do
@@ -486,6 +487,119 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
       end
     end
   end
+
+  defp constructor_input_types(abi) do
+    constructor_abi = Enum.find(abi, fn el -> el["type"] == "constructor" && el["inputs"] != [] end)
+
+    Enum.map(constructor_abi["inputs"], &FunctionSelector.parse_specification_type/1)
+  end
+
+  # Constructor arguments are always the last part of the init code, but they may be preceded by arbitrary data.
+  #   * If all types are static, the size of the encoded arguments is known, so we take exactly that many last bytes.
+  #   * Otherwise we take the longest suffix which can be decoded, provided that it's a canonical ABI encoding.
+  #     Shorter suffixes are not considered, because they may be a valid encoding nested in the actual arguments.
+  defp find_trailing_constructor_arguments(data, types) do
+    head_size = abi_head_size(types)
+
+    if Enum.any?(types, &FunctionSelector.dynamic?/1) do
+      find_dynamic_constructor_arguments(data, types, head_size)
+    else
+      take_static_constructor_arguments(data, types, head_size)
+    end
+  end
+
+  defp take_static_constructor_arguments(data, types, size) when byte_size(data) >= size do
+    candidate = binary_part(data, byte_size(data), -size)
+
+    if match?({:ok, _}, decode_abi(candidate, types)), do: candidate
+  end
+
+  defp take_static_constructor_arguments(_data, _types, _size), do: nil
+
+  defp find_dynamic_constructor_arguments(data, types, head_size) do
+    # Signed integers are handled as raw words, since `TypeEncoder` can't encode their minimal values
+    raw_types = Enum.map(types, &signed_to_unsigned/1)
+
+    # In the canonical encoding the first dynamic value goes right after the head, so its offset equals to the head size
+    first_offset_position = types |> Enum.take_while(&(!FunctionSelector.dynamic?(&1))) |> abi_head_size()
+
+    data
+    |> stream_match_positions(<<head_size::size(@min_abi_size)-unit(8)>>)
+    |> Enum.find_value(fn match_position ->
+      start = match_position - first_offset_position
+
+      with true <- start >= 0,
+           candidate = binary_part(data, start, byte_size(data) - start),
+           {:ok, values} <- decode_abi(candidate, raw_types) do
+        {candidate, values}
+      else
+        _ -> nil
+      end
+    end)
+    |> case do
+      {candidate, values} ->
+        if signed_values_fit?(values, types) and canonical_abi_encoding?(candidate, values, raw_types), do: candidate
+
+      nil ->
+        nil
+    end
+  end
+
+  # Unlike `:binary.matches/2`, includes overlapping matches. They are possible if the head size is a multiple of 256.
+  defp stream_match_positions(data, pattern) do
+    Stream.unfold(0, fn start ->
+      case :binary.match(data, pattern, scope: {start, byte_size(data) - start}) do
+        {position, _length} -> {position, position + 1}
+        :nomatch -> nil
+      end
+    end)
+  end
+
+  # `TypeEncoder` raises if a value doesn't fit into its type
+  defp canonical_abi_encoding?(data, values, types) do
+    TypeEncoder.encode_raw(values, types, :standard) == data
+  rescue
+    _ -> false
+  end
+
+  defp decode_abi(data, types) do
+    {:ok, TypeDecoder.decode_raw(data, types)}
+  rescue
+    _ -> :error
+  end
+
+  defp signed_to_unsigned({:int, _size}), do: {:uint, 256}
+  defp signed_to_unsigned({:tuple, types}), do: {:tuple, Enum.map(types, &signed_to_unsigned/1)}
+  defp signed_to_unsigned({:array, type}), do: {:array, signed_to_unsigned(type)}
+  defp signed_to_unsigned({:array, type, size}), do: {:array, signed_to_unsigned(type), size}
+  defp signed_to_unsigned(type), do: type
+
+  # Checks that signed integers decoded as raw words are in the range of their types, i.e. are properly sign-extended
+  defp signed_values_fit?(values, types) when is_list(types) do
+    values |> Enum.zip(types) |> Enum.all?(fn {value, type} -> signed_value_fits?(value, type) end)
+  end
+
+  defp signed_value_fits?(raw_value, {:int, size}) do
+    <<value::signed-256>> = <<raw_value::256>>
+    limit = Integer.pow(2, size - 1)
+    value >= -limit and value < limit
+  end
+
+  defp signed_value_fits?(values, {:tuple, types}), do: values |> Tuple.to_list() |> signed_values_fit?(types)
+  defp signed_value_fits?(values, {:array, type}), do: Enum.all?(values, &signed_value_fits?(&1, type))
+  defp signed_value_fits?(values, {:array, type, _size}), do: Enum.all?(values, &signed_value_fits?(&1, type))
+  defp signed_value_fits?(_value, _type), do: true
+
+  # Number of bytes the types occupy in the head part of the ABI encoding
+  defp abi_head_size(types) do
+    types
+    |> Enum.map(&if(FunctionSelector.dynamic?(&1), do: @min_abi_size, else: static_abi_size(&1)))
+    |> Enum.sum()
+  end
+
+  defp static_abi_size({:tuple, types}), do: types |> Enum.map(&static_abi_size/1) |> Enum.sum()
+  defp static_abi_size({:array, type, size}), do: size * static_abi_size(type)
+  defp static_abi_size(_), do: @min_abi_size
 
   defp extract_meta_from_deployed_bytecode(code_unknown_case) do
     with true <- is_binary(code_unknown_case),
@@ -576,8 +690,10 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
   @doc """
     Function tries to parse constructor args from smart contract creation input.
       1. using `extract_meta_from_deployed_bytecode/1` we derive CBOR metadata string
-      2. using metadata we split creation_transaction_input and try to decode resulting constructor arguments
-       2.1. if we successfully decoded args using constructor's abi, then return constructor args
+      2. using metadata we split creation_transaction_input and look for constructor arguments at the end of
+         the part following the metadata. That part can't be taken as is, since the compiler may place data used
+         only by the constructor (e.g. long string literals) between the metadata and the arguments
+       2.1. if we found args matching constructor's abi, then return constructor args
        2.2 otherwise return nil
   """
   @spec parse_constructor_arguments_for_sourcify_contract(Hash.Address.t(), SmartContract.abi()) :: nil | binary
@@ -606,12 +722,14 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
       end
 
     with true <- has_constructor_with_params?(abi),
-         check_function <- parse_constructor_and_return_check_function(abi),
          false <- is_nil(creation_transaction_input) || deployed_bytecode == "0x",
-         {meta, meta_length} <- extract_meta_from_deployed_bytecode(deployed_bytecode),
-         [_bytecode, constructor_args] <- String.split(creation_transaction_input, meta <> meta_length),
-         ^constructor_args <- check_function.(constructor_args) do
-      constructor_args
+         {meta, meta_length} when meta != "" <- extract_meta_from_deployed_bytecode(deployed_bytecode),
+         # the arguments may contain the metadata as well, so only the first occurrence is considered
+         [_bytecode, data_after_meta] <- String.split(creation_transaction_input, meta <> meta_length, parts: 2),
+         {:ok, data_after_meta} <- Base.decode16(data_after_meta, case: :mixed),
+         constructor_args when is_binary(constructor_args) <-
+           find_trailing_constructor_arguments(data_after_meta, constructor_input_types(abi)) do
+      Base.encode16(constructor_args, case: :lower)
     else
       _ ->
         nil

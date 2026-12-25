@@ -5,13 +5,15 @@ defmodule Explorer.SmartContract.Solidity.VerifierTest do
 
   use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
 
+  alias ABI.TypeEncoder
+  alias Explorer.SmartContract.Solidity.Verifier
+
   if @chain_type == :default do
     @moduletag timeout: :infinity
 
     doctest Explorer.SmartContract.Solidity.Verifier
 
     alias Explorer.Chain.Data
-    alias Explorer.SmartContract.Solidity.Verifier
     alias Explorer.Factory
 
     @optimization_runs 200
@@ -1329,6 +1331,160 @@ defmodule Explorer.SmartContract.Solidity.VerifierTest do
 
         assert abi != nil
       end
+    end
+  end
+
+  describe "parse_constructor_arguments_for_sourcify_contract/3" do
+    @metadata "a1b2c3d4" <> "0004"
+    @deployed_bytecode "0x6080604052" <> @metadata
+
+    # String literal which is used only by the constructor, so solc puts it after the metadata,
+    # as in 0x1Dd3eB034607D88DD14b85dA94d904C5be71da25 on Sepolia
+    @constructor_literal Base.encode16("0x7369626CEF070000000000000000000000000000", case: :lower)
+
+    defp parse_constructor_arguments(input_types, data_after_metadata) do
+      address = insert(:address, contract_code: @deployed_bytecode)
+
+      :transaction
+      |> insert(
+        created_contract_address_hash: address.hash,
+        input: "0x60806040526001" <> @metadata <> data_after_metadata
+      )
+      |> with_block(status: :ok)
+
+      abi = [%{"type" => "constructor", "inputs" => Enum.map(input_types, &constructor_input/1)}]
+
+      Verifier.parse_constructor_arguments_for_sourcify_contract(address.hash, abi, @deployed_bytecode)
+    end
+
+    defp constructor_input({"tuple" <> _ = type, components}),
+      do: %{"type" => type, "components" => Enum.map(components, &constructor_input/1)}
+
+    defp constructor_input(type), do: %{"type" => type}
+
+    defp encode_arguments(values, types),
+      do: values |> TypeEncoder.encode_raw(types, :standard) |> Base.encode16(case: :lower)
+
+    defp abi_word(integer), do: Base.encode16(<<integer::256>>, case: :lower)
+
+    test "skips constructor-only data placed before static arguments" do
+      arguments =
+        "000000000000000000000000815f5ba8e91e9d2fa3dc11cf76ece75a9142ceb3" <>
+          "000000000000000000000000e432150cce91c13a887f7d836923d5597add8e31" <>
+          "000000000000000000000000be406f0189a0b4cf3a05c286473d23791dd44cc6"
+
+      assert parse_constructor_arguments(["address", "address", "address"], @constructor_literal <> arguments) ==
+               arguments
+    end
+
+    test "supports static tuples and fixed-size arrays" do
+      arguments =
+        encode_arguments([{1, true}, [2, 3, 4]], [{:tuple, [{:uint, 256}, :bool]}, {:array, {:uint, 8}, 3}])
+
+      types = [{"tuple", ["uint256", "bool"]}, "uint8[3]"]
+
+      assert parse_constructor_arguments(types, @constructor_literal <> arguments) == arguments
+    end
+
+    test "supports the minimal value of a signed integer" do
+      arguments = "80" <> String.duplicate("00", 31)
+
+      assert parse_constructor_arguments(["int256"], arguments) == arguments
+    end
+
+    test "finds dynamic arguments with and without preceding constructor-only data" do
+      arguments =
+        encode_arguments(
+          [7, "Token", [1, 2], {"nested", 5}],
+          [{:uint, 256}, :string, {:array, {:uint, 256}}, {:tuple, [:string, {:uint, 256}]}]
+        )
+
+      types = ["uint256", "string", "uint256[]", {"tuple", ["string", "uint256"]}]
+
+      assert parse_constructor_arguments(types, arguments) == arguments
+      assert parse_constructor_arguments(types, @constructor_literal <> arguments) == arguments
+    end
+
+    test "prefers the outer encoding when a bytes argument ends with another valid encoding" do
+      nested = TypeEncoder.encode_raw(["inner"], [:bytes], :standard)
+      arguments = encode_arguments([nested], [:bytes])
+
+      assert parse_constructor_arguments(["bytes"], @constructor_literal <> arguments) == arguments
+    end
+
+    # Encoded manually, since `ABI.TypeEncoder` can't encode the minimal values of signed integers
+    test "supports minimal values of signed integers combined with dynamic arguments" do
+      for {type, minimum} <- [
+            {"int256", "80" <> String.duplicate("00", 31)},
+            {"int8", String.duplicate("ff", 31) <> "80"}
+          ] do
+        nested = abi_word(0) <> abi_word(64) <> abi_word(0)
+
+        arguments = minimum <> abi_word(64) <> abi_word(96) <> nested
+
+        assert parse_constructor_arguments([type, "bytes"], arguments) == arguments
+        assert parse_constructor_arguments([type, "bytes"], @constructor_literal <> arguments) == arguments
+      end
+
+      minimum = "80" <> String.duplicate("00", 31)
+      arguments = abi_word(32) <> abi_word(2) <> minimum <> abi_word(1)
+
+      assert parse_constructor_arguments(["int256[]"], @constructor_literal <> arguments) == arguments
+    end
+
+    test "finds arguments when the offset word overlaps another match" do
+      # The head takes 256 bytes, so the offset word (0x00..0100) starts and ends with a zero byte.
+      # Together with the preceding `true` it contains the same sequence of bytes 31 bytes earlier.
+      arguments =
+        encode_arguments([true, "Token", 1, 2, 3, 4, 5, 6], [:bool, :string | List.duplicate({:uint, 256}, 6)])
+
+      types = ["bool", "string" | List.duplicate("uint256", 6)]
+
+      assert parse_constructor_arguments(types, arguments) == arguments
+      assert parse_constructor_arguments(types, @constructor_literal <> arguments) == arguments
+    end
+
+    test "rejects signed integers which don't fit into their types" do
+      # 128, which is out of range, and -1 without sign extension
+      for word <- [abi_word(128), abi_word(0xFF)] do
+        tail = abi_word(0)
+
+        assert parse_constructor_arguments(["int8", "bytes"], word <> abi_word(64) <> tail) == nil
+
+        assert parse_constructor_arguments(["int8[]"], abi_word(32) <> abi_word(1) <> word) == nil
+
+        assert parse_constructor_arguments(["int8[1]", "bytes"], word <> abi_word(64) <> tail) == nil
+
+        assert parse_constructor_arguments(
+                 [{"tuple", ["int8", "bytes"]}],
+                 abi_word(32) <> word <> abi_word(64) <> tail
+               ) == nil
+      end
+    end
+
+    test "supports arguments containing the metadata of the contract" do
+      arguments = encode_arguments([Base.decode16!("6080604052" <> @metadata, case: :lower)], [:bytes])
+
+      assert parse_constructor_arguments(["bytes"], arguments) == arguments
+    end
+
+    test "doesn't take an encoding nested in non-canonically encoded arguments" do
+      nested = abi_word(32) <> abi_word(0)
+      # 65 bytes of data with non-zero padding
+      arguments = abi_word(32) <> abi_word(65) <> "01" <> nested <> String.duplicate("ff", 31)
+      assert parse_constructor_arguments(["bytes"], arguments) == nil
+
+      # trailing data which itself is a valid encoding
+      assert parse_constructor_arguments(["bytes"], nested <> nested) == nil
+
+      # value which doesn't fit into its type
+      assert parse_constructor_arguments(["uint8", "bytes"], abi_word(256) <> abi_word(64) <> abi_word(0)) == nil
+    end
+
+    test "returns nil when arguments can't be found" do
+      assert parse_constructor_arguments(["address"], "") == nil
+      assert parse_constructor_arguments(["address", "address"], String.duplicate("00", 32)) == nil
+      assert parse_constructor_arguments(["string"], @constructor_literal) == nil
     end
   end
 end
