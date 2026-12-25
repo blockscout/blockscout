@@ -914,6 +914,8 @@ defmodule Explorer.Chain.SmartContract do
     If the contract is inserted concurrently by another verification, the insert fails on
     the unique address constraint and the contract is updated instead.
 
+    A full match inserted concurrently is kept if the provided attributes are a full match too.
+
     When the contract ends up verified with a full match, pending verification statuses of
     the address are marked as passed.
 
@@ -970,15 +972,20 @@ defmodule Explorer.Chain.SmartContract do
            create_smart_contract(attrs, attrs.external_libraries, attrs.secondary_sources),
          true <- address_hash_taken?(changeset) || error,
          %__MODULE__{} = smart_contract <- address_hash_to_smart_contract(address_hash) || error do
-      Logger.info(fn ->
-        [
-          "Smart contract for ",
-          to_string(address_hash),
-          " was created concurrently, updating it instead"
-        ]
-      end)
+      if smart_contract.partially_verified || attrs.partially_verified do
+        Logger.info(fn ->
+          [
+            "Smart contract for ",
+            to_string(address_hash),
+            " was created concurrently, updating it instead"
+          ]
+        end)
 
-      update_existing_smart_contract(smart_contract, address_hash, attrs, verification_with_files?)
+        update_existing_smart_contract(smart_contract, address_hash, attrs, verification_with_files?)
+      else
+        # The concurrent verification has inserted a full match, which can't be re-verified.
+        {:ok, smart_contract}
+      end
     end
   end
 

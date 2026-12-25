@@ -33,20 +33,22 @@ defmodule Explorer.SmartContract.Vyper.PublisherWorker do
   # waiting for the verification result forever. The result is broadcast without `conn`:
   # the old UI is deprecated, its channel drops such a result, so its form keeps waiting,
   # as before.
-  def on_failure({type, params}, error) when type in ["vyper_standard_json", "vyper_flattened"] do
-    broadcast_crash(params["address_hash"], error)
+  def on_failure({type, %{"address_hash" => address_hash}}, error)
+      when type in ["vyper_standard_json", "vyper_flattened"] and is_binary(address_hash) do
+    broadcast_crash(address_hash, error)
   end
 
-  def on_failure({"vyper_multipart", params, _files}, error) do
-    broadcast_crash(params["address_hash"], error)
+  def on_failure({"vyper_multipart", %{"address_hash" => address_hash}, _files}, error) when is_binary(address_hash) do
+    broadcast_crash(address_hash, error)
   end
 
-  def on_failure({address_hash, _params, %Plug.Conn{}}, error) do
+  def on_failure({address_hash, _params, %Plug.Conn{}}, error) when is_binary(address_hash) do
     broadcast_crash(address_hash, error)
   end
 
   # Defining `on_failure/2` replaces the default no-op one, so the jobs of other shapes
-  # must not crash here: there is no result to report.
+  # (e.g. an old UI request without an address) must not crash here: there is no result to
+  # report.
   def on_failure(_args, error) do
     Logger.error("Vyper smart-contract verification crashed: #{inspect(error)}")
   end

@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 defmodule Explorer.SmartContract.Solidity.PublisherWorkerTest do
-  use Explorer.DataCase, async: true
+  # not async because of the `Publisher` mock
+  use Explorer.DataCase, async: false
 
   import ExUnit.CaptureLog
 
   alias Explorer.Chain.Events.Subscriber
+  alias Explorer.Chain.SmartContract
   alias Explorer.Chain.SmartContract.VerificationStatus
-  alias Explorer.SmartContract.Solidity.PublisherWorker
+  alias Explorer.SmartContract.Solidity.{Publisher, PublisherWorker}
 
   describe "perform/1 for a contract already verified with a full match" do
     setup do
@@ -53,7 +55,47 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorkerTest do
     end
   end
 
+  describe "perform/1 for a contract verified with a full match while the job is running" do
+    test "marks the rejected RPC verification attempt as passed before the statuses are reconciled" do
+      address = insert(:address)
+      hash_string = to_string(address.hash)
+      uid = VerificationStatus.generate_uid(hash_string)
+
+      :meck.new(Publisher, [:passthrough])
+
+      try do
+        :meck.expect(Publisher, :publish_with_standard_json_input, fn _params, _json_input ->
+          # Another verification commits a full match, but doesn't reconcile the statuses yet.
+          insert(:smart_contract, address_hash: address.hash, partially_verified: false, contract_code_md5: "123")
+          SmartContract.update_smart_contract(%{address_hash: address.hash, partially_verified: true})
+        end)
+
+        capture_log(fn ->
+          PublisherWorker.perform({"json_api", %{"address_hash" => hash_string}, "{}", uid})
+        end)
+      after
+        :meck.unload(Publisher)
+      end
+
+      assert Repo.get_by(VerificationStatus, uid: uid).status == 1
+    end
+  end
+
   describe "on_failure/2" do
+    test "marks the RPC verification attempt as passed if the contract is verified with a full match" do
+      address = insert(:address)
+      insert(:smart_contract, address_hash: address.hash, partially_verified: false, contract_code_md5: "123")
+      hash_string = to_string(address.hash)
+      uid = VerificationStatus.generate_uid(hash_string)
+      {:ok, _} = VerificationStatus.insert_status(uid, :pending, hash_string)
+
+      capture_log(fn ->
+        PublisherWorker.on_failure({"json_api", %{"address_hash" => hash_string}, "{}", uid}, :boom)
+      end)
+
+      assert Repo.get_by(VerificationStatus, uid: uid).status == 1
+    end
+
     test "marks the RPC verification attempt as failed" do
       hash_string = to_string(insert(:address).hash)
       uid = VerificationStatus.generate_uid(hash_string)

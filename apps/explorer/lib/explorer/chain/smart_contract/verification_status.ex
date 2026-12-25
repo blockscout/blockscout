@@ -9,7 +9,7 @@ defmodule Explorer.Chain.SmartContract.VerificationStatus do
   import Ecto.Changeset
 
   alias Explorer.{Chain, Repo}
-  alias Explorer.Chain.Hash
+  alias Explorer.Chain.{Hash, SmartContract}
   alias Explorer.SmartContract.Solidity.PublisherWorker, as: SolidityPublisherWorker
   alias Que.Persistence, as: QuePersistence
 
@@ -28,6 +28,10 @@ defmodule Explorer.Chain.SmartContract.VerificationStatus do
   end
 
   @required_fields ~w(uid status contract_address_hash)a
+
+  # A pending row is inserted when the job starts, so its age doesn't include the time spent
+  # in the queue. A job can't run that long: a request to the verifier times out in minutes.
+  @stale_pending_age_in_hours 1
 
   def changeset(%__MODULE__{} = struct, params \\ %{}) do
     casted_params = encode_status(params)
@@ -191,13 +195,32 @@ defmodule Explorer.Chain.SmartContract.VerificationStatus do
       {:ok, valid_uid} ->
         __MODULE__
         |> Repo.get_by(uid: valid_uid)
-        |> (&if(is_nil(&1), do: 3, else: Map.get(&1, :status))).()
-        |> decode_status()
+        |> resolve_status()
         |> mb_find_uid_in_queue(uid)
 
       _ ->
         :unknown_uid
     end
+  end
+
+  defp resolve_status(nil), do: :unknown_uid
+
+  # A job which died without resolving its status (e.g. the node was killed) leaves the row
+  # pending forever. A full match resolves it (see `set_pending_statuses_to_passed/1`), but
+  # a partial one doesn't, as the attempt may still be running. So a stale attempt is
+  # reported as passed if the contract is verified, even partially.
+  defp resolve_status(%__MODULE__{status: 0} = verification_status) do
+    if stale?(verification_status) and contract_verified?(verification_status), do: :pass, else: :pending
+  end
+
+  defp resolve_status(%__MODULE__{status: status}), do: decode_status(status)
+
+  defp stale?(%__MODULE__{inserted_at: inserted_at}) do
+    DateTime.diff(DateTime.utc_now(), inserted_at, :hour) >= @stale_pending_age_in_hours
+  end
+
+  defp contract_verified?(%__MODULE__{contract_address_hash: address_hash}) do
+    address_hash |> SmartContract.get_by_address_hash_query() |> Repo.exists?()
   end
 
   def generate_uid(address_hash) do

@@ -33,6 +33,12 @@ defmodule Explorer.SmartContract.Vyper.PublisherWorkerTest do
                       {^hash_string, {:error, %Ecto.Changeset{valid?: false}}}}
     end
 
+    test "only logs the crash of a job without an address" do
+      for args <- [{"vyper_flattened", %{}}, {"vyper_multipart", %{}, []}, {nil, %{}, %Plug.Conn{}}] do
+        assert capture_log(fn -> PublisherWorker.on_failure(args, :boom) end) =~ "crashed"
+      end
+    end
+
     test "only logs the crash of a job of another shape" do
       assert capture_log(fn -> PublisherWorker.on_failure({"unknown", %{}}, :boom) end) =~ "crashed"
     end

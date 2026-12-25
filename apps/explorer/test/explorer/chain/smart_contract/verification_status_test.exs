@@ -57,6 +57,49 @@ defmodule Explorer.Chain.SmartContract.VerificationStatusTest do
     end
   end
 
+  describe "fetch_status/1" do
+    setup do
+      address = insert(:address)
+
+      {:ok, address: address, uid: VerificationStatus.generate_uid(to_string(address.hash))}
+    end
+
+    test "reports a stale pending attempt as passed if the contract is verified with a partial match", %{
+      address: address,
+      uid: uid
+    } do
+      insert_pending_status(uid, address, _hours_ago = 2)
+      insert(:smart_contract, address_hash: address.hash, partially_verified: true, contract_code_md5: "123")
+
+      assert VerificationStatus.fetch_status(uid) == :pass
+    end
+
+    test "reports a recent attempt as pending even if the contract is verified with a partial match", %{
+      address: address,
+      uid: uid
+    } do
+      insert_pending_status(uid, address, _hours_ago = 0)
+      insert(:smart_contract, address_hash: address.hash, partially_verified: true, contract_code_md5: "123")
+
+      assert VerificationStatus.fetch_status(uid) == :pending
+    end
+
+    test "reports a stale attempt as pending if the contract is not verified", %{address: address, uid: uid} do
+      insert_pending_status(uid, address, _hours_ago = 2)
+
+      assert VerificationStatus.fetch_status(uid) == :pending
+    end
+
+    defp insert_pending_status(uid, address, hours_ago) do
+      Repo.insert!(%VerificationStatus{
+        uid: uid,
+        status: 0,
+        contract_address_hash: address.hash,
+        inserted_at: DateTime.add(DateTime.utc_now(), -hours_ago, :hour)
+      })
+    end
+  end
+
   describe "set_failed_if_pending/2" do
     test "inserts a failed row when there is no row for the uid" do
       address = insert(:address)

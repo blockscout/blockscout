@@ -296,6 +296,51 @@ defmodule Explorer.Chain.SmartContractTest do
                Repo.get_by(SmartContract, address_hash: address.hash)
     end
 
+    test "keeps a concurrently created full match when the losing verification is a full match too", %{
+      valid_attrs: valid_attrs,
+      address: address
+    } do
+      {:ok, _} = VerificationStatus.insert_status("pending-uid", :pending, to_string(address.hash))
+
+      add_contract_code_md5 = fn attrs ->
+        unless Process.get(:competing_contract_inserted) do
+          Process.put(:competing_contract_inserted, true)
+
+          insert(:smart_contract,
+            address_hash: address.hash,
+            name: "Competitor",
+            partially_verified: false,
+            verified_via_eth_bytecode_db: false,
+            license_type: :mit,
+            contract_code_md5: "123"
+          )
+
+          insert(:smart_contract_additional_source,
+            address_hash: address.hash,
+            file_name: "storage.sol",
+            contract_source_code: "contract Storage {}"
+          )
+        end
+
+        :meck.passthrough([attrs])
+      end
+
+      attrs = Map.merge(valid_attrs, %{license_type: :none, verified_via_eth_bytecode_db: true})
+
+      with_mock Helper, [:passthrough], add_contract_code_md5: add_contract_code_md5 do
+        capture_log(fn ->
+          assert {:ok, %SmartContract{name: "Competitor"}} =
+                   SmartContract.create_or_update_smart_contract(address.hash, attrs, false)
+        end)
+      end
+
+      assert %SmartContract{name: "Competitor", license_type: :mit, verified_via_eth_bytecode_db: false} =
+               Repo.get_by(SmartContract, address_hash: address.hash)
+
+      assert Repo.get_by(SmartContractAdditionalSource, address_hash: address.hash)
+      assert Repo.get_by(VerificationStatus, uid: "pending-uid").status == 1
+    end
+
     test "keeps the full match and its sources when the lookup sees a stale partial match", %{
       valid_attrs: valid_attrs,
       address: address

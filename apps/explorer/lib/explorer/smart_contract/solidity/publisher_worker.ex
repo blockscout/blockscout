@@ -72,7 +72,7 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorker do
   def on_failure({type, %{"address_hash" => address_hash}, _input, uid}, error)
       when type in ["json_api", "flattened_api"] do
     log_crash(address_hash, error)
-    VerificationStatus.set_failed_if_pending(uid, address_hash)
+    resolve_failed_attempt(uid, address_hash)
   end
 
   def on_failure({type, %{"address_hash" => address_hash}, _input, _conn}, error)
@@ -169,11 +169,20 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorker do
         {:ok, _contract} ->
           VerificationStatus.update_status(uid, :pass)
 
-        # The status may already be passed if the contract got verified via another path
-        # meanwhile (see `VerificationStatus.set_pending_statuses_to_passed/1`).
         {:error, _changeset} ->
-          VerificationStatus.set_failed_if_pending(uid, address_hash)
+          resolve_failed_attempt(uid, address_hash)
       end
+    end
+  end
+
+  # The contract may get verified with a full match via another path meanwhile. The statuses
+  # are marked as passed after the contract is committed, so this attempt may still be
+  # pending then: it must not be marked as failed in between.
+  defp resolve_failed_attempt(uid, address_hash) do
+    if SmartContract.verified_with_full_match?(address_hash) do
+      VerificationStatus.set_pending_statuses_to_passed(address_hash)
+    else
+      VerificationStatus.set_failed_if_pending(uid, address_hash)
     end
   end
 end
