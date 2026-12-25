@@ -155,6 +155,7 @@ defmodule BlockScoutWeb.Mixfile do
       {:ex_json_schema, "~> 0.11.5"},
       {:ueberauth, "~> 0.7"},
       {:ueberauth_auth0, "~> 2.0"},
+      {:ueberauth_github, "~> 0.8"},
       {:utils, in_umbrella: true},
       {:bureaucrat, "~> 0.2.9", only: :test},
       {:open_api_spex, "~> 3.21"},

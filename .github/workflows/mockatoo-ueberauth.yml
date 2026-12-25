@@ -1,0 +1,94 @@
+name: Mockatoo Ueberauth sign-in
+
+on:
+  pull_request:
+    branches: [master, dev]
+  workflow_dispatch:
+
+env:
+  MIX_ENV: test
+  ELIXIR_VERSION: '1.20.5'
+  OTP_VERSION: '29.1.2'
+  ACCOUNT_AUTH0_DOMAIN: blockscoutcom.us.auth0.com
+
+jobs:
+  sign-in:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: explorer_test
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports: [5432:5432]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - name: Check sign-in credentials
+        id: credentials
+        env:
+          MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
+          MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
+        run: |
+          if [ -z "$MOCKATOO_TEST_EMAIL" ] || [ -z "$MOCKATOO_TEST_PASSWORD" ]; then
+            echo '::notice::MOCKATOO_TEST_EMAIL and MOCKATOO_TEST_PASSWORD are absent; skipping full sign-in.'
+            echo available=false >> "$GITHUB_OUTPUT"
+          else
+            echo available=true >> "$GITHUB_OUTPUT"
+          fi
+      - name: Install FFmpeg development libraries
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavdevice-dev
+      - name: Install dependencies
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          mix local.hex --force
+          mix local.rebar --force
+          mix deps.get
+          mix deps.compile --skip-umbrella-children
+      - name: Install Playwright
+        if: steps.credentials.outputs.available == 'true'
+        run: npm install --prefix "$RUNNER_TEMP/playwright" @playwright/test@1.55.0
+      - name: Install Chromium
+        if: steps.credentials.outputs.available == 'true'
+        run: npx -y playwright@1.55.0 install --with-deps chromium
+      - name: Start Blockscout
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          mix ecto.create
+          mix ecto.migrate
+          cd apps/block_scout_web
+          nohup mix phx.server > /tmp/blockscout.log 2>&1 &
+          timeout 120 bash -c 'until curl -s http://127.0.0.1:4002/ >/dev/null; do sleep 2; done'
+        env:
+          PGPASSWORD: postgres
+          PGUSER: postgres
+          BLOCKSCOUT_HOST: 127.0.0.1
+          BLOCKSCOUT_PROTOCOL: http
+          NETWORK: Ethereum
+          CHAIN_TYPE: ethereum
+          ETHEREUM_JSONRPC_HTTP_URL: http://127.0.0.1:8545
+          ETHEREUM_JSONRPC_TRACE_URL: http://127.0.0.1:8545
+          SECRET_KEY_BASE: 27Swe6KtEtM37WyEYRjKWyxYULNtrxlkCEKur4qoV+Lwtk8lafsR16ifz1XBByJ
+          ACCOUNT_AUTH0_CLIENT_ID: unused
+          ACCOUNT_AUTH0_CLIENT_SECRET: unused
+          ACCOUNT_ENABLED: "true"
+      - name: Run sign-in tests
+        if: steps.credentials.outputs.available == 'true'
+        run: |
+          "$RUNNER_TEMP/playwright/node_modules/.bin/playwright" test apps/block_scout_web/test/e2e/mockatoo_sign_in.spec.js --workers=1
+        env:
+          NODE_PATH: ${{ runner.temp }}/playwright/node_modules
+          MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
+          MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
