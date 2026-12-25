@@ -2,6 +2,7 @@
 defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTest do
   use Explorer.DataCase, async: false
 
+  import ExUnit.CaptureLog
   import Mox
 
   alias Explorer.Chain.Address.CurrentTokenBalance
@@ -41,6 +42,10 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
 
     insert(:block, number: 0)
     insert(:block, number: 100)
+
+    # some tests rely on the order of the table pages, while the free pages left
+    # by a vacuum are reused in any order
+    Repo.query!("TRUNCATE address_current_token_balances")
 
     :ok
   end
@@ -170,6 +175,38 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
       assert %Token{counters_updated_at: 10} = Repo.get(Token, not_holders_token.contract_address_hash)
     end
 
+    test "recounts the tokens whose counters were reset before a restart" do
+      MigrationStatus.set_status(@migration_name, "started")
+
+      token = insert(:token, type: "ERC-1155", holder_count: 5, counters_updated_at: nil)
+      insert_balance(token, 1, 5)
+
+      SanitizeErc1155CurrentTokenBalancesWithoutTokenIds.start_link([])
+      wait_for_migration_completion()
+
+      safe_block = Consolidation.safe_block()
+
+      assert %Token{holder_count: 1, counters_updated_at: ^safe_block} = Repo.get(Token, token.contract_address_hash)
+    end
+
+    test "leaves the tokens not affected by the deletion to the counters backfill" do
+      # never consolidated, e.g. the backfill hasn't reached it or is disabled
+      not_affected_token = insert(:token, type: "ERC-1155", holder_count: 5, counters_updated_at: nil)
+      insert_balance(not_affected_token, 1, 5)
+
+      token = insert(:token, type: "ERC-1155", holder_count: 5, counters_updated_at: 10)
+      insert_balance(token, nil, 5)
+
+      run_migration()
+
+      safe_block = Consolidation.safe_block()
+
+      assert %Token{holder_count: 0, counters_updated_at: ^safe_block} = Repo.get(Token, token.contract_address_hash)
+
+      assert %Token{holder_count: 5, counters_updated_at: nil} =
+               Repo.get(Token, not_affected_token.contract_address_hash)
+    end
+
     test "doesn't complete before the tokens with reset counters are recounted" do
       # a lag above any block number leaves no safe block
       Application.put_env(
@@ -189,7 +226,22 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIdsTe
       wait_until(fn -> is_nil(Repo.get(CurrentTokenBalance, balance.id)) end)
       Process.sleep(200)
 
+      assert Process.alive?(pid)
       assert MigrationStatus.get_status(@migration_name) == "started"
+      assert %Token{holder_count: 0, counters_updated_at: nil} = Repo.get(Token, token.contract_address_hash)
+    end
+
+    test "retries a failed recount a limited number of times" do
+      token = insert(:token, type: "ERC-1155", holder_count: 1, counters_updated_at: 10)
+      insert_balance(token, nil, 5)
+
+      # the transfers can't be counted, so every recount fails
+      Repo.query!("ALTER TABLE token_transfers RENAME TO renamed_token_transfers")
+
+      log = capture_log(fn -> run_migration() end)
+
+      # the first pass and 3 extra ones
+      assert ~r/Failed to recalculate counters for token/ |> Regex.scan(log) |> Enum.count() == 4
       assert %Token{counters_updated_at: nil} = Repo.get(Token, token.contract_address_hash)
     end
 

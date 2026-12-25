@@ -29,7 +29,7 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
   alias Explorer.Chain.Import.Runner.Address.CurrentTokenBalances
   alias Explorer.Chain.Import.Runner.Tokens
   alias Explorer.MicroserviceInterfaces.MultichainSearch
-  alias Explorer.Migrator.{AddressCurrentTokenBalanceTokenType, FillingMigration}
+  alias Explorer.Migrator.{AddressCurrentTokenBalanceTokenType, FillingMigration, MigrationStatus}
   alias Explorer.Repo
 
   @migration_name "sanitize_erc_1155_current_token_balances_without_token_ids"
@@ -103,11 +103,16 @@ defmodule Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds d
   # The markers of the tokens with reset counters are kept in memory only, so
   # a restart loses them, and a token without new transfers or reads would keep
   # its counters reset. Such tokens are recounted here: the migration isn't
-  # completed before it finishes, so after a restart it runs again.
+  # completed before it finishes, so after a restart it runs again. The reset
+  # updates the tokens, so the ones not updated since the migration started are
+  # left to `Explorer.Migrator.BackfillTokenCounters`.
   @impl FillingMigration
   def on_finish do
+    %MigrationStatus{inserted_at: started_at} = MigrationStatus.fetch(@migration_name)
+
     from(token in Token,
       where: token.type == "ERC-1155" and is_nil(token.counters_updated_at),
+      where: token.updated_at >= ^started_at,
       select: token.contract_address_hash
     )
     |> Repo.all(timeout: :infinity)
