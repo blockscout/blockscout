@@ -2016,6 +2016,23 @@ defmodule Explorer.ChainTest do
                Chain.transactions_to_token_transfers([transaction.hash], show_scam_tokens?: true)[transaction.hash]
     end
 
+    test "returns no token transfers of a transaction that lost consensus" do
+      transaction = :transaction |> insert() |> with_block()
+
+      insert(:token_transfer,
+        transaction: transaction,
+        block: transaction.block,
+        block_number: transaction.block_number
+      )
+
+      assert %{} != Chain.transactions_to_token_transfers([transaction.hash], [])
+
+      # the block import leaves the hash of the lost block
+      transaction |> Ecto.Changeset.change(block_consensus: false) |> Repo.update!()
+
+      assert %{} == Chain.transactions_to_token_transfers([transaction.hash], [])
+    end
+
     test "returns an empty map without transactions" do
       assert Chain.transactions_to_token_transfers([], []) == %{}
     end

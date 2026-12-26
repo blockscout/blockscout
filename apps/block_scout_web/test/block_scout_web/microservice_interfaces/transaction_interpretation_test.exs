@@ -11,6 +11,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
   alias Explorer.Chain.{Address, Transaction, UserOperation}
   alias Explorer.{Repo, TestHelper}
   alias Explorer.SmartContract.SigProviderInterface
+  alias Explorer.Utility.DeferredImportQueue
   alias Plug.Conn
 
   # set(uint256) of SimpleStorage, the ABI of the `:smart_contract` and `:contract_method` factories
@@ -367,6 +368,70 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
                %{transaction.hash => summary(%{})}
     end
 
+    test "doesn't send the transactions whose logs or internal transactions are not imported yet", %{bypass: bypass} do
+      enable_internal_transactions_fetcher()
+
+      [transaction, without_logs, in_pending_block, pending_transaction] =
+        for _ <- 1..4, do: :transaction |> insert() |> with_block(status: :ok)
+
+      defer_logs(without_logs)
+
+      insert(:pending_block_operation,
+        block_hash: in_pending_block.block_hash,
+        block_number: in_pending_block.block_number
+      )
+
+      insert(:pending_transaction_operation, transaction_hash: pending_transaction.hash)
+
+      transaction_hash_string = to_string(transaction.hash)
+      expect_cache_misses(bypass)
+
+      Bypass.expect_once(bypass, "POST", "/transactions/summary/batch", fn conn ->
+        {:ok, body, conn} = Conn.read_body(conn)
+        assert [%{"data" => %{"hash" => ^transaction_hash_string}}] = Jason.decode!(body)
+        Conn.resp(conn, 200, Jason.encode!([summary(%{})]))
+      end)
+
+      assert TransactionInterpretation.interpret_batch([
+               transaction,
+               without_logs,
+               in_pending_block,
+               pending_transaction
+             ]) == %{transaction.hash => summary(%{})}
+    end
+
+    test "doesn't send a transaction whose logs are imported while the request bodies are being built", %{
+      bypass: bypass
+    } do
+      transaction = :transaction |> insert() |> with_block(status: :ok)
+      defer_logs(transaction)
+
+      # a request to the summary batch endpoint would fail the test
+      expect_cache_misses(bypass)
+
+      after_query("logs", fn -> DeferredImportQueue.dequeue(Repo, :logs, [transaction.block_number]) end)
+
+      assert TransactionInterpretation.interpret_batch([transaction]) == %{}
+    end
+
+    test "sends the transactions with pending internal transactions when nothing fetches them", %{bypass: bypass} do
+      put_internal_transactions_fetcher_config(disabled?: true)
+
+      transaction = :transaction |> insert() |> with_block(status: :ok)
+      insert(:pending_block_operation, block_hash: transaction.block_hash, block_number: transaction.block_number)
+
+      expect_cache_misses(bypass)
+
+      Bypass.expect_once(
+        bypass,
+        "POST",
+        "/transactions/summary/batch",
+        &Conn.resp(&1, 200, Jason.encode!([summary(%{})]))
+      )
+
+      assert TransactionInterpretation.interpret_batch([transaction]) == %{transaction.hash => summary(%{})}
+    end
+
     test "returns the cached summaries and marks the others when their request bodies are not built in time", %{
       bypass: bypass
     } do
@@ -648,6 +713,17 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
       assert TransactionInterpretation.interpret_batch([user_operation]) == %{}
     end
 
+    test "are not sent until the logs of their bundle are imported", %{bypass: bypass} do
+      bundle = :transaction |> insert() |> with_block(status: :ok)
+      user_operation = insert_user_operation(bundle, [])
+      defer_logs(bundle)
+
+      # a request to the summary batch endpoint would fail the test
+      expect_cache_misses(bypass)
+
+      assert TransactionInterpretation.interpret_batch([user_operation]) == %{}
+    end
+
     test "have no summaries when the logs can't be read", %{bypass: bypass} do
       expect_cache_misses(bypass)
       user_operation = insert_user_operation(:transaction |> insert() |> with_block(status: :ok), [])
@@ -662,6 +738,20 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
     initial_hide_scam_addresses = Application.get_env(:block_scout_web, :hide_scam_addresses)
     Application.put_env(:block_scout_web, :hide_scam_addresses, true)
     on_exit(fn -> Application.put_env(:block_scout_web, :hide_scam_addresses, initial_hide_scam_addresses) end)
+  end
+
+  defp enable_internal_transactions_fetcher, do: put_internal_transactions_fetcher_config(disabled?: false)
+
+  defp put_internal_transactions_fetcher_config(config) do
+    initial_config = Application.get_env(:indexer, Indexer.Fetcher.InternalTransaction)
+    Application.put_env(:indexer, Indexer.Fetcher.InternalTransaction, Keyword.merge(initial_config || [], config))
+    on_exit(fn -> Application.put_env(:indexer, Indexer.Fetcher.InternalTransaction, initial_config) end)
+  end
+
+  # the block import leaves the block in the queue when the `logs` table is locked
+  defp defer_logs(transaction) do
+    now = DateTime.utc_now()
+    DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number], %{inserted_at: now, updated_at: now})
   end
 
   defp insert_logs_and_token_transfers(transaction, log_indexes) do
@@ -743,6 +833,19 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretationTest do
     end
 
     count_messages(:query, 0)
+  end
+
+  # calls `fun` after each query with the table made by the test process or its tasks
+  defp after_query(table, fun) do
+    test_pid = self()
+    handler_id = "after-query-#{System.unique_integer()}"
+
+    handler = fn _event, _measurements, metadata, _config ->
+      if metadata.query =~ ~s("#{table}") and test_pid in [self() | Process.get(:"$callers", [])], do: fun.()
+    end
+
+    :ok = :telemetry.attach(handler_id, [:explorer, :repo, :query], handler, nil)
+    on_exit(fn -> :telemetry.detach(handler_id) end)
   end
 
   defp count_messages(message, count) do

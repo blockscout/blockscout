@@ -2143,9 +2143,10 @@ defmodule Explorer.Chain do
   @doc """
   Finds the `t:Explorer.Chain.TokenTransfer.t/0`s of each of the given
   transactions with one query: the same ones `transaction_to_token_transfers/2`
-  returns for a transaction without a paging key and a token type. The limit of
-  #{@default_page_size} token transfers, the first ones by log index, applies to
-  each transaction separately, not to all of them together.
+  returns for a transaction without a paging key and a token type, but none for a
+  transaction that lost consensus. The limit of #{@default_page_size} token
+  transfers, the first ones by log index, applies to each transaction separately,
+  not to all of them together.
 
   The `:limit` option changes the limit. With the `:address_hash` option, only
   the token transfers from or to the address are returned. With the
@@ -2180,7 +2181,7 @@ defmodule Explorer.Chain do
       |> join(:inner, [token_transfer], transaction in assoc(token_transfer, :transaction))
       |> where(
         [token_transfer, transaction],
-        transaction.hash == parent_as(:transaction_hashes).hash and
+        transaction.hash == parent_as(:transaction_hashes).hash and transaction.block_consensus == true and
           token_transfer.block_hash == transaction.block_hash and
           token_transfer.block_number == transaction.block_number
       )

@@ -125,6 +125,26 @@ defmodule Explorer.Chain.UserOperationTest do
 
       assert {:ok, false} == UserOperation.sender?(sender.hash)
     end
+
+    test "skips the operations of the blocks that lost consensus" do
+      sender = insert(:address)
+      lost_bundle = insert_bundle(1)
+      insert_user_operation(lost_bundle, sender_address: sender)
+      lost_bundle |> Ecto.Changeset.change(block_consensus: false) |> Repo.update!()
+
+      assert {:ok, false} == UserOperation.sender?(sender.hash)
+
+      # the bundle is in another block now, and the operation is still of the lost one
+      moved_bundle = insert_bundle(2)
+      insert_user_operation(moved_bundle, sender_address: sender)
+      with_reorg([moved_bundle])
+
+      assert {:ok, false} == UserOperation.sender?(sender.hash)
+
+      insert_user_operation(insert_bundle(3), sender_address: sender)
+
+      assert {:ok, true} == UserOperation.sender?(sender.hash)
+    end
   end
 
   describe "sender?/2 timeout" do

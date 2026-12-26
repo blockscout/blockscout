@@ -7,7 +7,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
 
   import BlockScoutWeb.Chain, only: [transaction_to_internal_transactions: 2]
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [from: 2, select: 3]
 
   alias BlockScoutWeb.API.V2.{Helper, InternalTransactionView, TokenTransferView, TokenView, TransactionView}
   alias BlockScoutWeb.Models.GetAddressTags
@@ -21,6 +21,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
     Hash,
     InternalTransaction,
     MethodIdentifier,
+    PendingOperationsHelper,
     Token,
     Transaction,
     UserOperation
@@ -30,6 +31,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
   alias Explorer.Chain.Token.UIMultiplierChange
   alias Explorer.Helper, as: ExplorerHelper
   alias Explorer.Repo.LockTimeout
+  alias Explorer.Utility.DeferredImportQueue
 
   import Explorer.Chain.Address.Reputation, only: [reputation_association: 0]
 
@@ -124,9 +126,10 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
   Returns a map from the hash of a transaction or a user operation to the
   interpretation in the same format as `interpret/1` returns it. The ones that
-  are not successful, whose data can't be read, that a reorg has moved to another
-  block since they were read, or that the service failed to interpret are absent
-  from the map, as well as OP Stack post-exec transactions, see `interpret/1`.
+  are not successful, whose data can't be read or is not imported yet, that a
+  reorg has moved to another block since they were read, or that the service
+  failed to interpret are absent from the map, as well as OP Stack post-exec
+  transactions, see `interpret/1`.
   Returns an empty map when the service is disabled.
 
   The summaries cached by the service are read with one request to its batch
@@ -358,7 +361,8 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
     task =
       Task.async(fn ->
-        (batch_request_bodies(transactions) ++ batch_user_operation_request_bodies(user_operations))
+        (batch_request_bodies(reject_pending(transactions)) ++
+           batch_user_operation_request_bodies(reject_pending(user_operations)))
         |> reject_reorged()
         |> Enum.unzip()
       end)
@@ -377,6 +381,40 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
         {:error, :timeout}
     end
+  end
+
+  # Drops the transactions and the user operations whose logs or internal
+  # transactions are not imported yet: the service would cache the summaries made
+  # without them. It goes before the data is read: if it went after, it would let
+  # through the ones whose import finished in between.
+  #
+  # The pending internal transactions matter for the user operations too, whose
+  # bodies have none: the block import writes the transactions first, together with
+  # the pending operations, and their logs and token transfers right after.
+  defp reject_pending([]), do: []
+
+  defp reject_pending(items) do
+    block_numbers = items |> Enum.map(& &1.block_number) |> Enum.uniq()
+    transaction_hashes = items |> Enum.map(&transaction_hash/1) |> Enum.uniq()
+
+    pending_block_numbers =
+      DeferredImportQueue.queued_block_numbers(:logs, block_numbers, @api_true) ++
+        pending_operations(PendingOperationsHelper.block_number_in_query(block_numbers), :block_number)
+
+    pending_transaction_hashes =
+      pending_operations(PendingOperationsHelper.transaction_hash_in_query(transaction_hashes), :transaction_hash)
+
+    Enum.reject(items, fn item ->
+      item.block_number in pending_block_numbers or transaction_hash(item) in pending_transaction_hashes
+    end)
+  end
+
+  # The block import adds the pending operations even when the fetcher of internal
+  # transactions is disabled, and then nothing removes them, so they are ignored.
+  defp pending_operations(query, field) do
+    if Application.get_env(:indexer, Indexer.Fetcher.InternalTransaction)[:disabled?],
+      do: [],
+      else: query |> select([operation], field(operation, ^field)) |> Chain.select_repo(@api_true).all()
   end
 
   # Drops the transactions and the user operations that a reorg has moved to

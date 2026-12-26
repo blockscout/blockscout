@@ -32,7 +32,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.ActivityItem do
             allOf: [Transaction.Summary],
             nullable: true,
             description:
-              "Human-readable summary of the transaction from the transaction interpreter, in the same format as `/api/v2/transactions/{transaction_hash_param}/summary` returns. Null when the transaction is not successful, or the interpreter is disabled or failed, or when `summary_timed_out` is true."
+              "Human-readable summary of the transaction from the transaction interpreter, in the same format as `/api/v2/transactions/{transaction_hash_param}/summary` returns. Null when the transaction is not successful, or its logs or internal transactions are not indexed yet, or the interpreter is disabled or failed, or when `summary_timed_out` is true."
           },
           summary_timed_out: @summary_timed_out
         },
@@ -50,7 +50,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.ActivityItem do
             allOf: [Transaction.Summary],
             nullable: true,
             description:
-              "Human-readable summary of the transaction from the transaction interpreter, in the same format as `/api/v2/transactions/{transaction_hash_param}/summary` returns. Null when the interpreter is disabled or failed, or when `summary_timed_out` is true."
+              "Human-readable summary of the transaction from the transaction interpreter, in the same format as `/api/v2/transactions/{transaction_hash_param}/summary` returns. Null when its logs or internal transactions are not indexed yet, or the interpreter is disabled or failed, or when `summary_timed_out` is true."
           },
           summary_timed_out: @summary_timed_out
         },
@@ -70,7 +70,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.ActivityItem do
             allOf: [Transaction.Summary],
             nullable: true,
             description:
-              "Human-readable summary of the user operation from the transaction interpreter, in the same format as `/api/v2/proxy/account-abstraction/operations/{operation_hash_param}/summary` returns. Null when the user operation failed, or the interpreter is disabled or failed, or when `summary_timed_out` is true."
+              "Human-readable summary of the user operation from the transaction interpreter, in the same format as `/api/v2/proxy/account-abstraction/operations/{operation_hash_param}/summary` returns. Null when the user operation failed, or its logs or internal transactions are not indexed yet, or the interpreter is disabled or failed, or when `summary_timed_out` is true."
           },
           summary_timed_out: @summary_timed_out
         },

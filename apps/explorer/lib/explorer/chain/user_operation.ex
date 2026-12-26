@@ -178,7 +178,8 @@ defmodule Explorer.Chain.UserOperation do
   def execute_call(%__MODULE__{}), do: nil
 
   @doc """
-  Checks whether the address has sent user operations, with the query timeout of
+  Checks whether the address has sent user operations, not counting the ones of
+  the blocks that lost consensus, with the query timeout of
   `sender_to_user_operations/2`: the table has no index by the sender, so the
   check of an address without user operations may scan the whole table. Returns
   `{:ok, false}` when the microservice is disabled.
@@ -189,11 +190,19 @@ defmodule Explorer.Chain.UserOperation do
     if enabled?() do
       statement_timeout = Keyword.get(options, :statement_timeout, @default_statement_timeout)
 
+      query =
+        from(
+          operation in __MODULE__,
+          join: transaction in Transaction,
+          on:
+            transaction.hash == operation.transaction_hash and transaction.block_hash == operation.block_hash and
+              transaction.block_consensus == true,
+          where: operation.sender == ^address_hash
+        )
+
       options
       |> Chain.select_repo()
-      |> StatementTimeout.run(statement_timeout, fn repo ->
-        __MODULE__ |> where(sender: ^address_hash) |> repo.exists?()
-      end)
+      |> StatementTimeout.run(statement_timeout, fn repo -> repo.exists?(query) end)
     else
       {:ok, false}
     end
