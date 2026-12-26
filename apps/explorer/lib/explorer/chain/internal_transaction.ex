@@ -671,6 +671,59 @@ defmodule Explorer.Chain.InternalTransaction do
     |> preload_addresses(options)
   end
 
+  @doc """
+  Finds the internal transactions of each of the given transactions with one
+  query: the same ones `transaction_to_internal_transactions/2` returns for a
+  transaction without paging and preloaded associations, including the
+  `:include_zero_value` option, except that their `transaction` and `block` are
+  the given transactions and their blocks instead of ones loaded again. The
+  limit of #{@default_paging_options.page_size} internal transactions, the first
+  ones by index, applies to each transaction separately, not to all of them
+  together.
+
+  The transactions must have the `:block` association loaded.
+
+  Returns a map from a transaction hash to its internal transactions ordered by
+  index.
+  """
+  @spec transactions_to_internal_transactions([Transaction.t()], [
+          Chain.api?() | {:address_preloads, Keyword.t()} | {:include_zero_value, boolean()}
+        ]) ::
+          %{Hash.Full.t() => [__MODULE__.t()]}
+  def transactions_to_internal_transactions([], _options), do: %{}
+
+  def transactions_to_internal_transactions(transactions, options) when is_list(options) do
+    include_zero_value? = Keyword.get(options, :include_zero_value, true)
+    transactions_by_hash = Map.new(transactions, &{&1.hash, &1})
+
+    transaction_internal_transactions_query =
+      __MODULE__
+      |> join_transaction_query()
+      |> where(as(:transaction).hash == parent_as(:transaction_hashes).hash)
+      |> where_is_different_from_parent_transaction()
+      |> where_nonpending_operation()
+      |> include_zero_value(include_zero_value?)
+      |> limit(^@default_paging_options.page_size)
+      |> order_by([internal_transaction], asc: internal_transaction.index)
+      |> select_merge([transaction: transaction], %{transaction_hash: transaction.hash})
+
+    transactions
+    |> Enum.map(& &1.hash)
+    |> Chain.transaction_hashes_lateral_query(transaction_internal_transactions_query)
+    |> Chain.select_repo(options).all()
+    # not by the block number and the index: a reorg may have moved the transactions since they were read
+    |> Enum.map(fn internal_transaction ->
+      transaction = transactions_by_hash[internal_transaction.transaction_hash]
+      %{internal_transaction | transaction: transaction, block: transaction.block}
+    end)
+    |> preload_error(options)
+    |> preload_addresses(options)
+    |> Enum.group_by(& &1.transaction_hash)
+    |> Map.new(fn {transaction_hash, internal_transactions} ->
+      {transaction_hash, Enum.sort_by(internal_transactions, & &1.index)}
+    end)
+  end
+
   @spec block_to_internal_transactions(non_neg_integer(), [
           Chain.paging_options() | Chain.necessity_by_association_option() | Chain.api?()
         ]) ::

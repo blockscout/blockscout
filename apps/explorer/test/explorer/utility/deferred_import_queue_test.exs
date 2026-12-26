@@ -118,6 +118,13 @@ defmodule Explorer.Utility.DeferredImportQueueTest do
       assert DeferredImportQueue.block_numbers_pending?(:logs, [99, 100], api?: true)
     end
 
+    test "queued_block_numbers/3 returns the given heights that are in the queue" do
+      DeferredImportQueue.enqueue(Repo, :logs, [90], timestamps(DateTime.utc_now()))
+
+      assert DeferredImportQueue.queued_block_numbers(:logs, []) == []
+      assert DeferredImportQueue.queued_block_numbers(:logs, [99, 100], api?: true) == [100]
+    end
+
     test "stats/1 returns the count and the oldest inserted_at" do
       oldest = ~U[2026-01-01 00:00:00.000000Z]
       DeferredImportQueue.enqueue(Repo, :logs, [101], timestamps(oldest))
