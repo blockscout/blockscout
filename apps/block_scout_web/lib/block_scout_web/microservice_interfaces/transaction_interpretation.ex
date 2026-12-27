@@ -491,7 +491,7 @@ defmodule BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation do
 
     skip_sig_provider? = false
 
-    decoded_input = Transaction.decoded_input_data(mock_transaction, skip_sig_provider?, @api_true)
+    decoded_input = Transaction.decoded_input_data(mock_transaction, skip_sig_provider?, api?: true, include_abi?: true)
 
     {mock_transaction, decoded_input,
      decoded_input |> Transaction.format_decoded_input() |> TransactionView.decoded_input()}

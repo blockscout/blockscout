@@ -738,12 +738,9 @@ defmodule Explorer.Chain.Transaction do
   defp process_hex_revert_reason(hex_revert_reason, %__MODULE__{to_address: to_address, hash: hash}, options) do
     case Base.decode16(hex_revert_reason, case: :mixed) do
       {:ok, binary_revert_reason} ->
-        case find_and_decode(@default_error_abi, binary_revert_reason, hash) do
-          {:ok, {selector, values}} ->
-            {:ok, mapping} = selector_mapping(selector, values, hash)
-            identifier = Base.encode16(selector.method_id, case: :lower)
-            text = function_call(selector.function, mapping)
-            {:ok, identifier, text, mapping}
+        case do_decoded_input_data(binary_revert_reason, @default_error_abi, hash) do
+          {:ok, _, _, _, _} = decoded ->
+            maybe_include_abi(decoded, options)
 
           _ ->
             decoded_input_data(
@@ -770,18 +767,14 @@ defmodule Explorer.Chain.Transaction do
   defp revert_reason_to_address(%Address{contract_code: nil}), do: %NotLoaded{}
   defp revert_reason_to_address(to_address), do: to_address
 
-  # Because there is no contract association, we know the contract was not verified
-  @spec decoded_input_data(
-          NotLoaded.t() | __MODULE__.t(),
-          boolean(),
-          [Chain.api?()],
-          methods_map,
-          smart_contract_full_abi_map
-        ) :: error_type | success_type
-        when methods_map: map(),
-             smart_contract_full_abi_map: map(),
-             error_type: {:error, any()} | {:error, :contract_not_verified | :contract_verified, list()},
-             success_type: {:ok | binary(), any()} | {:ok, binary(), binary(), list()}
+  @type decoded_input :: {:ok, binary(), binary(), list()} | {:ok, binary(), binary(), list(), map()}
+
+  @doc """
+  Decode calldata. With `include_abi?: true`, each successful result (including
+  fallback candidates) also carries the original ABI item as its fifth element.
+  """
+  @spec decoded_input_data(NotLoaded.t() | t(), boolean(), Keyword.t(), map(), map()) ::
+          decoded_input() | {:error, atom()} | {:error, atom(), [decoded_input()]}
   def decoded_input_data(
         transaction,
         skip_sig_provider? \\ false,
@@ -960,7 +953,7 @@ defmodule Explorer.Chain.Transaction do
                smart_contract_full_abi_map
              ) do
           {:error, :contract_not_verified, []} ->
-            decode_function_call_via_sig_provider_wrapper(input, hash, skip_sig_provider?)
+            decode_function_call_via_sig_provider_wrapper(input, hash, skip_sig_provider?, options)
 
           {:error, :contract_not_verified, candidates} ->
             {:error, :contract_verified, candidates}
@@ -969,13 +962,20 @@ defmodule Explorer.Chain.Transaction do
             {:error, :could_not_decode}
         end
 
+      {:ok, _, _, _, _} = decoded ->
+        maybe_include_abi(decoded, options)
+
       output ->
         output
     end
   end
 
-  defp decode_function_call_via_sig_provider_wrapper(input, hash, skip_sig_provider?) do
-    case decode_function_call_via_sig_provider(input, hash, skip_sig_provider?) do
+  defp maybe_include_abi({:ok, identifier, text, mapping, _abi} = decoded, options) do
+    if options[:include_abi?], do: decoded, else: {:ok, identifier, text, mapping}
+  end
+
+  defp decode_function_call_via_sig_provider_wrapper(input, hash, skip_sig_provider?, options) do
+    case decode_function_call_via_sig_provider(input, hash, skip_sig_provider?, options) do
       [] ->
         {:error, :could_not_decode}
 
@@ -997,37 +997,44 @@ defmodule Explorer.Chain.Transaction do
     candidates =
       Enum.flat_map(methods, fn candidate ->
         case do_decoded_input_data(data, [candidate.abi], hash) do
-          {:ok, _, _, _} = decoded -> [decoded]
+          {:ok, _, _, _, _} = decoded -> [maybe_include_abi(decoded, options)]
           _ -> []
         end
       end)
 
-    {:error, :contract_not_verified,
-     if(candidates == [], do: decode_function_call_via_sig_provider(input, hash, skip_sig_provider?), else: candidates)}
+    candidates =
+      if candidates == [] do
+        decode_function_call_via_sig_provider(input, hash, skip_sig_provider?, options)
+      else
+        candidates
+      end
+
+    {:error, :contract_not_verified, candidates}
   end
 
   defp decode_without_contract_abi(_, _, _, _, _), do: {:error, :contract_not_verified, []}
 
   defp do_decoded_input_data(data, full_abi, hash) do
-    with {:ok, {selector, values}} <- find_and_decode(full_abi, data, hash),
+    with {:ok, {selector, values}, abi_item} <- find_and_decode(full_abi, data, hash),
          {:ok, mapping} <- selector_mapping(selector, values, hash),
          identifier <- Base.encode16(selector.method_id, case: :lower),
          text <- function_call(selector.function, mapping) do
-      {:ok, identifier, text, mapping}
+      {:ok, identifier, text, mapping, abi_item}
     end
   end
 
   defp decode_function_call_via_sig_provider(
          %{bytes: <<method_id::binary-size(4), _::binary>> = data} = input,
          hash,
-         skip_sig_provider?
+         skip_sig_provider?,
+         options
        ) do
     with true <- SigProviderInterface.enabled?(),
          false <- skip_sig_provider?,
          [_ | _] = abi <-
            ContractMethodsCache.fetch_sig_provider_abi(method_id, fn -> request_abi_from_sig_provider(input) end),
-         {:ok, _, _, _} = candidate <- do_decoded_input_data(data, abi, hash) do
-      [candidate]
+         {:ok, _, _, _, _} = candidate <- do_decoded_input_data(data, abi, hash) do
+      [maybe_include_abi(candidate, options)]
     else
       _ ->
         []
@@ -1035,7 +1042,7 @@ defmodule Explorer.Chain.Transaction do
   end
 
   # inputs shorter than a 4-byte method id cannot be a function call
-  defp decode_function_call_via_sig_provider(_input, _hash, _skip_sig_provider?), do: []
+  defp decode_function_call_via_sig_provider(_input, _hash, _skip_sig_provider?, _options), do: []
 
   defp request_abi_from_sig_provider(input) do
     with {:ok, result} <- SigProviderInterface.decode_function_call(input),
@@ -1118,11 +1125,9 @@ defmodule Explorer.Chain.Transaction do
   end
 
   defp find_and_decode(abi, data, hash) do
-    with {%FunctionSelector{}, _mapping} = result <-
-           abi
-           |> ABI.parse_specification()
-           |> ABI.find_and_decode(data) do
-      {:ok, alter_inputs_names(result)}
+    with {:ok, method_id, _} <- ABI.Util.split_method_id(data),
+         {:ok, selector, item} <- find_abi_item(abi, method_id) do
+      {:ok, alter_inputs_names({selector, ABI.decode(selector, data)}), item}
     end
   rescue
     e ->
@@ -1135,6 +1140,20 @@ defmodule Explorer.Chain.Transaction do
       end)
 
       {:error, :could_not_decode}
+  end
+
+  # Keep the source item alongside its selector. Parsed selectors lose the
+  # names of nested tuple components, and a function name can be overloaded.
+  defp find_abi_item(abi, method_id) do
+    Enum.find_value(abi, {:error, :no_matching_function}, fn item ->
+      case FunctionSelector.parse_specification_item(item) do
+        %FunctionSelector{method_id: ^method_id, type: type} = selector when type in [:function, :error] ->
+          {:ok, selector, item}
+
+        _ ->
+          nil
+      end
+    end)
   end
 
   defp alter_inputs_names({%FunctionSelector{input_names: names} = selector, mapping}) do
@@ -2472,11 +2491,10 @@ defmodule Explorer.Chain.Transaction do
   end
 
   @doc """
-  Receives as input list of transactions and returns decoded_input_data
-  Where
-    - `decoded_input_data` is list of results: either `{:ok, _identifier, _text, _mapping}` or `nil`
+  Decodes transactions in order, returning nil for inputs that cannot be decoded.
+  Pass `include_abi?: true` to retain the selected ABI item.
   """
-  @spec decode_transactions([__MODULE__.t()], boolean(), Keyword.t()) :: [nil | {:ok, String.t(), String.t(), map()}]
+  @spec decode_transactions([__MODULE__.t()], boolean(), Keyword.t()) :: [nil | decoded_input()]
   def decode_transactions(transactions, skip_sig_provider?, opts) do
     smart_contract_full_abi_map = combine_smart_contract_full_abi_map(transactions, opts)
 
@@ -2671,12 +2689,13 @@ defmodule Explorer.Chain.Transaction do
   defp put_preloaded_implementation_abis(acc, _not_loaded), do: acc
 
   @doc """
-  Receives as input result of decoded_input_data/5, returns either nil or decoded input in format: {:ok, _identifier, _text, _mapping}
+  Returns the first successful decoding, preserving its ABI item if requested.
   """
-  @spec format_decoded_input(any()) :: nil | {:ok, String.t(), String.t(), map()}
+  @spec format_decoded_input(any()) :: nil | decoded_input()
   def format_decoded_input({:error, _, []}), do: nil
   def format_decoded_input({:error, _, candidates}), do: Enum.at(candidates, 0)
   def format_decoded_input({:ok, _identifier, _text, _mapping} = decoded), do: decoded
+  def format_decoded_input({:ok, _, _, _, _} = decoded), do: decoded
   def format_decoded_input(_), do: nil
 
   @doc """
@@ -2684,6 +2703,8 @@ defmodule Explorer.Chain.Transaction do
   """
   @spec method_name(t(), any(), boolean()) :: binary() | nil
   def method_name(_, _, skip_sc_check? \\ false)
+
+  def method_name(_, {:ok, _, text, _, _}, _), do: parse_method_name(text, false)
 
   def method_name(_, {:ok, _method_id, text, _mapping}, _) do
     parse_method_name(text, false)

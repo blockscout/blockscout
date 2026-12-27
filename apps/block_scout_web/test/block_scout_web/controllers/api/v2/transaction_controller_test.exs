@@ -620,11 +620,69 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       request = get(conn, "/api/v2/transactions/" <> to_string(transaction.hash))
 
-      assert json_response(request, 200)
+      decoded = json_response(request, 200)["decoded_input"]
+      assert decoded["abi"] == hd(contract.abi)
+      assert decoded["method_call"] == "set(bytes arg0)"
+    end
+
+    test "returns the original custom error ABI and raw revert data", %{conn: conn} do
+      abi = %{
+        "name" => "InsufficientBalance",
+        "type" => "error",
+        "inputs" => [%{"name" => "balance", "type" => "uint256"}]
+      }
+
+      encoded = ABI.encode("InsufficientBalance(uint256)", [7])
+      insert(:contract_method, identifier: binary_part(encoded, 0, 4), abi: abi, type: "error")
+      raw = "0x" <> Base.encode16(encoded, case: :lower)
+
+      transaction =
+        :transaction
+        |> insert(to_address: nil, revert_reason: raw)
+        |> with_block(insert(:block), status: :error, error: "execution reverted")
+
+      request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+
+      assert %{"abi" => ^abi, "raw" => ^raw, "method_call" => "InsufficientBalance(uint256 balance)"} =
+               json_response(request, 200)["revert_reason"]
+    end
+
+    test "returns null ABI when only a function signature matches the revert data", %{conn: conn} do
+      insert(:contract_method)
+      raw = "0x" <> Base.encode16(ABI.encode("set(uint256)", [3]), case: :lower)
+
+      transaction =
+        :transaction
+        |> insert(to_address: nil, revert_reason: raw)
+        |> with_block(insert(:block), status: :error, error: "execution reverted")
+
+      request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+
+      assert %{"abi" => nil, "raw" => ^raw, "method_call" => "set(uint256 x)"} =
+               json_response(request, 200)["revert_reason"]
+    end
+
+    test "keeps undecodable revert reasons raw", %{conn: conn} do
+      transaction =
+        :transaction
+        |> insert(revert_reason: "denied")
+        |> with_block(insert(:block), status: :error, error: "execution reverted")
+
+      request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+      assert json_response(request, 200)["revert_reason"] == %{"raw" => "denied"}
     end
 
     if @chain_type == :suave do
       alias Explorer.Utility.LogFirstTopic
+
+      test "returns the ABI for the wrapped input", %{conn: conn} do
+        method = insert(:contract_method)
+        input = "0x" <> Base.encode16(ABI.encode("set(uint256)", [3]), case: :lower)
+        {_bid_contract, transaction} = insert_suave_bid_transaction(input)
+
+        request = get(conn, "/api/v2/transactions/#{transaction.hash}")
+        assert json_response(request, 200)["wrapped"]["decoded_input"]["abi"] == method.abi
+      end
 
       test "renders peeker starting with 0x", %{conn: conn} do
         {bid_contract, transaction} = insert_suave_bid_transaction()
@@ -4508,7 +4566,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
     # Inserts a Suave transaction sent to a bid contract, which is registered in
     # the `suave_bid_contracts` setting for the test. The wrapped transaction
     # fields required by the API schema are filled.
-    defp insert_suave_bid_transaction do
+    defp insert_suave_bid_transaction(wrapped_input \\ "0x") do
       bid_contract = insert(:address)
 
       old_env = Application.get_env(:explorer, Transaction, [])
@@ -4532,7 +4590,7 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
           execution_node_hash: bid_contract.hash,
           wrapped_type: 0,
           wrapped_to_address_hash: bid_contract.hash,
-          wrapped_input: "0x",
+          wrapped_input: wrapped_input,
           wrapped_hash: transaction_hash()
         )
         |> with_block()

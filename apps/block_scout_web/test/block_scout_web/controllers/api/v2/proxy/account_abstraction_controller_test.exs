@@ -253,7 +253,7 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionControllerTest do
     end
   end
 
-  describe "exchange rates of user operations" do
+  describe "user operation details" do
     setup do
       original_aa_config = Application.get_env(:explorer, Explorer.MicroserviceInterfaces.AccountAbstraction)
       original_tesla_adapter = Application.get_env(:tesla, :adapter)
@@ -284,6 +284,38 @@ defmodule BlockScoutWeb.API.V2.Proxy.AccountAbstractionControllerTest do
       end
 
       %{aa_bypass: aa_bypass}
+    end
+
+    test "includes the matching ABI for each decoded call", %{conn: conn, aa_bypass: aa_bypass} do
+      operation_hash = "0xcfb9123a6591d9f80ded2aec7e9842c2258c8e2a0d3c88f3a38a060aa10e9869"
+
+      batch_abi = %{
+        "type" => "function",
+        "name" => "executeBatch",
+        "inputs" => [
+          %{"name" => "calls", "type" => "tuple[]", "components" => [%{"name" => "amount", "type" => "uint256"}]}
+        ]
+      }
+
+      selector = ABI.FunctionSelector.parse_specification_item(batch_abi)
+      insert(:contract_method, identifier: selector.method_id, abi: batch_abi)
+      set_method = insert(:contract_method)
+
+      user_op =
+        operation_hash
+        |> create_user_op_data(nil, nil)
+        |> Map.put("call_data", "0x" <> Base.encode16(ABI.TypeEncoder.encode([[{3}]], selector), case: :lower))
+        |> Map.put("execute_call_data", "0x" <> Base.encode16(ABI.encode("set(uint256)", [3]), case: :lower))
+
+      expect_user_op(aa_bypass, operation_hash, user_op)
+
+      response =
+        conn
+        |> get("/api/v2/proxy/account-abstraction/operations/#{operation_hash}")
+        |> json_response(200)
+
+      assert response["decoded_call_data"]["abi"] == batch_abi
+      assert response["decoded_execute_call_data"]["abi"] == set_method.abi
     end
 
     test "user operation has the current and the historic exchange rate", %{conn: conn, aa_bypass: aa_bypass} do

@@ -465,6 +465,9 @@ defmodule Explorer.Chain.TransactionTest do
 
       assert {:ok, "08c379a0", "Error(string reason)", [{"reason", "string", "out of funds"}]} =
                Transaction.decoded_revert_reason(transaction, "0x" <> hex_reason)
+
+      assert {:ok, "08c379a0", _, _, %{"type" => "error", "name" => "Error", "inputs" => [%{"name" => "reason"}]}} =
+               Transaction.decoded_revert_reason(transaction, "0x" <> hex_reason, include_abi?: true)
     end
   end
 
@@ -491,6 +494,14 @@ defmodule Explorer.Chain.TransactionTest do
         with_query_sources(fn -> Transaction.decode_transactions([transaction], true, api?: true) end)
 
       assert [@decoded_set_10] = result
+      assert Enum.filter(sources, &(&1 in @abi_sources)) == []
+
+      {with_abi, sources} =
+        with_query_sources(fn ->
+          Transaction.decode_transactions([transaction], true, api?: true, include_abi?: true)
+        end)
+
+      assert [{:ok, "60fe47b1", "set(uint256 x)", _, %{"name" => "set", "type" => "function"}}] = with_abi
       assert Enum.filter(sources, &(&1 in @abi_sources)) == []
     end
 

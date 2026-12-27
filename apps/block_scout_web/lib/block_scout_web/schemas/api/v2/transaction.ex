@@ -340,7 +340,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.Transaction do
         },
         revert_reason: %Schema{
           oneOf: [
-            General.DecodedInput,
+            General.DecodedRevertReason,
             %Schema{
               type: :object,
               properties: %{raw: %Schema{anyOf: [General.HexData, %Schema{type: :string}], nullable: true}},

@@ -47,6 +47,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
   import BlockScoutWeb.Account.AuthController, only: [current_user: 1]
 
   @api_true [api?: true]
+  @decode_options [api?: true, include_abi?: true]
 
   def render("message.json", assigns) do
     ApiView.render("message.json", assigns)
@@ -91,7 +92,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
 
   def render("transaction.json", %{transaction: transaction, conn: conn}) do
     block_height = BlockNumber.get_max()
-    [decoded_input] = Transaction.decode_transactions([transaction], false, @api_true)
+    [decoded_input] = Transaction.decode_transactions([transaction], false, @decode_options)
 
     transaction
     |> with_chain_type_transformations()
@@ -505,7 +506,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
 
   defp prepare_transactions(transactions, conn, watchlist_names) do
     block_height = BlockNumber.get_max()
-    decoded_transactions = Transaction.decode_transactions(transactions, true, @api_true)
+    decoded_transactions = Transaction.decode_transactions(transactions, true, @decode_options)
     historic_exchange_rates = historic_exchange_rates(transactions)
 
     transactions
@@ -762,33 +763,43 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
   end
 
   defp prepare_revert_reason_for_single_transaction(transaction) do
-    case TransactionView.transaction_revert_reason(transaction, @api_true) do
-      {:error, _contract_not_verified, candidates} when candidates != [] ->
-        {:ok, method_id, text, mapping} = Enum.at(candidates, 0)
-        render(__MODULE__, "decoded_input.json", method_id: method_id, text: text, mapping: mapping, error?: true)
+    raw = TransactionView.get_pure_transaction_revert_reason(transaction)
 
-      {:ok, method_id, text, mapping} ->
-        render(__MODULE__, "decoded_input.json", method_id: method_id, text: text, mapping: mapping, error?: true)
-
-      _ ->
-        hex = TransactionView.get_pure_transaction_revert_reason(transaction)
-        render(__MODULE__, "revert_reason.json", raw: hex)
+    transaction
+    |> Transaction.decoded_revert_reason(raw, @decode_options)
+    |> Transaction.format_decoded_input()
+    |> case do
+      nil -> render(__MODULE__, "revert_reason.json", raw: raw)
+      decoded -> decoded |> decoded_input("error") |> Map.put("raw", raw)
     end
   end
 
   @doc """
-    Prepares decoded transaction info
+  Renders a decoded call, retaining its original ABI item when available.
   """
-  @spec decoded_input(any()) :: map() | nil
-  def decoded_input(decoded_input) do
-    case decoded_input do
-      {:ok, method_id, text, mapping} ->
-        render(__MODULE__, "decoded_input.json", method_id: method_id, text: text, mapping: mapping, error?: false)
+  @spec decoded_input(Transaction.decoded_input() | nil) :: map() | nil
+  def decoded_input(decoded), do: decoded_input(decoded, "function")
 
-      _ ->
-        nil
-    end
+  defp decoded_input({:ok, method_id, text, mapping, abi}, type) do
+    # Signature-provider fallbacks can decode a revert using a function
+    # signature, which is not an error ABI.
+    item = if abi["type"] == type, do: abi
+
+    {:ok, method_id, text, mapping}
+    |> decoded_input(type)
+    |> Map.put("abi", item)
   end
+
+  defp decoded_input({:ok, method_id, text, mapping}, type) do
+    render(__MODULE__, "decoded_input.json",
+      method_id: method_id,
+      text: text,
+      mapping: mapping,
+      error?: type == "error"
+    )
+  end
+
+  defp decoded_input(_, _), do: nil
 
   def prepare_method_mapping(mapping) do
     Enum.map(mapping, fn {name, type, value} ->
