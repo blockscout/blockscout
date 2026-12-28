@@ -2535,7 +2535,7 @@ defmodule Explorer.Chain.Transaction do
           []
       end)
       |> Enum.uniq()
-      |> ContractMethodsCache.find_contract_methods(opts)
+      |> ContractMethodsCache.find_contract_methods(Keyword.take(opts, [:api?]))
       |> Enum.into(empty_methods_map, &{&1.identifier, [&1]})
 
     # decode remaining transaction using methods map

@@ -769,8 +769,9 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
     |> Transaction.decoded_revert_reason(raw, @decode_options)
     |> Transaction.format_decoded_input()
     |> case do
+      # Clients use the presence of "raw" to identify undecoded revert reasons.
       nil -> render(__MODULE__, "revert_reason.json", raw: raw)
-      decoded -> decoded |> decoded_input("error") |> Map.put("raw", raw)
+      decoded -> decoded |> decoded_input("error") |> Map.put("raw_data", raw)
     end
   end
 

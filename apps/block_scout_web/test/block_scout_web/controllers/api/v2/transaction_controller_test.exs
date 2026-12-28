@@ -643,8 +643,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       request = get(conn, "/api/v2/transactions/#{transaction.hash}")
 
-      assert %{"abi" => ^abi, "raw" => ^raw, "method_call" => "InsufficientBalance(uint256 balance)"} =
-               json_response(request, 200)["revert_reason"]
+      reason = json_response(request, 200)["revert_reason"]
+      assert %{"abi" => ^abi, "raw_data" => ^raw, "method_call" => "InsufficientBalance(uint256 balance)"} = reason
+      refute Map.has_key?(reason, "raw")
     end
 
     test "returns null ABI when only a function signature matches the revert data", %{conn: conn} do
@@ -658,8 +659,9 @@ defmodule BlockScoutWeb.API.V2.TransactionControllerTest do
 
       request = get(conn, "/api/v2/transactions/#{transaction.hash}")
 
-      assert %{"abi" => nil, "raw" => ^raw, "method_call" => "set(uint256 x)"} =
-               json_response(request, 200)["revert_reason"]
+      reason = json_response(request, 200)["revert_reason"]
+      assert %{"abi" => nil, "raw_data" => ^raw, "method_call" => "set(uint256 x)"} = reason
+      refute Map.has_key?(reason, "raw")
     end
 
     test "keeps undecodable revert reasons raw", %{conn: conn} do
