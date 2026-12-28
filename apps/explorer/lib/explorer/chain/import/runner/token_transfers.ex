@@ -9,7 +9,7 @@ defmodule Explorer.Chain.Import.Runner.TokenTransfers do
 
   require Ecto.Query
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [dynamic: 1, dynamic: 2, from: 2]
 
   alias Ecto.{Changeset, Multi, Repo}
   alias Explorer.Chain.{Import, TokenTransfer}
@@ -107,74 +107,65 @@ defmodule Explorer.Chain.Import.Runner.TokenTransfers do
   end
 
   defp default_on_conflict do
-    case chain_identity() do
-      {:optimism, :celo} ->
-        from(
-          token_transfer in TokenTransfer,
-          update: [
-            set: [
-              # Don't update `log_index` as it is part of the composite primary
-              # key and used for the conflict target
-              transaction_hash: fragment("EXCLUDED.transaction_hash"),
-              amount: fragment("EXCLUDED.amount"),
-              amounts: fragment("EXCLUDED.amounts"),
-              from_address_hash: fragment("EXCLUDED.from_address_hash"),
-              to_address_hash: fragment("EXCLUDED.to_address_hash"),
-              token_contract_address_hash: fragment("EXCLUDED.token_contract_address_hash"),
-              token_ids: fragment("EXCLUDED.token_ids"),
-              token_type: fragment("EXCLUDED.token_type"),
-              block_consensus: fragment("EXCLUDED.block_consensus"),
-              inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", token_transfer.inserted_at),
-              updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", token_transfer.updated_at)
-            ]
-          ],
-          where:
-            fragment(
-              "(EXCLUDED.amount, EXCLUDED.amounts, EXCLUDED.from_address_hash, EXCLUDED.to_address_hash, EXCLUDED.token_contract_address_hash, EXCLUDED.token_ids, EXCLUDED.token_type, EXCLUDED.block_consensus, EXCLUDED.transaction_hash) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              token_transfer.amount,
-              token_transfer.amounts,
-              token_transfer.from_address_hash,
-              token_transfer.to_address_hash,
-              token_transfer.token_contract_address_hash,
-              token_transfer.token_ids,
-              token_transfer.token_type,
-              token_transfer.block_consensus,
-              token_transfer.transaction_hash
-            )
-        )
+    base_fields = [
+      # Don't update `block_hash` and `log_index` as they are part of the composite primary key and used for the conflict target
+      amount: dynamic(fragment("EXCLUDED.amount")),
+      amounts: dynamic(fragment("EXCLUDED.amounts")),
+      from_address_hash: dynamic(fragment("EXCLUDED.from_address_hash")),
+      to_address_hash: dynamic(fragment("EXCLUDED.to_address_hash")),
+      token_contract_address_hash: dynamic(fragment("EXCLUDED.token_contract_address_hash")),
+      token_ids: dynamic(fragment("EXCLUDED.token_ids")),
+      token_type: dynamic(fragment("EXCLUDED.token_type")),
+      block_consensus: dynamic(fragment("EXCLUDED.block_consensus")),
+      inserted_at: dynamic([token_transfer], fragment("LEAST(?, EXCLUDED.inserted_at)", token_transfer.inserted_at)),
+      updated_at: dynamic([token_transfer], fragment("GREATEST(?, EXCLUDED.updated_at)", token_transfer.updated_at))
+    ]
 
-      _ ->
-        from(
-          token_transfer in TokenTransfer,
-          update: [
-            set: [
-              # Don't update `transaction_hash` as it is part of the composite primary key and used for the conflict target
-              # Don't update `log_index` as it is part of the composite primary key and used for the conflict target
-              amount: fragment("EXCLUDED.amount"),
-              amounts: fragment("EXCLUDED.amounts"),
-              from_address_hash: fragment("EXCLUDED.from_address_hash"),
-              to_address_hash: fragment("EXCLUDED.to_address_hash"),
-              token_contract_address_hash: fragment("EXCLUDED.token_contract_address_hash"),
-              token_ids: fragment("EXCLUDED.token_ids"),
-              token_type: fragment("EXCLUDED.token_type"),
-              block_consensus: fragment("EXCLUDED.block_consensus"),
-              inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", token_transfer.inserted_at),
-              updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", token_transfer.updated_at)
-            ]
-          ],
-          where:
-            fragment(
-              "(EXCLUDED.amount, EXCLUDED.amounts, EXCLUDED.from_address_hash, EXCLUDED.to_address_hash, EXCLUDED.token_contract_address_hash, EXCLUDED.token_ids, EXCLUDED.token_type, EXCLUDED.block_consensus) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?)",
-              token_transfer.amount,
-              token_transfer.amounts,
-              token_transfer.from_address_hash,
-              token_transfer.to_address_hash,
-              token_transfer.token_contract_address_hash,
-              token_transfer.token_ids,
-              token_transfer.token_type,
-              token_transfer.block_consensus
-            )
+    base_condition =
+      dynamic(
+        [token_transfer],
+        fragment(
+          "(EXCLUDED.amount, EXCLUDED.amounts, EXCLUDED.from_address_hash, EXCLUDED.to_address_hash, EXCLUDED.token_contract_address_hash, EXCLUDED.token_ids, EXCLUDED.token_type, EXCLUDED.block_consensus) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?)",
+          token_transfer.amount,
+          token_transfer.amounts,
+          token_transfer.from_address_hash,
+          token_transfer.to_address_hash,
+          token_transfer.token_contract_address_hash,
+          token_transfer.token_ids,
+          token_transfer.token_type,
+          token_transfer.block_consensus
         )
-    end
+      )
+
+    {fields, condition} =
+      case on_conflict_chain_identity_extension(chain_identity()) do
+        {extension_fields, extension_condition} ->
+          {base_fields ++ extension_fields, dynamic(^base_condition or ^extension_condition)}
+
+        nil ->
+          {base_fields, base_condition}
+      end
+
+    from(
+      token_transfer in TokenTransfer,
+      update: ^[set: fields],
+      where: ^condition
+    )
   end
+
+  # On Celo `transaction_hash` is not a part of the conflict target (see `insert/3`), so it is
+  # updated there. On the other chains it is, and it must not be updated.
+  defp on_conflict_chain_identity_extension({:optimism, :celo}) do
+    {
+      [
+        transaction_hash: dynamic(fragment("EXCLUDED.transaction_hash"))
+      ],
+      dynamic(
+        [token_transfer],
+        fragment("EXCLUDED.transaction_hash IS DISTINCT FROM ?", token_transfer.transaction_hash)
+      )
+    }
+  end
+
+  defp on_conflict_chain_identity_extension(_), do: nil
 end

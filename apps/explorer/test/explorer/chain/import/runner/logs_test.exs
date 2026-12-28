@@ -2,6 +2,9 @@
 defmodule Explorer.Chain.Import.Runner.LogsTest do
   use Explorer.DataCase
 
+  use Utils.CompileTimeEnvHelper,
+    chain_identity: [:explorer, :chain_identity]
+
   alias Explorer.Chain
   alias Explorer.Chain.{Block, Log, TokenTransfer, Transaction}
   alias Explorer.Chain.Import.WriteLock
@@ -47,6 +50,32 @@ defmodule Explorer.Chain.Import.Runner.LogsTest do
 
       assert received_locks() == [:blocks, :logs]
     end
+
+    test "updates the changed fields of a log on conflict" do
+      block = insert(:block)
+      transaction = :transaction |> insert() |> with_block(block)
+      [address, other_address] = insert_list(2, :address)
+
+      import_log(block, transaction, address, 0)
+      [%Log{address_id: address_id}] = Repo.all(Log)
+      import_log(block, transaction, other_address, 0)
+
+      assert [%Log{address_id: other_address_id}] = Repo.all(Log)
+      assert other_address_id != address_id
+    end
+
+    if @chain_identity == {:optimism, :celo} do
+      test "updates the log when only its transaction index changes" do
+        block = insert(:block)
+        transaction = :transaction |> insert() |> with_block(block)
+        address = insert(:address)
+
+        import_log(block, transaction, address, 0)
+        import_log(block, transaction, address, 1)
+
+        assert [%Log{transaction_index: 1}] = Repo.all(Log)
+      end
+    end
   end
 
   def send_lock(_event, _measurements, %{query: query}, test_pid) do
@@ -55,6 +84,20 @@ defmodule Explorer.Chain.Import.Runner.LogsTest do
       query =~ ~r/FROM "blocks".*FOR SHARE/ -> send(test_pid, {:lock, :blocks})
       true -> :ok
     end
+  end
+
+  defp import_log(block, transaction, address, transaction_index) do
+    params = %{
+      address_hash: to_string(address.hash),
+      block_hash: block.hash,
+      block_number: block.number,
+      data: "0x01",
+      index: 0,
+      transaction_hash: transaction.hash,
+      transaction_index: transaction_index
+    }
+
+    assert {:ok, _} = Chain.import(%{logs: %{params: [params]}})
   end
 
   defp received_locks do
