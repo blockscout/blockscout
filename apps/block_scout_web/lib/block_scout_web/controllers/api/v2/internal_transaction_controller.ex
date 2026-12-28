@@ -5,8 +5,7 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionController do
 
   alias BlockScoutWeb.API.V2.InternalTransactionsPendingStatusHelper
   alias Explorer.Chain
-
-  alias Explorer.Chain.Cache.BackgroundMigrations
+  alias Explorer.Utility.InternalTransactionHelper
 
   import BlockScoutWeb.Chain,
     only: [
@@ -56,8 +55,8 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionController do
   def internal_transactions(conn, params) do
     transaction_hash = transaction_hash_from_params(params)
 
-    with true <-
-           BackgroundMigrations.get_heavy_indexes_create_internal_transactions_block_number_desc_transaction_index_desc_index_desc_index_finished(),
+    # the list is ordered by the primary key
+    with true <- InternalTransactionHelper.primary_key_updated?(),
          false <- transaction_hash == :invalid do
       paging_options = paging_options(params)
 

@@ -48,7 +48,6 @@ defmodule Explorer.Chain.Cache.BackgroundMigrations do
     key: :heavy_indexes_drop_token_transfers_token_contract_address_hash_transaction_hash_index_finished,
     key: :heavy_indexes_drop_token_transfers_block_number_index_finished,
     key: :heavy_indexes_drop_internal_transactions_from_address_hash_index_finished,
-    key: :heavy_indexes_create_internal_transactions_block_number_desc_transaction_index_desc_index_desc_index_finished,
     key: :heavy_indexes_create_addresses_verified_index_finished,
     key: :heavy_indexes_create_addresses_verified_hash_index_finished,
     key: :heavy_indexes_create_addresses_verified_transactions_count_desc_hash_index_finished,
@@ -114,7 +113,6 @@ defmodule Explorer.Chain.Cache.BackgroundMigrations do
     CreateAddressesVerifiedTransactionsCountDescHashIndex,
     CreateArbitrumBatchL2BlocksUnconfirmedBlocksIndex,
     CreateInternalTransactionsBlockNumberCreatedContractAddressIdPartialIndex,
-    CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex,
     CreateLogsAddressHashBlockNumberDescIndexDescIndex,
     CreateLogsAddressHashFirstTopicBlockNumberIndexIndex,
     CreateLogsAddressHashFirstTopicSecondTopicBlockNumberIndex,
@@ -309,15 +307,6 @@ defmodule Explorer.Chain.Cache.BackgroundMigrations do
     set_and_return_migration_status(
       DropInternalTransactionsFromAddressHashIndex,
       &set_heavy_indexes_drop_internal_transactions_from_address_hash_index_finished/1
-    )
-  end
-
-  defp handle_fallback(
-         :heavy_indexes_create_internal_transactions_block_number_desc_transaction_index_desc_index_desc_index_finished
-       ) do
-    set_and_return_migration_status(
-      CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex,
-      &set_heavy_indexes_create_internal_transactions_block_number_desc_transaction_index_desc_index_desc_index_finished/1
     )
   end
 

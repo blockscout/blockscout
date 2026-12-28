@@ -9,9 +9,7 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionControllerTest do
 
   describe "/internal-transactions" do
     setup do
-      BackgroundMigrations.set_heavy_indexes_create_internal_transactions_block_number_desc_transaction_index_desc_index_desc_index_finished(
-        true
-      )
+      BackgroundMigrations.set_heavy_indexes_update_internal_transactions_primary_key_finished(true)
 
       :ok
     end
@@ -329,12 +327,10 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionControllerTest do
       setup :verify_on_exit!
 
       setup do
-        initial_index_finished? =
-          BackgroundMigrations.get_heavy_indexes_create_internal_transactions_block_number_desc_transaction_index_desc_index_desc_index_finished()
+        initial_primary_key_updated? =
+          BackgroundMigrations.get_heavy_indexes_update_internal_transactions_primary_key_finished()
 
-        BackgroundMigrations.set_heavy_indexes_create_internal_transactions_block_number_desc_transaction_index_desc_index_desc_index_finished(
-          true
-        )
+        BackgroundMigrations.set_heavy_indexes_update_internal_transactions_primary_key_finished(true)
 
         initial_geth_config = Application.get_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth)
 
@@ -345,8 +341,8 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionControllerTest do
         )
 
         on_exit(fn ->
-          BackgroundMigrations.set_heavy_indexes_create_internal_transactions_block_number_desc_transaction_index_desc_index_desc_index_finished(
-            initial_index_finished?
+          BackgroundMigrations.set_heavy_indexes_update_internal_transactions_primary_key_finished(
+            initial_primary_key_updated?
           )
 
           Application.put_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth, initial_geth_config)
