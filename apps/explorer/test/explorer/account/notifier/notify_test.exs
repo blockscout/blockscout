@@ -171,5 +171,45 @@ defmodule Explorer.Account.Notifier.NotifyTest do
 
       assert notify == [nil]
     end
+
+    test "ERC-7984 transfers follow the ERC-20 watch flags and don't break the batch" do
+      watchlist_address =
+        :account_watchlist_address
+        |> build(watch_coin_input: true, watch_erc_20_input: true, watch_erc_20_output: false, notify_email: false)
+        |> Repo.account_repo().insert!()
+
+      address = insert(:address, hash: watchlist_address.address_hash)
+      token = insert(:token, type: "ERC-7984", name: "Confidential Token")
+
+      [incoming_transaction, outgoing_transaction] =
+        for attrs <- [[to_address: address], [from_address: address]] do
+          transaction = with_block(insert(:transaction))
+
+          insert(
+            :token_transfer,
+            [
+              transaction: transaction,
+              block: transaction.block,
+              block_number: transaction.block_number,
+              token_contract_address: token.contract_address,
+              token_type: "ERC-7984",
+              amount: nil
+            ] ++ attrs
+          )
+
+          transaction
+        end
+
+      coin_transaction = with_block(insert(:transaction, to_address: address))
+
+      Notify.call([incoming_transaction, outgoing_transaction, coin_transaction])
+
+      notifications = WatchlistNotification |> order_by(:id) |> Repo.account_repo().all()
+
+      assert Enum.map(notifications, &{&1.transaction_hash, &1.type, &1.direction, &1.subject, &1.name}) == [
+               {incoming_transaction.hash, "ERC-7984", "incoming", "Confidential transfer", "Confidential Token"},
+               {coin_transaction.hash, "COIN", "incoming", "Coin transaction", "ETH"}
+             ]
+    end
   end
 end

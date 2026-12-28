@@ -135,5 +135,40 @@ defmodule Explorer.Account.Notifier.EmailTest do
                  to: "john@blockscout.com"
                }
     end
+
+    test "doesn't show zero amount for a confidential transfer" do
+      {:ok, transaction_hash} =
+        string_to_full_hash("0x5d5ff210261f1b2d6e4af22ea494f428f9997d4ab614a629d4f1390004b3e80d")
+
+      {:ok, from_hash} = string_to_address_hash("0x092D537737E767Dae48c28aE509f34094496f030")
+      {:ok, to_hash} = string_to_address_hash("0x3078dd38f00B0D8D4d2b4B5010bE53F2A0b934E5")
+
+      watchlist_address = %WatchlistAddress{
+        name: "wallet",
+        watchlist: %Watchlist{identity: %Identity{name: "John Snow", email: "john@blockscout.com"}},
+        address_hash: to_hash,
+        notify_email: true
+      }
+
+      watchlist_notification = %WatchlistNotification{
+        watchlist_address: watchlist_address,
+        transaction_hash: transaction_hash,
+        from_address_hash: from_hash,
+        to_address_hash: to_hash,
+        direction: "incoming",
+        method: "transfer",
+        block_number: 24_121_177,
+        amount: Decimal.new(0),
+        subject: "Confidential transfer",
+        transaction_fee: Decimal.new(210_000),
+        name: "Confidential Token",
+        type: "ERC-7984"
+      }
+
+      email = compose(watchlist_notification, watchlist_address)
+
+      assert %{"amount" => "Confidential amount of ", "name" => "Confidential Token"} =
+               email.private.send_grid_template.dynamic_template_data
+    end
   end
 end
