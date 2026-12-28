@@ -162,11 +162,13 @@ function mergeNode(a, b, path) {
     return result;
   }
 
-  // Same scalar type, differing metadata only.
+  // Same scalar type: preserve both shapes if only one has an enum.
   if (a.type !== undefined && a.type === b.type) {
+    if ((a.enum !== undefined) !== (b.enum !== undefined)) {
+      return conflictUnion(a, b, path, "enum vs non-enum schema");
+    }
     const result = metaFirstWins(a, b);
     result.type = a.type;
-    if (a.enum !== undefined || b.enum !== undefined) result.enum = dedupeDeep([...(a.enum ?? []), ...(b.enum ?? [])]);
     return result;
   }
 

@@ -55,3 +55,27 @@ test("untyped enum values must fit the declared type before merging", (t) => {
   writeSpec("public.yaml", { enum: ["pending"] });
   assert.deepEqual(merge(), { type: "string", enum: ["pending", "ok"] });
 });
+
+test("plain same-type schemas stay valid after merging multiple enums", (t) => {
+  const { writeSpec, merge } = setup(t);
+  writeSpec("public.yaml", { type: "string", enum: ["ok"] });
+  writeSpec("private.yaml", { type: "string", enum: ["pending"] });
+  const plain = { type: "string" };
+  writeSpec("chains/example.yaml", plain);
+  assert.deepEqual(merge(), {
+    anyOf: [{ type: "string", enum: ["ok", "pending"] }, plain],
+  });
+});
+
+test("enum and non-enum scalar alternatives are preserved in both orders", (t) => {
+  const { writeSpec, merge } = setup(t);
+  const restricted = { type: "string", enum: ["ok"], description: "Known status" };
+  const plain = { type: "string", minLength: 2 };
+  writeSpec("public.yaml", restricted);
+  writeSpec("private.yaml", plain);
+  assert.deepEqual(merge(), { anyOf: [restricted, plain] });
+
+  writeSpec("public.yaml", plain);
+  writeSpec("private.yaml", restricted);
+  assert.deepEqual(merge(), { anyOf: [plain, restricted] });
+});
