@@ -24,6 +24,7 @@ defmodule Indexer.Helper do
   alias Explorer.Chain.Cache.LatestL1BlockNumber
   alias Explorer.Chain.Hash
   alias Explorer.SmartContract.Reader, as: ContractReader
+  alias Indexer.BufferedTask
   alias Indexer.Fetcher.Beacon.Blob, as: BeaconBlobFetcher
   alias Indexer.Fetcher.Beacon.Client, as: BeaconClient
 
@@ -1060,4 +1061,63 @@ defmodule Indexer.Helper do
       reducer.(data, acc)
     end
   end
+
+  @doc """
+  Reduces all the entries returned by `fetch_page` page by page. Applicable for fetchers' `init` function
+  (for modules that implement `Indexer.BufferedTask`) that may have a big backlog of entries.
+
+  The next page is requested only when the queue of the fetcher has room for it, so neither the whole backlog is kept
+  in memory nor a database transaction is held open while the backlog is being processed. Unlike limiting the number
+  of entries per `init` call, it neither requires the fetcher to poll nor lets the entries that are constantly retried
+  block the rest of the backlog.
+
+  The page size is set by `INDEXER_FETCHER_INIT_PAGE_SIZE`.
+
+  ## Parameters
+
+    - `initial`: The initial accumulator.
+    - `reducer`: A function that takes an entry and the accumulator and returns the updated accumulator.
+    - `module`: The fetcher, which is also the name of its `Indexer.BufferedTask` process.
+    - `fetch_page`: A function that takes the last entry of the previous page (`nil` for the first page) and the page
+      size, and returns the list of the following entries. The entries must have a stable order.
+
+  ## Returns
+
+  The final accumulator.
+  """
+  @spec reduce_in_pages(acc, (entry, acc -> acc), module(), (entry | nil, pos_integer() -> [entry])) :: acc
+        when entry: term(), acc: term()
+  def reduce_in_pages(initial, reducer, module, fetch_page) do
+    page_size = Application.get_env(:indexer, :fetcher_init_page_size)
+
+    do_reduce_in_pages(initial, reducer, module, fetch_page, page_size, nil)
+  end
+
+  defp do_reduce_in_pages(acc, reducer, module, fetch_page, page_size, last_entry) do
+    page = fetch_page.(last_entry, page_size)
+    new_acc = Enum.reduce(page, acc, reducer)
+
+    if length(page) < page_size do
+      new_acc
+    else
+      wait_for_queue_room(module, page_size)
+      do_reduce_in_pages(new_acc, reducer, module, fetch_page, page_size, List.last(page))
+    end
+  end
+
+  # Waits until at least half of the page is processed. If the queue is shrunk by the memory monitor, waits until the
+  # next page fits into it as a whole or, if the page is bigger than the queue, until the queue is empty.
+  defp wait_for_queue_room(module, page_size) do
+    # the process is not started when `init` is called directly, e.g. in tests
+    if GenServer.whereis(module) && !queue_has_room?(BufferedTask.queue_size(module), page_size) do
+      :timer.sleep(@enqueue_busy_waiting_timeout)
+      wait_for_queue_room(module, page_size)
+    end
+  end
+
+  defp queue_has_room?({0, _maximum_size}, _page_size), do: true
+  defp queue_has_room?({size, nil}, page_size), do: size <= div(page_size, 2)
+
+  defp queue_has_room?({size, maximum_size}, page_size),
+    do: size <= div(page_size, 2) and size + page_size <= maximum_size
 end

@@ -14,7 +14,7 @@ defmodule Indexer.Fetcher.SignedAuthorizationStatus do
 
   import Explorer.Chain.SignedAuthorization.Reader,
     only: [
-      stream_blocks_to_refetch_signed_authorizations_statuses: 2,
+      blocks_with_missing_statuses_page: 2,
       address_hashes_to_latest_authorizations: 1
     ]
 
@@ -24,6 +24,7 @@ defmodule Indexer.Fetcher.SignedAuthorizationStatus do
   alias Explorer.Chain.Cache.Accounts
   alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
   alias Indexer.{BufferedTask, Tracer}
+  alias Indexer.Helper, as: IndexerHelper
 
   @failed_to_import "failed to import signed_authorization status for transactions: "
 
@@ -132,16 +133,13 @@ defmodule Indexer.Fetcher.SignedAuthorizationStatus do
 
   @impl BufferedTask
   def init(initial, reducer, _) do
-    stream_reducer = RangesHelper.stream_reducer_traceable(reducer)
-
-    # here we stream only block hashes, transactions are preloaded later by `preload_entries/1`
-    {:ok, final} =
-      stream_blocks_to_refetch_signed_authorizations_statuses(
-        initial,
-        stream_reducer
-      )
-
-    final
+    # here we enqueue only block hashes, transactions are preloaded later by `preload_entries/1`
+    IndexerHelper.reduce_in_pages(
+      initial,
+      RangesHelper.stream_reducer_traceable(reducer),
+      __MODULE__,
+      &blocks_with_missing_statuses_page/2
+    )
   end
 
   @doc """

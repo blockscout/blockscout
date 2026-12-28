@@ -6,7 +6,6 @@ defmodule Explorer.Chain.Filecoin.PendingAddressOperation do
 
   use Explorer.Schema
 
-  import Explorer.Chain, only: [add_fetcher_limit: 2]
   alias Explorer.Chain.{Address, Hash}
   alias Explorer.Repo
 
@@ -68,19 +67,21 @@ defmodule Explorer.Chain.Filecoin.PendingAddressOperation do
   end
 
   @doc """
-  Returns a stream of pending operations.
+  Returns a page of pending operations that have never been fetched.
+
+  ## Parameters
+  - `last_operation`: The last operation of the previous page, `nil` for the first page.
+  - `limit`: The maximum size of the page.
   """
-  @spec stream(
-          initial :: accumulator,
-          reducer :: (entry :: term(), accumulator -> accumulator),
-          limited? :: boolean()
-        ) :: {:ok, accumulator}
-        when accumulator: term()
-  def stream(initial, reducer, limited? \\ false)
-      when is_function(reducer, 2) do
+  @spec fresh_operations_page(t() | nil, pos_integer()) :: [t()]
+  def fresh_operations_page(last_operation, limit) do
     fresh_operations_query()
+    |> after_operation(last_operation)
     |> order_by([op], desc: op.address_hash)
-    |> add_fetcher_limit(limited?)
-    |> Repo.stream_reduce(initial, reducer)
+    |> limit(^limit)
+    |> Repo.all(timeout: :infinity)
   end
+
+  defp after_operation(query, nil), do: query
+  defp after_operation(query, %__MODULE__{address_hash: hash}), do: where(query, [op], op.address_hash < ^hash)
 end

@@ -575,6 +575,15 @@ defmodule Indexer.BufferedTask do
   end
 
   @doc """
+  Returns the number of entries in the queue of the `BufferedTask` and the maximum size of the queue, which is `nil`
+  unless the queue is shrunk by the memory monitor.
+  """
+  @spec queue_size(GenServer.name()) :: {non_neg_integer(), non_neg_integer() | nil}
+  def queue_size(server) do
+    GenServer.call(server, :queue_size)
+  end
+
+  @doc """
     Starts a `BufferedTask` process for the given callback module.
 
     This function is generally not called directly in application code. Instead,
@@ -823,6 +832,11 @@ defmodule Indexer.BufferedTask do
     count = length(current_buffer) + current_front_buffer_count + Enum.count(bound_queue) * max_batch_size
 
     {:reply, %{buffer: count, tasks: Enum.count(task_ref_to_batch)}, state}
+  end
+
+  # Returns the current size of the queue and its maximum size (`nil` if the queue is not shrunk).
+  def handle_call(:queue_size, _from, %__MODULE__{bound_queue: bound_queue} = state) do
+    {:reply, {bound_queue.size, bound_queue.maximum_size}, state}
   end
 
   # Retrieves the full internal state of the BufferedTask.

@@ -15,6 +15,7 @@ defmodule Indexer.Fetcher.Beacon.Blob do
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Fetcher.Beacon.Blob.Supervisor, as: BlobSupervisor
   alias Indexer.Fetcher.Beacon.Client
+  alias Indexer.Helper, as: IndexerHelper
 
   @behaviour BufferedTask
 
@@ -62,19 +63,12 @@ defmodule Indexer.Fetcher.Beacon.Blob do
 
   @impl BufferedTask
   def init(initial, reducer, state) do
-    {:ok, final} =
-      Reader.stream_missed_blob_transactions_timestamps(
-        initial,
-        fn fields, acc ->
-          fields
-          |> entry()
-          |> reducer.(acc)
-        end,
-        state.start_block,
-        state.end_block
-      )
-
-    final
+    IndexerHelper.reduce_in_pages(
+      initial,
+      fn block_timestamp, acc -> block_timestamp |> entry() |> reducer.(acc) end,
+      __MODULE__,
+      &Reader.missed_blob_transactions_timestamps_page(&1, &2, state.start_block, state.end_block)
+    )
   end
 
   @impl BufferedTask

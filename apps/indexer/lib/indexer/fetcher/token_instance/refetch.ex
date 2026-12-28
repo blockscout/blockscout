@@ -11,6 +11,7 @@ defmodule Indexer.Fetcher.TokenInstance.Refetch do
 
   alias Explorer.Chain.Token.Instance
   alias Indexer.BufferedTask
+  alias Indexer.Helper, as: IndexerHelper
 
   @behaviour BufferedTask
 
@@ -28,12 +29,7 @@ defmodule Indexer.Fetcher.TokenInstance.Refetch do
 
   @impl BufferedTask
   def init(initial_acc, reducer, _) do
-    {:ok, acc} =
-      Instance.stream_token_instances_marked_to_refetch(initial_acc, fn data, acc ->
-        reducer.(data, acc)
-      end)
-
-    acc
+    IndexerHelper.reduce_in_pages(initial_acc, reducer, __MODULE__, &Instance.instances_marked_to_refetch_page/2)
   end
 
   @impl BufferedTask

@@ -13,7 +13,8 @@ defmodule Explorer.Chain.Beacon.Reader do
       where: 3,
       join: 5,
       select: 3,
-      select_merge: 3
+      select_merge: 3,
+      with_cte: 3
     ]
 
   import Explorer.Chain, only: [select_repo: 1]
@@ -148,19 +149,25 @@ defmodule Explorer.Chain.Beacon.Reader do
   end
 
   @doc """
-  Returns a stream of all unique block timestamps containing missing data blobs.
+  Returns a page of unique timestamps of the blocks containing missing data blobs, the oldest first.
   Filters blocks by `min_block` and `max_block` if provided.
+
+  The timestamps are collected in a materialized CTE before sorting: otherwise the planner may prefer to walk all the
+  transactions in the index order looking for a few matching ones.
+
+  ## Parameters
+  - `last_timestamp`: The last timestamp of the previous page, `nil` for the first page.
+  - `limit`: The maximum size of the page.
+  - `min_block`: The number of the first block to include.
+  - `max_block`: The number of the last block to include.
   """
-  @spec stream_missed_blob_transactions_timestamps(
-          initial :: accumulator,
-          reducer :: (entry :: DateTime.t(), accumulator -> accumulator),
+  @spec missed_blob_transactions_timestamps_page(
+          last_timestamp :: DateTime.t() | nil,
+          limit :: pos_integer(),
           min_block :: integer() | nil,
-          max_block :: integer() | nil,
-          options :: []
-        ) :: {:ok, accumulator}
-        when accumulator: term()
-  def stream_missed_blob_transactions_timestamps(initial, reducer, min_block, max_block, options \\ [])
-      when is_list(options) do
+          max_block :: integer() | nil
+        ) :: [DateTime.t()]
+  def missed_blob_transactions_timestamps_page(last_timestamp, limit, min_block, max_block) do
     query =
       from(
         transaction_blob in subquery(
@@ -185,19 +192,29 @@ defmodule Explorer.Chain.Beacon.Reader do
       if DenormalizationHelper.transactions_denormalization_finished?() do
         query
         |> distinct([transaction_blob, transaction, blob], transaction.block_timestamp)
-        |> select([transaction_blob, transaction, blob], transaction.block_timestamp)
+        |> select([transaction_blob, transaction, blob], %{block_timestamp: transaction.block_timestamp})
       else
         query
         |> join(:inner, [transaction_blob, transaction, blob], block in Block, on: block.hash == transaction.block_hash)
         |> distinct([transaction_blob, transaction, blob, block], block.timestamp)
-        |> select([transaction_blob, transaction, blob, block], block.timestamp)
+        |> select([transaction_blob, transaction, blob, block], %{block_timestamp: block.timestamp})
       end
 
-    query_with_denormalization
-    |> add_min_block_filter(min_block)
-    |> add_max_block_filter(max_block)
-    |> Repo.stream_reduce(initial, reducer)
+    missed_timestamps =
+      query_with_denormalization
+      |> add_min_block_filter(min_block)
+      |> add_max_block_filter(max_block)
+
+    from(missed in {"missed_timestamps", Transaction}, select: missed.block_timestamp)
+    |> with_cte("missed_timestamps", as: ^missed_timestamps, materialized: true)
+    |> after_timestamp(last_timestamp)
+    |> order_by([missed], asc: missed.block_timestamp)
+    |> limit(^limit)
+    |> Repo.all(timeout: :infinity)
   end
+
+  defp after_timestamp(query, nil), do: query
+  defp after_timestamp(query, timestamp), do: where(query, [missed], missed.block_timestamp > ^timestamp)
 
   defp add_min_block_filter(query, block_number) do
     if is_integer(block_number) do

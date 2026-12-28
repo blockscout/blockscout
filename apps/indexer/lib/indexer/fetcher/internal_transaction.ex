@@ -38,6 +38,7 @@ defmodule Indexer.Fetcher.InternalTransaction do
 
   alias Explorer.Chain.Cache.{Accounts, Blocks}
   alias Indexer.{BufferedTask, Tracer}
+  alias Indexer.Helper, as: IndexerHelper
   alias Indexer.Transform.{AddressCoinBalances, Addresses, AddressTokenBalances}
   alias Indexer.Transform.Celo.TransactionTokenTransfers, as: CeloTransactionTokenTransfers
 
@@ -111,44 +112,20 @@ defmodule Indexer.Fetcher.InternalTransaction do
 
   @impl BufferedTask
   def init(initial, reducer, json_rpc_named_arguments) do
-    stream_reducer = RangesHelper.stream_reducer_traceable(reducer)
+    traceable_reducer = RangesHelper.stream_reducer_traceable(reducer)
+    # when the fetcher is disabled, only the operations with priority are processed
+    with_priority? = disabled?()
 
-    if disabled?() do
-      {:ok, final} =
-        case queue_data_type(json_rpc_named_arguments) do
-          :block_number ->
-            PendingBlockOperation.stream_blocks_with_unfetched_internal_transactions(
-              initial,
-              stream_reducer,
-              false,
-              true
-            )
+    fetch_page =
+      case queue_data_type(json_rpc_named_arguments) do
+        :block_number ->
+          &PendingBlockOperation.unfetched_block_numbers_page(&1, &2, with_priority?)
 
-          :transaction_params ->
-            PendingTransactionOperation.stream_transactions_with_unfetched_internal_transactions(
-              initial,
-              stream_reducer,
-              false,
-              true
-            )
-        end
+        :transaction_params ->
+          &PendingTransactionOperation.unfetched_transactions_page(&1, &2, with_priority?)
+      end
 
-      final
-    else
-      {:ok, final} =
-        case queue_data_type(json_rpc_named_arguments) do
-          :block_number ->
-            PendingBlockOperation.stream_blocks_with_unfetched_internal_transactions(initial, stream_reducer)
-
-          :transaction_params ->
-            PendingTransactionOperation.stream_transactions_with_unfetched_internal_transactions(
-              initial,
-              stream_reducer
-            )
-        end
-
-      final
-    end
+    IndexerHelper.reduce_in_pages(initial, traceable_reducer, __MODULE__, fetch_page)
   end
 
   defp params(%{block_number: block_number, hash: hash, index: index}) when is_integer(block_number) do
