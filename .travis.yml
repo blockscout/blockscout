@@ -22,4 +22,4 @@ jobs:
       script: ci/script.sh
       env:
         - TEST_IMAGE_NAME=hexpm/elixir
-        - TEST_IMAGE_TAG=1.14.5-erlang-25.3.2.6-ubuntu-jammy-20230126
+        - TEST_IMAGE_TAG=1.14.5-erlang-25.3.2.21-ubuntu-jammy-20261110

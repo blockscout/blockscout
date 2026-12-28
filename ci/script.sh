@@ -10,7 +10,7 @@ PROD_RELEASE_BRANCH="${PROD_RELEASE_BRANCH:-master}"
 DEV_RELEASE_BRANCH="${DEV_RELEASE_BRANCH:-development}"
 DOCKER_IMAGE_NAME="${DOCKER_IMAGE_NAME:-zencash/blockscout}"
 TEST_IMAGE_NAME="${TEST_IMAGE_NAME:-hexpm/elixir}"
-TEST_IMAGE_TAG="${TEST_IMAGE_TAG:-1.14.5-erlang-25.3.2.6-ubuntu-jammy-20230126}"
+TEST_IMAGE_TAG="${TEST_IMAGE_TAG:-1.14.5-erlang-25.3.2.21-ubuntu-jammy-20261110}"
 
 # absolute path to project from relative location of this script
 workdir="$( cd "$( dirname "${BASH_SOURCE[0]}" )/.." &> /dev/null && pwd )"

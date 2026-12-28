@@ -1,5 +1,5 @@
 ARG ARG_IMAGE_NAME=hexpm/elixir
-ARG ARG_IMAGE_VERSION=1.14.5-erlang-25.3.2.6-ubuntu-jammy-20230126
+ARG ARG_IMAGE_VERSION=1.14.5-erlang-25.3.2.21-ubuntu-jammy-20261110
 
 FROM $ARG_IMAGE_NAME:$ARG_IMAGE_VERSION as builder
 
