@@ -56,7 +56,8 @@ defmodule BlockScoutWeb.Chain.MarketHistoryChartController do
   def encode_market_history_data(market_history_data, current_total_supply) do
     market_history_data
     |> Enum.map(fn day ->
-      market_cap = if day.market_cap, do: day.market_cap, else: Decimal.mult(current_total_supply, day.closing_price)
+      market_cap =
+        day.market_cap || (day.closing_price && Decimal.mult(current_total_supply, day.closing_price))
 
       Map.put(day, :market_cap, market_cap)
     end)

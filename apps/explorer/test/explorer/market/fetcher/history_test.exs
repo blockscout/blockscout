@@ -7,7 +7,7 @@ defmodule Explorer.Market.Fetcher.HistoryTest do
   alias Explorer.Market.{MarketHistory, Source}
   alias Explorer.Market.Fetcher.History
   alias Explorer.Market.Source.TestSource
-  alias Explorer.Market.Source.CryptoCompare
+  alias Explorer.Market.Source.{CoinGecko, CoinMarketCap, CryptoCompare}
   alias Explorer.Repo
   alias Plug.Conn
 
@@ -211,6 +211,84 @@ defmodule Explorer.Market.Fetcher.HistoryTest do
     secondary = Repo.get_by(MarketHistory, date: date, secondary_coin: true)
     assert secondary.market_cap == Decimal.new(40)
     assert secondary.closing_price == Decimal.new(4)
+  end
+
+  for {source, coin_id, secondary_coin_id} <- [
+        {CoinGecko, "native", "secondary"},
+        {CoinMarketCap, "1", "2"}
+      ] do
+    test "keeps #{inspect(source)} market cap and stored prices when fetched prices are zero" do
+      source = unquote(source)
+      bypass = Bypass.open()
+      source_configuration = Application.get_env(:explorer, source)
+      market_source_configuration = Application.get_env(:explorer, Source)
+
+      Application.put_env(:explorer, Source, market_cap_use_secondary_coin?: true)
+
+      Application.put_env(:explorer, source,
+        base_url: "http://localhost:#{bypass.port}",
+        coin_id: unquote(coin_id),
+        secondary_coin_id: unquote(secondary_coin_id),
+        currency: "usd",
+        currency_id: "2781"
+      )
+
+      Application.put_env(:tesla, :adapter, Tesla.Adapter.Mint)
+
+      on_exit(fn ->
+        Application.put_env(:explorer, source, source_configuration)
+        Application.put_env(:explorer, Source, market_source_configuration)
+        Application.put_env(:tesla, :adapter, Explorer.Mock.TeslaAdapter)
+      end)
+
+      Bypass.expect(bypass, &Conn.resp(&1, 200, zero_price_response(source)))
+
+      date = ~D[2025-02-12]
+
+      insert(:market_history,
+        date: date,
+        opening_price: Decimal.new(3),
+        closing_price: Decimal.new(4),
+        market_cap: Decimal.new(30),
+        secondary_coin: true
+      )
+
+      {:ok, prices} = source.fetch_secondary_coin_price_history(1)
+      {:ok, market_caps} = source.fetch_market_cap_history(1)
+
+      type_state = %{source: source, max_failed_attempts: 3, failed_attempts: 0, finished?: true, records: []}
+
+      state = %{
+        types_states: %{
+          native_coin_price_history: type_state,
+          secondary_coin_price_history: %{type_state | records: prices},
+          market_cap_history: %{type_state | finished?: false},
+          tvl_history: type_state
+        },
+        day_count: 1
+      }
+
+      assert {:noreply, _state} = History.handle_info({nil, {:market_cap_history, {:ok, market_caps}}}, state)
+
+      assert [record] = Repo.all(MarketHistory)
+      assert record.secondary_coin
+      assert record.opening_price == Decimal.new(3)
+      assert record.closing_price == Decimal.new(4)
+      assert record.market_cap == Decimal.new(40)
+    end
+  end
+
+  # 1739318400 is 2025-02-12 00:00:00 UTC
+  defp zero_price_response(CoinGecko) do
+    ~s({"prices": [[1739318400000, 0]], "market_caps": [[1739318400000, 40]]})
+  end
+
+  defp zero_price_response(CoinMarketCap) do
+    """
+    {"data": {"quotes": [
+      {"timestamp": "2025-02-12T00:00:00.000Z", "quote": {"2781": {"price": 0, "market_cap": 40}}}
+    ]}}
+    """
   end
 
   test "current day values are saved in state" do

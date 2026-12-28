@@ -101,6 +101,14 @@ defmodule BlockScoutWeb.API.V2.StatsControllerTest do
       assert ["1001", "1002", "1003"] == conn |> market_chart() |> Enum.map(& &1["market_cap"])
     end
 
+    test "/stats/charts/market handles a day without price and market cap", %{conn: conn} do
+      today = Date.utc_today()
+      insert(:market_history, date: today)
+      insert(:market_history, date: Date.add(today, -1), opening_price: nil, closing_price: nil, tvl: Decimal.new(7))
+
+      assert [_today, %{"closing_price" => nil, "market_cap" => nil, "tvl" => "7"}] = market_chart(conn)
+    end
+
     test "/stats/charts/market replaces only market cap if configured", %{conn: conn} do
       insert_native_history()
       insert_secondary_history()
