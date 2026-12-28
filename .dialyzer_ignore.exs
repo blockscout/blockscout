@@ -37,6 +37,8 @@
     {"lib/explorer/chain/smart_contract.ex", :call_without_opaque},
     {"lib/explorer/chain/token.ex", :call_without_opaque},
     {"lib/explorer/market/fetcher/token.ex", :call_without_opaque},
+    {"lib/explorer/migrator/sanitize_erc1155_current_token_balances_without_token_ids.ex", :call_without_opaque},
+    {"lib/explorer/migrator/sanitize_erc721_token_instance_owners.ex", :call_without_opaque},
     {"lib/explorer/smart_contract/solidity/code_compiler.ex", :call_without_opaque},
     {"lib/indexer/fetcher/arbitrum/workers/backfill.ex", :call_without_opaque},
     {"lib/indexer/fetcher/beacon/deposit/status.ex", :call_without_opaque},
