@@ -159,7 +159,7 @@ defmodule Explorer.Account.Notifier.EmailTest do
         method: "transfer",
         block_number: 24_121_177,
         amount: Decimal.new(0),
-        subject: "Confidential transfer",
+        subject: "Confidential transfer of 0x0000000000000000000000000000000000000001",
         transaction_fee: Decimal.new(210_000),
         name: "Confidential Token",
         type: "ERC-7984"

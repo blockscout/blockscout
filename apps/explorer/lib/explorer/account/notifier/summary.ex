@@ -173,7 +173,10 @@ defmodule Explorer.Account.Notifier.Summary do
           from_address_hash: transfer.from_address_hash,
           to_address_hash: transfer.to_address_hash,
           block_number: transfer.block_number,
-          subject: "Confidential transfer",
+          # The amount is hidden, so without the token address the notifier would take transfers of different
+          # tokens between the same addresses in one transaction for duplicates. The log index doesn't fit
+          # here, as it may change after a reorg.
+          subject: "Confidential transfer of #{transfer.token_contract_address_hash}",
           transaction_fee: fee(transaction),
           name: token_name(transfer),
           type: transfer.token.type

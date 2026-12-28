@@ -8,7 +8,7 @@ defmodule Explorer.Account.Notifier.NotifyTest do
   alias Explorer.Account.Notifier.Notify
   alias Explorer.Account.{WatchlistAddress, WatchlistNotification}
   alias Explorer.Chain
-  alias Explorer.Chain.{Transaction, Wei}
+  alias Explorer.Chain.{TokenTransfer, Transaction, Wei}
   alias Explorer.Repo
 
   setup do
@@ -206,10 +206,46 @@ defmodule Explorer.Account.Notifier.NotifyTest do
 
       notifications = WatchlistNotification |> order_by(:id) |> Repo.account_repo().all()
 
-      assert Enum.map(notifications, &{&1.transaction_hash, &1.type, &1.direction, &1.subject, &1.name}) == [
-               {incoming_transaction.hash, "ERC-7984", "incoming", "Confidential transfer", "Confidential Token"},
-               {coin_transaction.hash, "COIN", "incoming", "Coin transaction", "ETH"}
+      assert Enum.map(notifications, &{&1.transaction_hash, &1.type, &1.direction, &1.name}) == [
+               {incoming_transaction.hash, "ERC-7984", "incoming", "Confidential Token"},
+               {coin_transaction.hash, "COIN", "incoming", Explorer.coin_name()}
              ]
+    end
+
+    test "notifies once about each ERC-7984 token transferred between the same addresses in one transaction" do
+      watchlist_address =
+        :account_watchlist_address
+        |> build(watch_erc_20_input: true, notify_email: false)
+        |> Repo.account_repo().insert!()
+
+      from_address = insert(:address)
+      to_address = insert(:address, hash: watchlist_address.address_hash)
+      transaction = with_block(insert(:transaction))
+
+      for name <- ["Token A", "Token B"] do
+        token = insert(:token, type: "ERC-7984", name: name)
+
+        insert(:token_transfer,
+          transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
+          from_address: from_address,
+          to_address: to_address,
+          token_contract_address: token.contract_address,
+          token_type: "ERC-7984",
+          amount: nil
+        )
+      end
+
+      Notify.call([transaction])
+
+      # the transaction is imported again after a reorg, log indexes in the new block are different
+      Repo.update_all(TokenTransfer, inc: [log_index: 1000])
+      Notify.call([transaction])
+
+      notifications = WatchlistNotification |> Repo.account_repo().all()
+
+      assert notifications |> Enum.map(& &1.name) |> Enum.sort() == ["Token A", "Token B"]
     end
   end
 end
