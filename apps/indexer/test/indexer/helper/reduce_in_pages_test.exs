@@ -159,6 +159,29 @@ defmodule Indexer.Helper.ReduceInPagesTest do
                BufferedTask.handle_call(:queue_progress, self(), state)
     end
 
+    test "only the initial streaming may exceed the maximum size of the shrunk queue" do
+      state = state(%BoundQueue{maximum_size: 2})
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_back, [1, 2]}, self(), state)
+
+      {:reply, 1, state} = BufferedTask.handle_call({:make_room, 4}, self(), %{state | max_concurrency: 1})
+      state = %{state | max_concurrency: 0}
+
+      # one entry and one more batch are allowed
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_back, [3, 4]}, self(), state)
+      assert %{bound_queue: %{size: 4, maximum_size: 2}, dropped_count: 0} = state
+
+      # the allowance is used up
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_back, [5]}, self(), state)
+      assert %{bound_queue: %{size: 4, maximum_size: 2}, dropped_count: 1} = state
+
+      # the other producers can't use the exceeded limit
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_front, [6]}, self(), state)
+      {:reply, :ok, state} = BufferedTask.handle_call({:buffer, [7], false}, self(), state)
+      {:noreply, state} = BufferedTask.handle_info(:flush, state)
+
+      assert %{bound_queue: %{size: 4, maximum_size: 2}, dropped_count: 3} = state
+    end
+
     # no tasks are started, as `max_concurrency` is 0
     defp state(bound_queue) do
       %BufferedTask{

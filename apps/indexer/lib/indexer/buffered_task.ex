@@ -331,7 +331,8 @@ defmodule Indexer.BufferedTask do
             bound_queue: %BoundQueue{},
             task_ref_to_batch: %{},
             queue_position: 0,
-            dropped_count: 0
+            dropped_count: 0,
+            init_allowance: 0
 
   @typedoc """
   BufferedTask struct:
@@ -395,6 +396,8 @@ defmodule Indexer.BufferedTask do
     how many entries (e.g. retried ones) were added to the queue since then.
   * `dropped_count` - number of entries lost because the queue was shrunk or had
     no room for them.
+  * `init_allowance` - number of entries the initial streaming task may still push
+    regardless of the maximum size of the shrunk queue, see `make_room/2`.
   """
   @type t :: %__MODULE__{
           init_task: reference() | :complete | :delay | nil,
@@ -413,7 +416,8 @@ defmodule Indexer.BufferedTask do
           bound_queue: BoundQueue.t(term()),
           task_ref_to_batch: %{reference() => [term(), ...]},
           queue_position: integer(),
-          dropped_count: non_neg_integer()
+          dropped_count: non_neg_integer(),
+          init_allowance: non_neg_integer()
         }
 
   @typedoc """
@@ -597,13 +601,15 @@ defmodule Indexer.BufferedTask do
   end
 
   @doc """
-  Makes room in the queue for up to `count` entries and returns the number of entries that may be added.
+  Allows the initial streaming task to push up to `count` entries and returns the number of entries it may push.
 
   The queue is limited only when it is shrunk by the memory monitor. In this case the number is reduced to the free
-  room, but it is never less than the number of entries processed at once: the limit is raised if needed, so that
-  the queue filled with constantly retried entries still accepts new ones.
+  room, but it is never less than the number of entries processed at once, so that the queue filled with constantly
+  retried entries still accepts new ones.
 
-  The room is not reserved exclusively: if other producers take it, the entries that do not fit are counted as dropped.
+  Only the initial streaming task may exceed the maximum size of the queue, and only by the allowed number of entries.
+  The maximum size set by the memory monitor doesn't change: while the queue is over it, the entries of the other
+  producers and the retried ones are rejected and counted as dropped.
   """
   @spec make_room(GenServer.name(), pos_integer()) :: pos_integer()
   def make_room(server, count) do
@@ -874,16 +880,16 @@ defmodule Indexer.BufferedTask do
 
   # The queue which is not shrunk has room for any number of entries.
   def handle_call({:make_room, count}, _from, %__MODULE__{bound_queue: %BoundQueue{maximum_size: nil}} = state) do
-    {:reply, count, state}
+    {:reply, count, %__MODULE__{state | init_allowance: 0}}
   end
 
-  # One more batch is added to the limit, as the initial streaming task may hold an incomplete batch of entries.
+  # One more batch is added to the allowance, as the initial streaming task may hold an incomplete batch of entries.
   def handle_call({:make_room, count}, _from, %__MODULE__{} = state) do
     %BoundQueue{size: size, maximum_size: maximum_size} = state.bound_queue
     free_room = maximum_size - size - state.max_batch_size
     allowed_count = min(count, max(free_room, state.max_batch_size * state.max_concurrency))
 
-    {:reply, allowed_count, raise_queue_limit(state, allowed_count + state.max_batch_size)}
+    {:reply, allowed_count, %__MODULE__{state | init_allowance: allowed_count + state.max_batch_size}}
   end
 
   # Retrieves the full internal state of the BufferedTask.
@@ -898,12 +904,13 @@ defmodule Indexer.BufferedTask do
     {:reply, state, state}
   end
 
-  # Adds entries to the back of the queue and initiates processing of the next
-  # batch of queue's data by the callback module.
-  def handle_call({:push_back, entries}, _from, state) when is_list(entries) do
+  # Adds entries of the initial streaming to the back of the queue and initiates
+  # processing of the next batch of queue's data by the callback module.
+  def handle_call({:push_back, entries}, _from, %__MODULE__{init_allowance: init_allowance} = state)
+      when is_list(entries) do
     new_state =
-      state
-      |> push_back(entries)
+      %__MODULE__{state | init_allowance: max(init_allowance - length(entries), 0)}
+      |> push_back_over_limit(entries, init_allowance)
       |> spawn_next_batch()
 
     {:reply, :ok, new_state}
@@ -914,8 +921,7 @@ defmodule Indexer.BufferedTask do
   def handle_call({:push_back_last, entries}, _from, state) when is_list(entries) do
     new_state =
       state
-      |> raise_queue_limit(length(entries))
-      |> push_back(entries)
+      |> push_back_over_limit(entries, length(entries))
       |> spawn_next_batch()
 
     {:reply, :ok, new_state}
@@ -1223,13 +1229,19 @@ defmodule Indexer.BufferedTask do
     }
   end
 
-  # Raises the maximum size of the shrunk queue, if needed, so that it has room for `count` more entries.
-  @spec raise_queue_limit(t(), non_neg_integer()) :: t()
-  defp raise_queue_limit(%__MODULE__{bound_queue: %BoundQueue{maximum_size: nil}} = state, _count), do: state
+  # Pushes entries of the initial streaming to the back of the queue. Up to `allowance` of them may exceed the maximum
+  # size of the shrunk queue. The maximum size itself is left unchanged, so it still applies to the other producers.
+  @spec push_back_over_limit(t(), list(), non_neg_integer()) :: t()
+  defp push_back_over_limit(%__MODULE__{bound_queue: %BoundQueue{maximum_size: nil}} = state, entries, _allowance),
+    do: push_back(state, entries)
 
-  defp raise_queue_limit(%__MODULE__{bound_queue: %BoundQueue{} = bound_queue} = state, count) do
-    maximum_size = max(bound_queue.maximum_size, bound_queue.size + count)
-    %__MODULE__{state | bound_queue: %BoundQueue{bound_queue | maximum_size: maximum_size}}
+  defp push_back_over_limit(%__MODULE__{bound_queue: %BoundQueue{} = bound_queue} = state, entries, allowance) do
+    %BoundQueue{size: size, maximum_size: maximum_size} = bound_queue
+    raised_maximum_size = max(maximum_size, size + min(length(entries), allowance))
+
+    new_state = push_back(%__MODULE__{state | bound_queue: %{bound_queue | maximum_size: raised_maximum_size}}, entries)
+
+    %__MODULE__{new_state | bound_queue: %{new_state.bound_queue | maximum_size: maximum_size}}
   end
 
   # Pushes entries into a BoundQueue until its maximum size is reached.
