@@ -7,7 +7,7 @@ defmodule BlockScout.Mixfile do
     [
       # app: :block_scout,
       # aliases: aliases(config_env()),
-      version: "3.8.1",
+      version: "3.8.2",
       apps_path: "apps",
       deps: deps(),
       dialyzer: dialyzer(),
