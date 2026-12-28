@@ -63,11 +63,8 @@ defmodule Explorer.Market.MarketHistory do
   def bulk_insert(records) do
     records_without_zeroes =
       records
-      |> Enum.reject(fn item ->
-        Map.has_key?(item, :opening_price) && Map.has_key?(item, :closing_price) &&
-          Source.zero_or_nil?(item.closing_price) &&
-          Source.zero_or_nil?(item.opening_price)
-      end)
+      |> Enum.map(&reset_zero_prices/1)
+      |> Enum.reject(&empty_price_record?/1)
       # Enforce MarketHistory ShareLocks order (see docs: sharelocks.md)
       |> Enum.sort_by(& &1.date)
 
@@ -78,6 +75,20 @@ defmodule Explorer.Market.MarketHistory do
       )
     end)
   end
+
+  # Zero prices are invalid. `nil` makes the upsert keep the stored price, while
+  # market cap and TVL of the same record are still imported.
+  defp reset_zero_prices(record) do
+    Enum.reduce([:opening_price, :closing_price], record, fn key, acc ->
+      if Map.has_key?(acc, key) and Source.zero_or_nil?(acc[key]), do: %{acc | key => nil}, else: acc
+    end)
+  end
+
+  defp empty_price_record?(%{opening_price: nil, closing_price: nil} = record) do
+    Source.zero_or_nil?(record[:market_cap]) and Source.zero_or_nil?(record[:tvl])
+  end
+
+  defp empty_price_record?(_record), do: false
 
   @spec to_token(t() | nil) :: Token.t()
   def to_token(%__MODULE__{} = market_history) do

@@ -534,6 +534,7 @@ config :explorer, Explorer.Market.Source,
   market_cap_history_source:
     ConfigHelper.market_source("MARKET_CAP_HISTORY_SOURCE") ||
       ConfigHelper.market_source("EXCHANGE_RATES_MARKET_CAP_SOURCE"),
+  market_cap_use_secondary_coin?: ConfigHelper.parse_bool_env_var("MARKET_CAP_USE_SECONDARY_COIN"),
   tvl_history_source:
     ConfigHelper.market_source("MARKET_TVL_HISTORY_SOURCE") || ConfigHelper.market_source("EXCHANGE_RATES_TVL_SOURCE")
 

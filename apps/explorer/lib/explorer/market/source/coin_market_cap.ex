@@ -40,13 +40,16 @@ defmodule Explorer.Market.Source.CoinMarketCap do
   def fetch_secondary_coin_price_history(previous_days), do: do_fetch_coin_price_history(previous_days, true)
 
   @impl Source
-  def market_cap_history_fetching_enabled?, do: not is_nil(config(:coin_id))
+  def market_cap_history_fetching_enabled? do
+    not is_nil(market_cap_history_coin_id(Source.market_cap_use_secondary_coin?()))
+  end
 
   @impl Source
   def fetch_market_cap_history(previous_days) do
     currency_id = config(:currency_id)
+    secondary_coin? = Source.market_cap_use_secondary_coin?()
 
-    with coin_id when not is_nil(coin_id) <- config(:coin_id),
+    with coin_id when not is_nil(coin_id) <- market_cap_history_coin_id(secondary_coin?),
          {:ok, %{"data" => market_data}} <-
            Source.http_request(
              base_url()
@@ -69,13 +72,14 @@ defmodule Explorer.Market.Source.CoinMarketCap do
 
           %{
             date: date && DateTime.to_date(date),
-            market_cap: Source.to_decimal(market_cap)
+            market_cap: Source.to_decimal(market_cap),
+            secondary_coin: secondary_coin?
           }
         end
 
       {:ok, result}
     else
-      nil -> {:error, "Coin ID not specified"}
+      nil -> {:error, "#{Source.secondary_coin_string(secondary_coin?)} ID not specified"}
       {:ok, nil} -> {:ok, []}
       {:ok, unexpected_response} -> {:error, Source.unexpected_response_error("CoinMarketCap", unexpected_response)}
       {:error, _reason} = error -> error
@@ -87,6 +91,11 @@ defmodule Explorer.Market.Source.CoinMarketCap do
 
   @impl Source
   def fetch_tvl_history(_previous_days), do: :ignore
+
+  @spec market_cap_history_coin_id(boolean()) :: String.t() | nil
+  defp market_cap_history_coin_id(secondary_coin?) do
+    if(secondary_coin?, do: config(:secondary_coin_id), else: config(:coin_id))
+  end
 
   defp do_fetch_coin(coin_id, coin_id_not_specified_error) do
     convert_id =

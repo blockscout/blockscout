@@ -72,7 +72,8 @@ defmodule Explorer.Market.Source.OneCoinSource do
   def market_cap_history_fetching_enabled?, do: true
 
   @impl Source
-  def fetch_market_cap_history(_previous_days), do: {:ok, [%{date: Date.utc_today(), market_cap: Decimal.new(2)}]}
+  def fetch_market_cap_history(_previous_days),
+    do: {:ok, [%{date: Date.utc_today(), market_cap: Decimal.new(2), secondary_coin: false}]}
 
   @impl Source
   def tvl_history_fetching_enabled?, do: true

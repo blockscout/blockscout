@@ -93,7 +93,8 @@ defmodule Explorer.Market.Source do
   # Market cap history processing
   @type history_market_cap_record() :: %{
           date: Date.t(),
-          market_cap: Decimal.t()
+          market_cap: Decimal.t(),
+          secondary_coin: boolean()
         }
 
   @callback market_cap_history_fetching_enabled?() :: boolean() | :ignore
@@ -385,6 +386,19 @@ defmodule Explorer.Market.Source do
   def market_cap_history_source do
     config(:market_cap_history_source) ||
       Enum.find(@sources, fn source -> source.market_cap_history_fetching_enabled?() == true end)
+  end
+
+  @doc """
+  Checks whether market cap data must be taken from the secondary coin instead of
+  the native one.
+
+  Controlled by the `MARKET_CAP_USE_SECONDARY_COIN` environment variable, which must
+  have the same value on the API and indexer instances: the indexer fetches the
+  market cap history, the API renders it.
+  """
+  @spec market_cap_use_secondary_coin?() :: boolean()
+  def market_cap_use_secondary_coin? do
+    config(:market_cap_use_secondary_coin?) == true
   end
 
   @doc """
