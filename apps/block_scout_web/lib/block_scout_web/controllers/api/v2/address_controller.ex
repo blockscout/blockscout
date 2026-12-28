@@ -195,7 +195,8 @@ defmodule BlockScoutWeb.API.V2.AddressController do
     token_balances: :token_balances_count,
     logs: :logs_count,
     withdrawals: :withdrawals_count,
-    internal_transactions: :internal_transactions_count
+    internal_transactions: :internal_transactions_count,
+    non_zero_value_internal_transactions: :non_zero_value_internal_transactions_count
   }
 
   case @chain_identity do
@@ -1200,7 +1201,8 @@ defmodule BlockScoutWeb.API.V2.AddressController do
 
   operation :tabs_counters,
     summary: "Get counters for address tabs",
-    description: "Retrieves counters for various address-related entities (max counter value is 51).",
+    description:
+      "Retrieves counters for various address-related entities (max counter value is 51). `internal_transactions_count` covers all internal transactions, `non_zero_value_internal_transactions_count` leaves out zero-value calls, matching the internal transactions list requested with `include_zero_value=false`.",
     parameters: [address_hash_param() | base_params()],
     responses: [
       ok: {"Counters for address tabs.", "application/json", Schemas.Address.TabsCounters},

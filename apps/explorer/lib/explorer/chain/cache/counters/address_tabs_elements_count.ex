@@ -20,6 +20,7 @@ defmodule Explorer.Chain.Cache.Counters.AddressTabsElementsCount do
            | :logs
            | :withdrawals
            | :internal_transactions
+           | :non_zero_value_internal_transactions
            | :beacon_deposits
   @typep response_status :: :limit_value | :stale | :up_to_date
 

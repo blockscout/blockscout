@@ -409,6 +409,56 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
       compare_item(block, response_2)
     end
 
+    test "counts internal transactions with and without zero-value calls", %{conn: conn} do
+      block = insert(:block)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(block)
+
+      internal_transaction_attrs = fn index ->
+        [
+          transaction: transaction,
+          index: index,
+          block_number: block.number,
+          transaction_index: transaction.index
+        ]
+      end
+
+      # the top-level call repeats the transaction itself, so it is not counted
+      insert(:internal_transaction, [value: 1] ++ internal_transaction_attrs.(0))
+      insert(:internal_transaction, [value: 0] ++ internal_transaction_attrs.(1))
+      insert(:internal_transaction, [value: 0] ++ internal_transaction_attrs.(2))
+      insert(:internal_transaction, [value: 1] ++ internal_transaction_attrs.(3))
+      insert(:internal_transaction_create, [value: 0] ++ internal_transaction_attrs.(4))
+
+      request = get(conn, "/api/v2/blocks/#{block.number}")
+
+      assert %{
+               "internal_transactions_count" => 4,
+               "non_zero_value_internal_transactions_count" => 2
+             } = json_response(request, 200)
+
+      list_request =
+        get(conn, "/api/v2/blocks/#{block.number}/internal-transactions", %{"include_zero_value" => "false"})
+
+      assert %{"items" => items} = json_response(list_request, 200)
+      assert Enum.count(items) == 2
+    end
+
+    test "does not count internal transactions in the list of blocks", %{conn: conn} do
+      insert(:block)
+
+      request = get(conn, "/api/v2/blocks")
+
+      assert %{
+               "items" => [
+                 %{"internal_transactions_count" => nil, "non_zero_value_internal_transactions_count" => nil}
+               ]
+             } = json_response(request, 200)
+    end
+
     test "includes is_pending_update field in response", %{conn: conn} do
       block_refetch_needed = insert(:block, refetch_needed: true)
       block_no_refetch = insert(:block, refetch_needed: false)

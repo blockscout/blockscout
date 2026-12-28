@@ -8,7 +8,7 @@ defmodule BlockScoutWeb.API.V2.BlockView do
 
   alias BlockScoutWeb.API.V2.{ApiView, Helper}
   alias BlockScoutWeb.BlockView
-  alias Explorer.Chain.Block
+  alias Explorer.Chain.{Block, Wei}
 
   def render("message.json", assigns) do
     ApiView.render("message.json", assigns)
@@ -55,6 +55,7 @@ defmodule BlockScoutWeb.API.V2.BlockView do
       # transactions_count as nil when transactions is %NotLoaded{}.
       "transactions_count" => block.transactions_count,
       "internal_transactions_count" => count_internal_transactions(block),
+      "non_zero_value_internal_transactions_count" => count_non_zero_value_internal_transactions(block),
       "miner" => Helper.address_with_info(nil, block.miner, block.miner_hash, false),
       "size" => block.size,
       "hash" => block.hash,
@@ -114,6 +115,21 @@ defmodule BlockScoutWeb.API.V2.BlockView do
        do: Enum.count(internal_transactions, &(&1.type != :call or &1.index > 0))
 
   defp count_internal_transactions(_), do: nil
+
+  # Counts the internal transactions which `Explorer.Chain.InternalTransaction.include_zero_value/2` keeps when
+  # zero-value calls are not requested.
+  defp count_non_zero_value_internal_transactions(%Block{internal_transactions: internal_transactions})
+       when is_list(internal_transactions) do
+    Enum.count(internal_transactions, fn internal_transaction ->
+      internal_transaction.type != :call or
+        (internal_transaction.index > 0 and non_zero_value?(internal_transaction.value))
+    end)
+  end
+
+  defp count_non_zero_value_internal_transactions(_), do: nil
+
+  defp non_zero_value?(%Wei{value: value}), do: Decimal.gt?(value, 0)
+  defp non_zero_value?(_), do: false
 
   defp count_withdrawals(%Block{withdrawals: withdrawals}) when is_list(withdrawals), do: Enum.count(withdrawals)
   defp count_withdrawals(_), do: nil
