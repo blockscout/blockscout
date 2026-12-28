@@ -18,6 +18,42 @@ defmodule Explorer.Chain.Cache.TotalEntries do
   alias Ecto.Adapters.SQL
   alias Explorer.Repo
 
+  # Tables whose estimated row count may be requested through
+  # `GET /api/metrics/total/:table_name`. Anything else is rejected.
+  @allowed_tables ~w(
+    addresses
+    blocks
+    fee_payments
+    forward_transfers
+    internal_transactions
+    logs
+    smart_contracts
+    token_transfers
+    tokens
+    transactions
+    withdrawals
+  )
+
+  @spec allowed_tables() :: [String.t()]
+  def allowed_tables, do: @allowed_tables
+
+  @doc """
+  Normalizes a user supplied table name. Returns `{:ok, table_name}` when the table is in the
+  allowlist and `:error` otherwise.
+  """
+  @spec validate_table_name(term()) :: {:ok, String.t()} | :error
+  def validate_table_name(table_name) when is_binary(table_name) do
+    downcased = String.downcase(table_name)
+
+    if downcased in @allowed_tables do
+      {:ok, downcased}
+    else
+      :error
+    end
+  end
+
+  def validate_table_name(_), do: :error
+
   def cached_results(table_name) do
     cached_value = __MODULE__.get_cached_result()
 
@@ -29,15 +65,19 @@ defmodule Explorer.Chain.Cache.TotalEntries do
   end
 
   def db_results(table_name) do
-    %Postgrex.Result{rows: [[count]]} =
-      SQL.query!(
-        Repo,
-        "SELECT reltuples::BIGINT AS estimate
+    with {:ok, table} <- validate_table_name(table_name),
+         %Postgrex.Result{rows: [[count]]} <-
+           SQL.query!(
+             Repo,
+             "SELECT reltuples::BIGINT AS estimate
       FROM pg_class
-      WHERE relname='#{String.downcase(table_name)}';"
-      )
-
-    count
+      WHERE relname = $1 AND relkind = 'r'",
+             [table]
+           ) do
+      count
+    else
+      _ -> nil
+    end
   end
 
   defp handle_fallback(:cached_result) do

@@ -1,6 +1,7 @@
 defmodule BlockScoutWeb.API.MetricsController do
   use BlockScoutWeb, :controller
 
+  alias Explorer.Chain.Cache.TotalEntries
   alias Explorer.Metrics
 
   def average_block_time(conn, _params) do
@@ -39,8 +40,16 @@ defmodule BlockScoutWeb.API.MetricsController do
   end
 
   def total(conn, %{"table_name" => table_name}) do
-    total = Metrics.total_entries(table_name)
-    json(conn, %{"total_#{table_name}" => total})
+    case TotalEntries.validate_table_name(table_name) do
+      {:ok, table} ->
+        total = Metrics.total_entries(table)
+        json(conn, %{"total_#{table}" => total})
+
+      :error ->
+        conn
+        |> put_status(:not_found)
+        |> json(%{"message" => "Not found"})
+    end
   end
 
   def total_accounts(conn, _params) do
