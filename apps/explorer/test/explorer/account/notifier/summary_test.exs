@@ -146,6 +146,38 @@ defmodule Explorer.Account.Notifier.SummaryTest do
              ]
     end
 
+    test "ERC-20 Token transfer whose token record is missing" do
+      transaction = with_block(insert(:transaction))
+
+      transfer =
+        insert(:token_transfer,
+          transaction: transaction,
+          block: transaction.block,
+          block_number: transaction.block_number,
+          amount: Decimal.new(1000)
+        )
+
+      {:ok, token} = Chain.token_from_address_hash(transfer.token_contract_address_hash)
+      Repo.delete!(token)
+
+      {_, fee} = Transaction.fee(transaction, :gwei)
+
+      assert [%Summary{type: "COIN"}, token_summary] = Summary.process(transaction)
+
+      assert token_summary == %Summary{
+               amount: Decimal.new(1000),
+               block_number: transaction.block_number,
+               from_address_hash: transfer.from_address.hash,
+               method: "transfer",
+               name: "Unknown",
+               subject: "ERC-20",
+               to_address_hash: transfer.to_address.hash,
+               transaction_hash: transaction.hash,
+               transaction_fee: fee,
+               type: "ERC-20"
+             }
+    end
+
     test "ERC-20 Token transfer of the EIP-7708 system address is skipped" do
       transaction =
         %Transaction{
