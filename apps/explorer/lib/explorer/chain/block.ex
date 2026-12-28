@@ -1184,17 +1184,29 @@ defmodule Explorer.Chain.Block do
   end
 
   @doc """
-  Calls `reducer` on a stream of `t:Explorer.Chain.Block.t/0` without `t:Explorer.Chain.Block.Reward.t/0`.
+  Returns a page of numbers of the consensus blocks without `t:Explorer.Chain.Block.Reward.t/0`, the latest blocks
+  first.
 
-  When `last_block_number` is given, blocks with a greater number are not included.
+  ## Parameters
+  - `last_page_number`: The last number of the previous page, `nil` for the first page.
+  - `limit`: The maximum size of the page.
+  - `last_block_number`: When given, blocks with a greater number are not included.
   """
-  def stream_blocks_without_rewards(initial, reducer, limited? \\ false, last_block_number \\ nil)
-      when is_function(reducer, 2) do
+  @spec block_numbers_without_rewards_page(block_number() | nil, pos_integer(), block_number() | nil) :: [
+          block_number()
+        ]
+  def block_numbers_without_rewards_page(last_page_number, limit, last_block_number \\ nil) do
     blocks_without_reward_query()
     |> where_number_at_most(last_block_number)
-    |> Chain.add_fetcher_limit(limited?)
-    |> Repo.stream_reduce(initial, reducer)
+    |> where_number_less_than(last_page_number)
+    |> order_by([b], desc: b.number)
+    |> limit(^limit)
+    |> select([b], b.number)
+    |> Repo.all(timeout: :infinity)
   end
+
+  defp where_number_less_than(query, nil), do: query
+  defp where_number_less_than(query, number), do: where(query, [b], b.number < ^number)
 
   defp where_number_at_most(query, nil), do: query
   defp where_number_at_most(query, number), do: where(query, [b], b.number <= ^number)

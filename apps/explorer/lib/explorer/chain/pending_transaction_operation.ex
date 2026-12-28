@@ -6,8 +6,6 @@ defmodule Explorer.Chain.PendingTransactionOperation do
 
   use Explorer.Schema
 
-  import Explorer.Chain, only: [add_fetcher_limit: 2]
-
   alias Explorer.Chain.{Hash, Transaction}
   alias Explorer.Repo
 
@@ -68,53 +66,51 @@ defmodule Explorer.Chain.PendingTransactionOperation do
   end
 
   @doc """
-  Returns a stream of all transactions with unfetched internal transactions, using
+  Returns a page of params of the transactions with unfetched internal transactions, using
   the `pending_transaction_operation` table.
-      iex> unfetched_block = insert(:block)
-      iex> unfetched_transaction = insert(:transaction) |> with_block(unfetched_block)
-      iex> insert(:pending_transaction_operation, transaction: unfetched_transaction)
-      iex> {:ok, transaction_params_set} = Explorer.Chain.stream_transactions_with_unfetched_internal_transactions(
-      ...>   MapSet.new(),
-      ...>   fn transaction_params, acc ->
-      ...>     MapSet.put(acc, transaction_params)
-      ...>   end
-      ...> )
-      iex> %{
-      ...>   block_number: unfetched_transaction.block_number,
-      ...>   hash: unfetched_transaction.hash,
-      ...>   index: unfetched_transaction.index
-      ...> } in transaction_params_set
-      true
+
+  The transactions are sorted by block number and index in the direction set by
+  `INDEXER_INTERNAL_TRANSACTIONS_FETCH_ORDER`. Transactions that are not included in a block
+  can't be traced, so they are skipped.
+
+  ## Parameters
+  - `last_transaction`: The last entry of the previous page, `nil` for the first page.
+  - `limit`: The maximum size of the page.
+  - `with_priority?`: Whether to return only the transactions with priority set.
   """
-  @spec stream_transactions_with_unfetched_internal_transactions(
-          initial :: accumulator,
-          reducer :: (entry :: term(), accumulator -> accumulator),
-          limited? :: boolean(),
-          with_priority? :: boolean()
-        ) :: {:ok, accumulator}
-        when accumulator: term()
-  def stream_transactions_with_unfetched_internal_transactions(
-        initial,
-        reducer,
-        limited? \\ false,
-        with_priority? \\ false
-      )
-      when is_function(reducer, 2) do
+  @spec unfetched_transactions_page(transaction_params | nil, pos_integer(), boolean()) :: [transaction_params]
+        when transaction_params: %{
+               block_number: non_neg_integer(),
+               hash: Hash.Full.t(),
+               index: non_neg_integer(),
+               type: non_neg_integer() | nil
+             }
+  def unfetched_transactions_page(last_transaction, limit, with_priority? \\ false) do
     direction = Application.get_env(:indexer, :internal_transactions_fetch_order)
 
     query =
       from(
         po in __MODULE__,
         join: t in assoc(po, :transaction),
+        where: not is_nil(t.block_number) and not is_nil(t.index),
         select: %{block_number: t.block_number, hash: t.hash, index: t.index, type: t.type},
-        order_by: [{^direction, t.block_number}]
+        order_by: [{^direction, t.block_number}, {^direction, t.index}],
+        limit: ^limit
       )
 
     query
     |> maybe_add_priority_filter(with_priority?)
-    |> add_fetcher_limit(limited?)
-    |> Repo.stream_reduce(initial, reducer)
+    |> page_after(last_transaction, direction)
+    |> Repo.all(timeout: :infinity)
   end
+
+  defp page_after(query, nil, _direction), do: query
+
+  defp page_after(query, %{block_number: block_number, index: index}, :asc),
+    do: where(query, [_po, t], fragment("(?, ?) > (?, ?)", t.block_number, t.index, ^block_number, ^index))
+
+  defp page_after(query, %{block_number: block_number, index: index}, :desc),
+    do: where(query, [_po, t], fragment("(?, ?) < (?, ?)", t.block_number, t.index, ^block_number, ^index))
 
   defp maybe_add_priority_filter(query, false), do: query
 

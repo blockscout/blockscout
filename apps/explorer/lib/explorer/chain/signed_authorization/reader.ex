@@ -4,45 +4,53 @@ defmodule Explorer.Chain.SignedAuthorization.Reader do
   Reads signed authorization data from the database.
   """
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [from: 2, where: 3, with_cte: 3]
 
   alias Explorer.Chain.{Block, Hash, SignedAuthorization}
   alias Explorer.Repo
 
   @doc """
-  Returns a stream of `Block.t()` for signed authorizations with missing statuses.
+  Returns a page of consensus blocks which have signed authorizations with missing statuses, sorted by number.
+
+  The blocks are collected in a materialized CTE before sorting: otherwise the planner may prefer to walk all the
+  blocks in the index order looking for a few matching ones.
 
   ## Parameters
 
-    - `initial`: The initial accumulator value for the stream.
-    - `reducer`: A function that processes each entry in the stream, receiving
-      the entry and the current accumulator, and returning a new accumulator.
+    - `last_block`: The last entry of the previous page, `nil` for the first page.
+    - `limit`: The maximum size of the page.
 
   ## Returns
 
-    - `{:ok, accumulator}`: The final accumulator value after streaming through
-      the block numbers.
+    - `[%{block_hash: Hash.Full.t(), block_number: Block.block_number()}]`: The page of blocks.
   """
-  @spec stream_blocks_to_refetch_signed_authorizations_statuses(
-          initial :: accumulator,
-          reducer :: (entry :: term(), accumulator -> accumulator)
-        ) :: {:ok, accumulator}
-        when accumulator: term()
-  def stream_blocks_to_refetch_signed_authorizations_statuses(initial, reducer) when is_function(reducer, 2) do
-    query =
+  @spec blocks_with_missing_statuses_page(block_key | nil, pos_integer()) :: [block_key]
+        when block_key: %{block_hash: Hash.Full.t(), block_number: Block.block_number()}
+  def blocks_with_missing_statuses_page(last_block, limit) do
+    blocks_query =
       from(
         b in Block,
         join: t in assoc(b, :transactions),
         join: s in assoc(t, :signed_authorizations),
         where: is_nil(s.status) and b.consensus == true and b.refetch_needed == false,
         distinct: true,
-        select: %{
-          block_hash: b.hash,
-          block_number: b.number
-        }
+        select: %{hash: b.hash, number: b.number}
       )
 
-    query |> Repo.stream_reduce(initial, reducer)
+    # There is only one consensus block with the given number, so the number is enough to separate pages.
+    blocks_query = if last_block, do: where(blocks_query, [b], b.number > ^last_block.block_number), else: blocks_query
+
+    query =
+      from(
+        b in {"blocks_with_missing_statuses", Block},
+        order_by: [asc: b.number],
+        limit: ^limit,
+        select: %{block_hash: b.hash, block_number: b.number}
+      )
+
+    query
+    |> with_cte("blocks_with_missing_statuses", as: ^blocks_query, materialized: true)
+    |> Repo.all(timeout: :infinity)
   end
 
   @doc """

@@ -22,6 +22,7 @@ defmodule Indexer.Fetcher.BlockReward do
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Fetcher.BlockReward.Supervisor, as: BlockRewardSupervisor
   alias Indexer.Fetcher.CoinBalance.Catchup, as: CoinBalanceCatchup
+  alias Indexer.Helper, as: IndexerHelper
   alias Indexer.Transform.{AddressCoinBalances, Addresses}
 
   @behaviour BufferedTask
@@ -108,21 +109,18 @@ defmodule Indexer.Fetcher.BlockReward do
 
   @impl BufferedTask
   def init(initial, reducer, _) do
-    if init_put_off?(), do: initial, else: stream_blocks_without_rewards(initial, reducer)
+    if init_put_off?(), do: initial, else: reduce_blocks_without_rewards(initial, reducer)
   end
 
-  defp stream_blocks_without_rewards(initial, reducer) do
-    {:ok, final} =
-      Block.stream_blocks_without_rewards(
-        initial,
-        fn %{number: number}, acc ->
-          if no_reward_block?(number), do: acc, else: reducer.(number, acc)
-        end,
-        false,
-        last_block()
-      )
-
-    final
+  defp reduce_blocks_without_rewards(initial, reducer) do
+    IndexerHelper.reduce_in_pages(
+      initial,
+      fn number, acc ->
+        if no_reward_block?(number), do: acc, else: reducer.(number, acc)
+      end,
+      __MODULE__,
+      &Block.block_numbers_without_rewards_page(&1, &2, last_block())
+    )
   end
 
   @impl BufferedTask

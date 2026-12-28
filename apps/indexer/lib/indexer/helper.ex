@@ -24,6 +24,7 @@ defmodule Indexer.Helper do
   alias Explorer.Chain.Cache.LatestL1BlockNumber
   alias Explorer.Chain.Hash
   alias Explorer.SmartContract.Reader, as: ContractReader
+  alias Indexer.BufferedTask
   alias Indexer.Fetcher.Beacon.Blob, as: BeaconBlobFetcher
   alias Indexer.Fetcher.Beacon.Client, as: BeaconClient
 
@@ -1059,5 +1060,94 @@ defmodule Indexer.Helper do
     else
       reducer.(data, acc)
     end
+  end
+
+  @doc """
+  Reduces all the entries returned by `fetch_page` page by page. Applicable for fetchers' `init` function
+  (for modules that implement `Indexer.BufferedTask`) that may have a big backlog of entries.
+
+  The next page is requested only after all the entries queued so far have been passed to `run/2` at least once, so
+  neither the whole backlog is loaded into memory at once nor a database transaction is held open while the backlog is
+  being processed. The entries that are retried stay in the queue, but they do not prevent the next page from being
+  requested.
+
+  If the queue lost some entries in the meantime (see `dropped_count` in `t:Indexer.BufferedTask.t/0`), all the pages
+  are requested once again from the first one after the last page is processed. So `fetch_page` must return only the
+  entries that still have to be processed. If some of them may never be processed (e.g. the fetcher gives up on them
+  after a few retries), limit the number of repeated passes with `:max_replays`, as each pass handles them anew.
+
+  The page size is set by `INDEXER_FETCHER_INIT_PAGE_SIZE`.
+
+  ## Parameters
+
+    - `initial`: The initial accumulator.
+    - `reducer`: A function that takes an entry and the accumulator and returns the updated accumulator.
+    - `module`: The fetcher, which is also the name of its `Indexer.BufferedTask` process.
+    - `fetch_page`: A function that takes the last entry of the previous page (`nil` for the first page) and the page
+      size, and returns the list of the following entries. The entries must have a stable order.
+    - `opts`: Options:
+      - `:max_replays`: How many times the pages may be requested again because of the lost entries. Not limited by
+        default. The entries lost during the last allowed pass are not recovered.
+
+  ## Returns
+
+  The final accumulator.
+  """
+  @spec reduce_in_pages(acc, (entry, acc -> acc), module(), (entry | nil, pos_integer() -> [entry]), keyword()) :: acc
+        when entry: term(), acc: term()
+  def reduce_in_pages(initial, reducer, module, fetch_page, opts \\ []) do
+    page_size = Application.get_env(:indexer, :fetcher_init_page_size)
+
+    # the process is not started when `init` is called directly, e.g. in tests
+    server = if GenServer.whereis(module), do: module
+
+    reduce_all_pages(initial, reducer, server, fetch_page, page_size, Keyword.get(opts, :max_replays, :infinity))
+  end
+
+  defp reduce_all_pages(acc, reducer, server, fetch_page, page_size, replays_left) do
+    dropped_count = dropped_count(server)
+    new_acc = reduce_pages_after(nil, acc, reducer, server, fetch_page, page_size)
+
+    if replays_left == 0 or dropped_count(server) == dropped_count do
+      new_acc
+    else
+      reduce_all_pages(new_acc, reducer, server, fetch_page, page_size, decrement_replays(replays_left))
+    end
+  end
+
+  defp decrement_replays(:infinity), do: :infinity
+  defp decrement_replays(replays_left), do: replays_left - 1
+
+  defp reduce_pages_after(last_entry, acc, reducer, server, fetch_page, page_size) do
+    limit = if server, do: BufferedTask.make_room(server, page_size), else: page_size
+    page = fetch_page.(last_entry, limit)
+    new_acc = Enum.reduce(page, acc, reducer)
+
+    wait_for_queued_entries(server)
+
+    if length(page) < limit do
+      new_acc
+    else
+      page |> List.last() |> reduce_pages_after(new_acc, reducer, server, fetch_page, page_size)
+    end
+  end
+
+  defp dropped_count(nil), do: 0
+  defp dropped_count(server), do: BufferedTask.queue_progress(server).dropped_count
+
+  # Waits until all the entries which are in the queue now are taken from it. The size of the queue can't be used for
+  # that, as the entries that are constantly retried never leave the queue for long.
+  defp wait_for_queued_entries(nil), do: :ok
+
+  defp wait_for_queued_entries(server) do
+    server |> BufferedTask.await_queued_entries() |> wait_for_awaited_entries(server)
+  end
+
+  defp wait_for_awaited_entries(0, _server), do: :ok
+
+  defp wait_for_awaited_entries(_awaited_count, server) do
+    :timer.sleep(@enqueue_busy_waiting_timeout)
+
+    wait_for_awaited_entries(BufferedTask.queue_progress(server).awaited_count, server)
   end
 end

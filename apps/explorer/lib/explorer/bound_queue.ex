@@ -68,7 +68,9 @@ defmodule Explorer.BoundQueue do
   Adds `element` as the first element at the front of the queue.
   """
   @spec push_front(t(item), item) :: {:ok, t(item)} | {:error, :maximum_size} when item: term()
-  def push_front(%__MODULE__{size: maximum_size, maximum_size: maximum_size}, _), do: {:error, :maximum_size}
+  def push_front(%__MODULE__{size: size, maximum_size: maximum_size}, _)
+      when is_integer(maximum_size) and size >= maximum_size,
+      do: {:error, :maximum_size}
 
   def push_front(%__MODULE__{queue: queue, size: size} = bound_queue, item) do
     updated_queue = :queue.in_r(item, queue)
@@ -79,7 +81,9 @@ defmodule Explorer.BoundQueue do
   Adds `element` as last element at the back of the queue.
   """
   @spec push_back(t(item), item) :: {:ok, t(item)} | {:error, :maximum_size} when item: term()
-  def push_back(%__MODULE__{size: maximum_size, maximum_size: maximum_size}, _), do: {:error, :maximum_size}
+  def push_back(%__MODULE__{size: size, maximum_size: maximum_size}, _)
+      when is_integer(maximum_size) and size >= maximum_size,
+      do: {:error, :maximum_size}
 
   def push_back(%__MODULE__{queue: queue, size: size} = bound_queue, item) do
     updated_queue = :queue.in(item, queue)
@@ -90,9 +94,10 @@ defmodule Explorer.BoundQueue do
   `push_back/2` items from `items` into `bound_queue` until it is full.
   """
   def push_back_until_maximum_size(
-        %__MODULE__{size: maximum_size, maximum_size: maximum_size} = bound_queue,
+        %__MODULE__{size: size, maximum_size: maximum_size} = bound_queue,
         remaining
-      ),
+      )
+      when is_integer(maximum_size) and size >= maximum_size,
       do: {bound_queue, remaining}
 
   def push_back_until_maximum_size(%__MODULE__{} = bound_queue, [] = remaining), do: {bound_queue, remaining}
@@ -108,9 +113,10 @@ defmodule Explorer.BoundQueue do
   `push_front/2` items from `items` into `bound_queue` until it is full.
   """
   def push_front_until_maximum_size(
-        %__MODULE__{size: maximum_size, maximum_size: maximum_size} = bound_queue,
+        %__MODULE__{size: size, maximum_size: maximum_size} = bound_queue,
         remaining
-      ),
+      )
+      when is_integer(maximum_size) and size >= maximum_size,
       do: {bound_queue, remaining}
 
   def push_front_until_maximum_size(%__MODULE__{} = bound_queue, [] = remaining), do: {bound_queue, remaining}
@@ -123,12 +129,14 @@ defmodule Explorer.BoundQueue do
   end
 
   @doc """
-  Shrinks the queue to half its current `size` and sets that as its new `max_size`.
+  Shrinks the queue to half its current `size` and sets that as its new `max_size`. If the queue is over its current
+  `max_size`, it is shrunk at least to it, so `max_size` never grows.
   """
   def shrink(%__MODULE__{size: size}) when size <= 1, do: {:error, :minimum_size}
 
-  def shrink(%__MODULE__{size: size} = bound_queue) do
-    shrink(bound_queue, div(size, 2))
+  def shrink(%__MODULE__{size: size, maximum_size: maximum_size} = bound_queue) do
+    # `nil` is greater than any number
+    shrink(bound_queue, min(div(size, 2), maximum_size))
   end
 
   @doc """

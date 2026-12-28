@@ -16,6 +16,7 @@ defmodule Indexer.Fetcher.Filecoin.AddressInfo do
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Fetcher.Filecoin.AddressInfo.Supervisor, as: FilecoinAddressInfoSupervisor
   alias Indexer.Fetcher.Filecoin.{BeryxAPI, FilfoxAPI}
+  alias Indexer.Helper, as: IndexerHelper
 
   alias Explorer.Chain.Filecoin.{
     NativeAddress,
@@ -104,13 +105,7 @@ defmodule Indexer.Fetcher.Filecoin.AddressInfo do
   @doc false
   @impl BufferedTask
   def init(initial, reducer, _json_rpc_named_arguments) do
-    {:ok, final} =
-      PendingAddressOperation.stream(
-        initial,
-        fn op, acc -> reducer.(op, acc) end
-      )
-
-    final
+    IndexerHelper.reduce_in_pages(initial, reducer, __MODULE__, &PendingAddressOperation.fresh_operations_page/2)
   end
 
   @doc """

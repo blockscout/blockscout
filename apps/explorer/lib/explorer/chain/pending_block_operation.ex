@@ -6,8 +6,6 @@ defmodule Explorer.Chain.PendingBlockOperation do
 
   use Explorer.Schema
 
-  import Explorer.Chain, only: [add_fetcher_limit: 2]
-
   alias Explorer.Chain.{Block, Hash}
   alias Explorer.Repo
 
@@ -62,29 +60,18 @@ defmodule Explorer.Chain.PendingBlockOperation do
   end
 
   @doc """
-  Returns a stream of all blocks with unfetched internal transactions, using
+  Returns a page of numbers of the blocks with unfetched internal transactions, using
   the `pending_block_operation` table.
 
-      iex> unfetched = insert(:block)
-      iex> insert(:pending_block_operation, block: unfetched, block_number: unfetched.number)
-      iex> {:ok, number_set} = Explorer.Chain.stream_blocks_with_unfetched_internal_transactions(
-      ...>   MapSet.new(),
-      ...>   fn number, acc ->
-      ...>     MapSet.put(acc, number)
-      ...>   end
-      ...> )
-      iex> unfetched.number in number_set
-      true
+  The numbers are sorted in the direction set by `INDEXER_INTERNAL_TRANSACTIONS_FETCH_ORDER`.
 
+  ## Parameters
+  - `last_block_number`: The last number of the previous page, `nil` for the first page.
+  - `limit`: The maximum size of the page.
+  - `with_priority?`: Whether to return only the blocks with priority set.
   """
-  @spec stream_blocks_with_unfetched_internal_transactions(
-          initial :: accumulator,
-          reducer :: (entry :: term(), accumulator -> accumulator),
-          limited? :: boolean()
-        ) :: {:ok, accumulator}
-        when accumulator: term()
-  def stream_blocks_with_unfetched_internal_transactions(initial, reducer, limited? \\ false, with_priority? \\ false)
-      when is_function(reducer, 2) do
+  @spec unfetched_block_numbers_page(Block.block_number() | nil, pos_integer(), boolean()) :: [Block.block_number()]
+  def unfetched_block_numbers_page(last_block_number, limit, with_priority? \\ false) do
     direction = Application.get_env(:indexer, :internal_transactions_fetch_order)
 
     query =
@@ -92,14 +79,19 @@ defmodule Explorer.Chain.PendingBlockOperation do
         po in __MODULE__,
         where: not is_nil(po.block_number),
         select: po.block_number,
-        order_by: [{^direction, po.block_number}]
+        order_by: [{^direction, po.block_number}],
+        limit: ^limit
       )
 
     query
     |> maybe_add_priority_filter(with_priority?)
-    |> add_fetcher_limit(limited?)
-    |> Repo.stream_reduce(initial, reducer)
+    |> page_after(last_block_number, direction)
+    |> Repo.all(timeout: :infinity)
   end
+
+  defp page_after(query, nil, _direction), do: query
+  defp page_after(query, block_number, :asc), do: where(query, [po], po.block_number > ^block_number)
+  defp page_after(query, block_number, :desc), do: where(query, [po], po.block_number < ^block_number)
 
   defp maybe_add_priority_filter(query, false), do: query
 

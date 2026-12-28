@@ -1335,4 +1335,22 @@ defmodule Explorer.Chain.TransactionTest do
       assert [transaction_params] == Transaction.filter_non_traceable_transactions([transaction_params])
     end
   end
+
+  describe "replaced_pending_transactions_page/2" do
+    test "returns pending transactions with a mined duplicate page by page" do
+      now = DateTime.utc_now()
+
+      [hash_1, hash_2, hash_3] =
+        for seconds <- 1..3 do
+          address = insert(:address)
+          :transaction |> insert(from_address: address, nonce: 1) |> with_block()
+          insert(:transaction, from_address: address, nonce: 1, inserted_at: DateTime.add(now, seconds)).hash
+        end
+
+      insert(:transaction)
+
+      assert [%{hash: ^hash_1}, %{hash: ^hash_2} = last] = Transaction.replaced_pending_transactions_page(nil, 2)
+      assert [%{hash: ^hash_3}] = Transaction.replaced_pending_transactions_page(last, 2)
+    end
+  end
 end
