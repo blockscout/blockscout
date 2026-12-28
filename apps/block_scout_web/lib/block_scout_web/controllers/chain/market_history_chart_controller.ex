@@ -58,10 +58,18 @@ defmodule BlockScoutWeb.Chain.MarketHistoryChartController do
     |> Enum.map(fn day ->
       market_cap = if day.market_cap, do: day.market_cap, else: Decimal.mult(current_total_supply, day.closing_price)
 
-      day
-      |> Map.put(:market_cap, market_cap)
-      |> Map.take([:closing_price, :market_cap, :tvl, :date])
+      Map.put(day, :market_cap, market_cap)
     end)
+    |> encode_market_history_data()
+  end
+
+  @doc """
+  Encodes market history as is, without deriving the missing market caps.
+  """
+  @spec encode_market_history_data([map()]) :: [map()]
+  def encode_market_history_data(market_history_data) do
+    market_history_data
+    |> Enum.map(&Map.take(&1, [:closing_price, :market_cap, :tvl, :date]))
     |> Utils.JSON.encode()
     |> case do
       {:ok, data} -> Utils.JSON.decode!(data)

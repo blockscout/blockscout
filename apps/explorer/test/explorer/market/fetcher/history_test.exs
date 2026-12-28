@@ -185,6 +185,34 @@ defmodule Explorer.Market.Fetcher.HistoryTest do
     assert record1.tvl == Decimal.new(200_500)
   end
 
+  test "stores secondary coin market cap separately from the native coin one" do
+    date = ~D[2018-04-01]
+    type_state = %{source: TestSource, max_failed_attempts: 3, failed_attempts: 0, finished?: true, records: []}
+    insert(:market_history, date: date, market_cap: Decimal.new(500), secondary_coin: false)
+
+    state = %{
+      types_states: %{
+        native_coin_price_history: type_state,
+        secondary_coin_price_history: %{
+          type_state
+          | records: [%{date: date, closing_price: Decimal.new(4), opening_price: Decimal.new(3), secondary_coin: true}]
+        },
+        market_cap_history: %{type_state | finished?: false},
+        tvl_history: type_state
+      },
+      day_count: 1
+    }
+
+    records = [%{date: date, market_cap: Decimal.new(40), secondary_coin: true}]
+    assert {:noreply, _state} = History.handle_info({nil, {:market_cap_history, {:ok, records}}}, state)
+
+    assert Repo.get_by(MarketHistory, date: date, secondary_coin: false).market_cap == Decimal.new(500)
+
+    secondary = Repo.get_by(MarketHistory, date: date, secondary_coin: true)
+    assert secondary.market_cap == Decimal.new(40)
+    assert secondary.closing_price == Decimal.new(4)
+  end
+
   test "current day values are saved in state" do
     bypass = Bypass.open()
     crypto_compare_configuration = Application.get_env(:explorer, CryptoCompare)

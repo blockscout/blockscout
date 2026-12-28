@@ -4,6 +4,9 @@ defmodule BlockScoutWeb.API.V2.StatsControllerTest do
 
   alias Explorer.Chain.Address
   alias Explorer.Chain.Cache.Counters.AverageBlockTime
+  alias Explorer.Chain.Supply.RSK
+  alias Explorer.Market.Fetcher.Coin
+  alias Explorer.Market.{MarketHistory, MarketHistoryCache, Source, Token}
 
   describe "/stats" do
     setup do
@@ -33,6 +36,149 @@ defmodule BlockScoutWeb.API.V2.StatsControllerTest do
       assert Map.has_key?(response, "static_gas_price")
       assert Map.has_key?(response, "market_cap")
       assert Map.has_key?(response, "network_utilization_percentage")
+    end
+  end
+
+  describe "market cap coin" do
+    setup do
+      start_supervised!(AverageBlockTime)
+
+      table_name = :stats_controller_test_rates
+      :ets.new(table_name, [:set, :named_table, :public])
+
+      put_test_env(:explorer, AverageBlockTime, enabled: true, cache_period: 1_800_000)
+      put_test_env(:explorer, Coin, enabled: true, store: :ets, table_name: table_name)
+      put_test_env(:explorer, MarketHistoryCache, cache_period: 0)
+
+      history_fetcher_enabled? = :persistent_term.get(:market_history_fetcher_enabled, false)
+      :persistent_term.put(:market_history_fetcher_enabled, true)
+
+      clear_market_history_cache()
+
+      on_exit(fn ->
+        :persistent_term.put(:market_history_fetcher_enabled, history_fetcher_enabled?)
+        clear_market_history_cache()
+      end)
+
+      put_rate(false, fiat_value: Decimal.new(100), available_supply: Decimal.new(10), market_cap: Decimal.new(1000))
+      put_rate(true, fiat_value: Decimal.new(4), available_supply: Decimal.new(5), market_cap: Decimal.new(20))
+
+      :ok
+    end
+
+    test "/stats returns native coin market cap by default", %{conn: conn} do
+      assert conn |> get("/api/v2/stats") |> json_response(200) |> Map.get("market_cap") == "1000"
+    end
+
+    test "/stats returns secondary coin market cap if configured", %{conn: conn} do
+      use_secondary_coin_market_cap()
+
+      response = conn |> get("/api/v2/stats") |> json_response(200)
+
+      assert response["market_cap"] == "20"
+      assert response["coin_price"] == "100"
+      assert response["secondary_coin_price"] == "4"
+    end
+
+    test "/stats does not apply the RSK supply to the secondary coin", %{conn: conn} do
+      put_test_env(:explorer, :supply, RSK)
+      use_secondary_coin_market_cap()
+
+      assert conn |> get("/api/v2/stats") |> json_response(200) |> Map.get("market_cap") == "20"
+    end
+
+    test "/stats does not fall back to native coin market cap", %{conn: conn} do
+      :ets.delete(:stats_controller_test_rates, true)
+      use_secondary_coin_market_cap()
+
+      assert conn |> get("/api/v2/stats") |> json_response(200) |> Map.get("market_cap") == "0"
+    end
+
+    test "/stats/charts/market returns native coin market cap by default", %{conn: conn} do
+      insert_native_history()
+      insert_secondary_history()
+
+      assert ["1001", "1002", "1003"] == conn |> market_chart() |> Enum.map(& &1["market_cap"])
+    end
+
+    test "/stats/charts/market replaces only market cap if configured", %{conn: conn} do
+      insert_native_history()
+      insert_secondary_history()
+      use_secondary_coin_market_cap()
+
+      # stored value, value derived from the secondary coin price and supply, no secondary coin data
+      assert [
+               %{"closing_price" => "100", "tvl" => "7", "market_cap" => "21"},
+               %{"closing_price" => "90", "tvl" => "7", "market_cap" => "15"},
+               %{"closing_price" => "90", "tvl" => "7", "market_cap" => nil}
+             ] = market_chart(conn)
+    end
+
+    test "/stats/charts/market returns secondary coin market cap without native history", %{conn: conn} do
+      insert_secondary_history()
+      use_secondary_coin_market_cap()
+
+      assert [
+               %{"closing_price" => nil, "tvl" => nil, "market_cap" => "21"},
+               %{"closing_price" => nil, "tvl" => nil, "market_cap" => "15"}
+             ] = market_chart(conn)
+    end
+
+    defp market_chart(conn) do
+      conn |> get("/api/v2/stats/charts/market") |> json_response(200) |> Map.fetch!("chart_data")
+    end
+
+    defp insert_native_history do
+      today = Date.utc_today()
+
+      MarketHistory.bulk_insert(
+        for i <- 0..2 do
+          %{
+            date: Date.add(today, -i),
+            opening_price: Decimal.new(90),
+            closing_price: Decimal.new(90),
+            market_cap: Decimal.new(1001 + i),
+            tvl: Decimal.new(7),
+            secondary_coin: false
+          }
+        end
+      )
+    end
+
+    defp insert_secondary_history do
+      today = Date.utc_today()
+      price = %{opening_price: Decimal.new(3), closing_price: Decimal.new(3), secondary_coin: true}
+
+      MarketHistory.bulk_insert([
+        Map.merge(price, %{date: today, market_cap: Decimal.new(21)}),
+        Map.merge(price, %{date: Date.add(today, -1), market_cap: nil})
+      ])
+    end
+
+    defp put_rate(secondary_coin?, fields) do
+      :ets.insert(:stats_controller_test_rates, {secondary_coin?, struct!(Token.null(), fields)})
+    end
+
+    defp use_secondary_coin_market_cap do
+      config = Application.get_env(:explorer, Source) || []
+      put_test_env(:explorer, Source, Keyword.put(config, :market_cap_use_secondary_coin?, true))
+    end
+
+    defp put_test_env(app, key, value) do
+      previous = Application.fetch_env(app, key)
+      Application.put_env(app, key, value)
+
+      on_exit(fn ->
+        case previous do
+          {:ok, previous_value} -> Application.put_env(app, key, previous_value)
+          :error -> Application.delete_env(app, key)
+        end
+      end)
+    end
+
+    defp clear_market_history_cache do
+      ConCache.delete(MarketHistoryCache.cache_name(), MarketHistoryCache.updated_at_key())
+      ConCache.delete(MarketHistoryCache.cache_name(), MarketHistoryCache.data_key())
     end
   end
 
