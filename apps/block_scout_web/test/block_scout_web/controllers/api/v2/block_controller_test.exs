@@ -483,6 +483,52 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
       assert %{"items" => []} = json_response(list_request, 200)
     end
 
+    test "counts the internal transactions which the list of the block returns", %{conn: conn} do
+      block = insert(:block)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(block)
+
+      insert(:internal_transaction,
+        transaction: transaction,
+        index: 1,
+        block_number: block.number,
+        transaction_index: transaction.index,
+        value: 1
+      )
+
+      # an internal transaction left without its transaction in the block, e.g. after a reorg
+      insert(:internal_transaction,
+        transaction: transaction,
+        index: 1,
+        block_number: block.number,
+        transaction_index: transaction.index + 1,
+        value: 1
+      )
+
+      list_request =
+        get(conn, "/api/v2/blocks/#{block.number}/internal-transactions", %{"include_zero_value" => "false"})
+
+      assert %{"items" => items} = json_response(list_request, 200)
+
+      expected_count =
+        case Explorer.Chain.PendingOperationsHelper.pending_operations_type() do
+          "blocks" -> 2
+          "transactions" -> 1
+        end
+
+      assert Enum.count(items) == expected_count
+
+      request = get(conn, "/api/v2/blocks/#{block.number}")
+
+      assert %{
+               "internal_transactions_count" => ^expected_count,
+               "non_zero_value_internal_transactions_count" => ^expected_count
+             } = json_response(request, 200)
+    end
+
     test "does not count internal transactions with their storage disabled", %{conn: conn} do
       initial_config = Application.get_env(:explorer, InternalTransaction)
       Application.put_env(:explorer, InternalTransaction, Keyword.merge(initial_config || [], storage_disabled?: true))

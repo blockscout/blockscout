@@ -621,7 +621,8 @@ defmodule Explorer.Chain.InternalTransaction do
     so that the pending operations are read from the same database
 
   ## Returns
-  - The internal transactions whose block or transaction does not wait for fetching of internal transactions
+  - The internal transactions which the lists of internal transactions of the block return: those whose block or
+    transaction does not wait for fetching of internal transactions
   """
   @spec reject_pending_operations([t()], non_neg_integer(), [Chain.api?()]) :: [t()]
   def reject_pending_operations(internal_transactions, block_number, options \\ [])
@@ -638,18 +639,21 @@ defmodule Explorer.Chain.InternalTransaction do
 
         if block_pending?, do: [], else: internal_transactions
 
+      # as `where_nonpending_operation/1` joins the transactions, an internal transaction is visible only with a
+      # consensus transaction of the block, which has no pending operation
       "transactions" ->
-        pending_transaction_indexes =
+        visible_transaction_indexes =
           Transaction
           |> where([transaction], transaction.block_number == ^block_number and transaction.block_consensus == true)
-          |> join(:inner, [transaction], pending_operation in PendingTransactionOperation,
+          |> join(:left, [transaction], pending_operation in PendingTransactionOperation,
             on: pending_operation.transaction_hash == transaction.hash
           )
+          |> where([transaction, pending_operation], is_nil(pending_operation.transaction_hash))
           |> select([transaction], transaction.index)
           |> Chain.select_repo(options).all()
           |> MapSet.new()
 
-        Enum.reject(internal_transactions, &MapSet.member?(pending_transaction_indexes, &1.transaction_index))
+        Enum.filter(internal_transactions, &MapSet.member?(visible_transaction_indexes, &1.transaction_index))
     end
   end
 
