@@ -237,28 +237,7 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearchTest do
           insert(:address)
         end
 
-      Tesla.Test.expect_tesla_call(
-        times: 1,
-        returns: fn %{url: "http://localhost:1234/api/v1/import:batch"}, _opts ->
-          {:ok,
-           %Tesla.Env{
-             status: 200,
-             body: Utils.JSON.encode!(%{"status" => "ok"})
-           }}
-        end
-      )
-
-      Tesla.Test.expect_tesla_call(
-        times: 1,
-        returns: fn %{url: "http://localhost:1234/api/v1/import:batch", headers: [{"Content-Type", "application/json"}]},
-                    _opts ->
-          {:ok,
-           %Tesla.Env{
-             status: 500,
-             body: Utils.JSON.encode!(%{"code" => 0, "message" => "Error"})
-           }}
-        end
-      )
+      expect_import_with_failed_chunk("addresses", 7000)
 
       params = %{
         addresses: addresses,
@@ -563,28 +542,7 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearchTest do
 
       assert Repo.aggregate(TokenInfoExportQueue, :count) == 0
 
-      Tesla.Test.expect_tesla_call(
-        times: 1,
-        returns: fn %{url: "http://localhost:1234/api/v1/import:batch"}, _opts ->
-          {:ok,
-           %Tesla.Env{
-             status: 200,
-             body: Utils.JSON.encode!(%{"status" => "ok"})
-           }}
-        end
-      )
-
-      Tesla.Test.expect_tesla_call(
-        times: 1,
-        returns: fn %{url: "http://localhost:1234/api/v1/import:batch", headers: [{"Content-Type", "application/json"}]},
-                    _opts ->
-          {:ok,
-           %Tesla.Env{
-             status: 500,
-             body: Utils.JSON.encode!(%{"code" => 0, "message" => "Error"})
-           }}
-        end
-      )
+      expect_import_with_failed_chunk("tokens", 1000)
 
       assert {:error, results} = MultichainSearch.batch_export_token_info(items_from_db_queue)
       assert Enum.count(results.tokens) == 1000
@@ -1526,5 +1484,21 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearchTest do
     )
 
     on_exit(fn -> Application.put_env(:explorer, MultichainSearch, initial) end)
+  end
+
+  # Chunks are sent concurrently, so the response is chosen by the size of the chunk, not by the order of requests.
+  defp expect_import_with_failed_chunk(items_key, failed_chunk_size) do
+    Tesla.Test.expect_tesla_call(
+      times: 2,
+      returns: fn %{url: "http://localhost:1234/api/v1/import:batch", body: body}, _opts ->
+        items = body |> Utils.JSON.decode!() |> Map.fetch!(items_key)
+
+        if Enum.count(items) == failed_chunk_size do
+          {:ok, %Tesla.Env{status: 500, body: Utils.JSON.encode!(%{"code" => 0, "message" => "Error"})}}
+        else
+          {:ok, %Tesla.Env{status: 200, body: Utils.JSON.encode!(%{"status" => "ok"})}}
+        end
+      end
+    )
   end
 end
