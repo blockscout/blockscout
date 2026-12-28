@@ -12,6 +12,7 @@ defmodule Explorer.Chain.InternalTransaction do
     Data,
     Hash,
     PendingOperationsHelper,
+    PendingTransactionOperation,
     Transaction,
     TransactionError,
     Wei
@@ -606,6 +607,40 @@ defmodule Explorer.Chain.InternalTransaction do
             t.hash
           )
         )
+    end
+  end
+
+  @doc """
+  Rejects the internal transactions of the block with the given number that are hidden by
+  `where_nonpending_operation/1`, for a list that was fetched without that filter.
+
+  ## Parameters
+  - `internal_transactions`: internal transactions of the block
+  - `block_number`: the number of the block
+
+  ## Returns
+  - The internal transactions whose block or transaction does not wait for fetching of internal transactions
+  """
+  @spec reject_pending_operations([t()], non_neg_integer()) :: [t()]
+  def reject_pending_operations([], _block_number), do: []
+
+  def reject_pending_operations(internal_transactions, block_number) do
+    case PendingOperationsHelper.pending_operations_type() do
+      "blocks" ->
+        if PendingOperationsHelper.block_numbers_pending?([block_number]), do: [], else: internal_transactions
+
+      "transactions" ->
+        pending_transaction_indexes =
+          Transaction
+          |> where([transaction], transaction.block_number == ^block_number and transaction.block_consensus == true)
+          |> join(:inner, [transaction], pending_operation in PendingTransactionOperation,
+            on: pending_operation.transaction_hash == transaction.hash
+          )
+          |> select([transaction], transaction.index)
+          |> Repo.all()
+          |> MapSet.new()
+
+        Enum.reject(internal_transactions, &MapSet.member?(pending_transaction_indexes, &1.transaction_index))
     end
   end
 

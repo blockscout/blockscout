@@ -148,9 +148,22 @@ defmodule BlockScoutWeb.API.V2.BlockController do
     with {:ok, block} <- block_param_to_block(block_hash_or_number, @block_params) do
       conn
       |> put_status(200)
-      |> render(:block, %{block: with_chain_type_virtual_fields(block)})
+      |> render(:block, %{block: block |> with_visible_internal_transactions() |> with_chain_type_virtual_fields()})
     end
   end
+
+  # Leaves in the preloaded internal transactions only those which the list of internal transactions of the block
+  # returns, so that the counters of the block match it.
+  @spec with_visible_internal_transactions(Block.t()) :: Block.t()
+  defp with_visible_internal_transactions(%Block{internal_transactions: internal_transactions} = block)
+       when is_list(internal_transactions) do
+    %Block{
+      block
+      | internal_transactions: InternalTransaction.reject_pending_operations(internal_transactions, block.number)
+    }
+  end
+
+  defp with_visible_internal_transactions(block), do: block
 
   # Fills the virtual fields of the block that depend on the chain type.
   #

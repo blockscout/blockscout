@@ -447,6 +447,42 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
       assert Enum.count(items) == 2
     end
 
+    test "does not count internal transactions of a block waiting for their fetching", %{conn: conn} do
+      block = insert(:block)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(block)
+
+      for index <- 0..2 do
+        insert(:internal_transaction,
+          transaction: transaction,
+          index: index,
+          block_number: block.number,
+          transaction_index: transaction.index,
+          value: 1
+        )
+      end
+
+      case Explorer.Chain.PendingOperationsHelper.pending_operations_type() do
+        "blocks" -> insert(:pending_block_operation, block_hash: block.hash, block_number: block.number)
+        "transactions" -> insert(:pending_transaction_operation, transaction_hash: transaction.hash)
+      end
+
+      request = get(conn, "/api/v2/blocks/#{block.number}")
+
+      assert %{
+               "internal_transactions_count" => 0,
+               "non_zero_value_internal_transactions_count" => 0
+             } = json_response(request, 200)
+
+      list_request =
+        get(conn, "/api/v2/blocks/#{block.number}/internal-transactions", %{"include_zero_value" => "false"})
+
+      assert %{"items" => []} = json_response(list_request, 200)
+    end
+
     test "does not count internal transactions in the list of blocks", %{conn: conn} do
       insert(:block)
 

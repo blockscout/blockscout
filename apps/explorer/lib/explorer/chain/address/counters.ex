@@ -50,6 +50,7 @@ defmodule Explorer.Chain.Address.Counters do
     :non_zero_value_internal_transactions,
     :beacon_deposits
   ]
+  @scam_tokens_dependent_types [:token_transfers, :token_balances]
   @transactions_types [:transactions_from, :transactions_to, :transactions_contract]
 
   defp address_hash_to_logs_query(address_hash, options) do
@@ -329,7 +330,7 @@ defmodule Explorer.Chain.Address.Counters do
 
     cached_counters =
       Enum.reduce(@types, %{}, fn type, acc ->
-        scam_flag = if type in [:token_transfers, :token_balances], do: show_scam_tokens?, else: false
+        scam_flag = if type in @scam_tokens_dependent_types, do: show_scam_tokens?, else: false
 
         case AddressTabsElementsCount.get_counter(type, address_hash, scam_flag) do
           {_datetime, counter, status} ->
@@ -591,7 +592,9 @@ defmodule Explorer.Chain.Address.Counters do
   # cache check, and not by the caller.
   defp configure_task(counter_type, cache, query, address_hash, options) do
     address_hash = to_string(address_hash)
-    show_scam_tokens? = options[:show_scam_tokens?] || false
+    # only the token counters depend on the flag; the rest is cached under `false`, as `address_limited_counters/2`
+    # reads it
+    show_scam_tokens? = counter_type in @scam_tokens_dependent_types and (options[:show_scam_tokens?] || false)
     start = System.monotonic_time()
 
     run_or_ignore(cache[counter_type], counter_type, address_hash, show_scam_tokens?, fn ->

@@ -25,6 +25,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.TabsCounters do
     non_zero_value_internal_transactions_count: %Schema{
       type: :integer,
       nullable: false,
+      minimum: 0,
       description: "Number of internal transactions of the address, excluding zero-value calls."
     },
     validations_count: %Schema{type: :integer, nullable: false}
