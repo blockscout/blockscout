@@ -329,7 +329,9 @@ defmodule Indexer.BufferedTask do
             current_buffer: [],
             current_front_buffer: [],
             bound_queue: %BoundQueue{},
-            task_ref_to_batch: %{}
+            task_ref_to_batch: %{},
+            queue_position: 0,
+            dropped_count: 0
 
   @typedoc """
   BufferedTask struct:
@@ -387,6 +389,12 @@ defmodule Indexer.BufferedTask do
     This field is used internally to keep track of which batch is being
     processed by each spawned task, facilitating proper handling of task
     results and retries.
+  * `queue_position` - number of entries taken from the queue minus the number of
+    entries pushed to its front. Once it has grown by the size the queue had at
+    some moment, all the entries queued at that moment have been taken, no matter
+    how many entries (e.g. retried ones) were added to the queue since then.
+  * `dropped_count` - number of entries lost because the queue was shrunk or had
+    no room for them.
   """
   @type t :: %__MODULE__{
           init_task: reference() | :complete | :delay | nil,
@@ -403,7 +411,9 @@ defmodule Indexer.BufferedTask do
           current_buffer: [term()],
           current_front_buffer: [term()],
           bound_queue: BoundQueue.t(term()),
-          task_ref_to_batch: %{reference() => [term(), ...]}
+          task_ref_to_batch: %{reference() => [term(), ...]},
+          queue_position: integer(),
+          dropped_count: non_neg_integer()
         }
 
   @typedoc """
@@ -575,12 +585,29 @@ defmodule Indexer.BufferedTask do
   end
 
   @doc """
-  Returns the number of entries in the queue of the `BufferedTask` and the maximum size of the queue, which is `nil`
-  unless the queue is shrunk by the memory monitor.
+  Returns the current size of the queue together with the `queue_position` and `dropped_count` counters, see `t:t/0`.
   """
-  @spec queue_size(GenServer.name()) :: {non_neg_integer(), non_neg_integer() | nil}
-  def queue_size(server) do
-    GenServer.call(server, :queue_size)
+  @spec queue_progress(GenServer.name()) :: %{
+          size: non_neg_integer(),
+          position: integer(),
+          dropped_count: non_neg_integer()
+        }
+  def queue_progress(server) do
+    GenServer.call(server, :queue_progress)
+  end
+
+  @doc """
+  Makes room in the queue for up to `count` entries and returns the number of entries that may be added.
+
+  The queue is limited only when it is shrunk by the memory monitor. In this case the number is reduced to the free
+  room, but it is never less than the number of entries processed at once: the limit is raised if needed, so that
+  the queue filled with constantly retried entries still accepts new ones.
+
+  The room is not reserved exclusively: if other producers take it, the entries that do not fit are counted as dropped.
+  """
+  @spec make_room(GenServer.name(), pos_integer()) :: pos_integer()
+  def make_room(server, count) do
+    GenServer.call(server, {:make_room, count})
   end
 
   @doc """
@@ -834,9 +861,29 @@ defmodule Indexer.BufferedTask do
     {:reply, %{buffer: count, tasks: Enum.count(task_ref_to_batch)}, state}
   end
 
-  # Returns the current size of the queue and its maximum size (`nil` if the queue is not shrunk).
-  def handle_call(:queue_size, _from, %__MODULE__{bound_queue: bound_queue} = state) do
-    {:reply, {bound_queue.size, bound_queue.maximum_size}, state}
+  # Returns the size of the queue and the counters describing what has happened to its entries.
+  def handle_call(:queue_progress, _from, %__MODULE__{} = state) do
+    progress = %{
+      size: state.bound_queue.size,
+      position: state.queue_position,
+      dropped_count: state.dropped_count
+    }
+
+    {:reply, progress, state}
+  end
+
+  # The queue which is not shrunk has room for any number of entries.
+  def handle_call({:make_room, count}, _from, %__MODULE__{bound_queue: %BoundQueue{maximum_size: nil}} = state) do
+    {:reply, count, state}
+  end
+
+  # One more batch is added to the limit, as the initial streaming task may hold an incomplete batch of entries.
+  def handle_call({:make_room, count}, _from, %__MODULE__{} = state) do
+    %BoundQueue{size: size, maximum_size: maximum_size} = state.bound_queue
+    free_room = maximum_size - size - state.max_batch_size
+    allowed_count = min(count, max(free_room, state.max_batch_size * state.max_concurrency))
+
+    {:reply, allowed_count, raise_queue_limit(state, allowed_count + state.max_batch_size)}
   end
 
   # Retrieves the full internal state of the BufferedTask.
@@ -856,6 +903,18 @@ defmodule Indexer.BufferedTask do
   def handle_call({:push_back, entries}, _from, state) when is_list(entries) do
     new_state =
       state
+      |> push_back(entries)
+      |> spawn_next_batch()
+
+    {:reply, :ok, new_state}
+  end
+
+  # Adds the last, incomplete batch of the initial streaming to the back of the queue. The batch is accepted even if
+  # the shrunk queue is full, as nothing would add it again after the end of the initial streaming.
+  def handle_call({:push_back_last, entries}, _from, state) when is_list(entries) do
+    new_state =
+      state
+      |> raise_queue_limit(length(entries))
       |> push_back(entries)
       |> spawn_next_batch()
 
@@ -882,7 +941,9 @@ defmodule Indexer.BufferedTask do
           {error, state}
 
         {:ok, shrunk_bound_queue} ->
-          {:ok, %__MODULE__{state | bound_queue: shrunk_bound_queue}}
+          shed_count = bound_queue.size - shrunk_bound_queue.size
+
+          {:ok, %__MODULE__{state | bound_queue: shrunk_bound_queue, dropped_count: state.dropped_count + shed_count}}
       end
 
     {:reply, reply, shrunk_state, :hibernate}
@@ -1064,9 +1125,7 @@ defmodule Indexer.BufferedTask do
 
   defp catchup_remaining({len, batch}, max_batch_size, pid)
        when is_integer(len) and is_list(batch) and is_integer(max_batch_size) and is_pid(pid) do
-    push_back(pid, Enum.reverse(batch))
-
-    :ok
+    GenServer.call(pid, {:push_back_last, Enum.reverse(batch)})
   end
 
   # Pushes entries to the back of the queue.
@@ -1131,12 +1190,14 @@ defmodule Indexer.BufferedTask do
   # The updated state with the new entries added to the bound queue.
   @spec push(%__MODULE__{bound_queue: BoundQueue.t(term())}, list(), boolean()) :: t()
   defp push(%__MODULE__{bound_queue: bound_queue} = state, entries, front?) when is_list(entries) do
-    new_bound_queue =
+    {new_bound_queue, dropped_count} =
       case push_until_maximum_size(bound_queue, entries, front?) do
         {new_bound_queue, []} ->
-          new_bound_queue
+          {new_bound_queue, 0}
 
         {%BoundQueue{maximum_size: maximum_size} = new_bound_queue, remaining_entries} ->
+          dropped_count = Enum.count(remaining_entries)
+
           Logger.warning(fn ->
             [
               "BufferedTask ",
@@ -1144,15 +1205,31 @@ defmodule Indexer.BufferedTask do
               " bound queue is at maximum size (",
               to_string(maximum_size),
               ") and ",
-              remaining_entries |> Enum.count() |> to_string(),
+              to_string(dropped_count),
               " entries could not be added."
             ]
           end)
 
-          new_bound_queue
+          {new_bound_queue, dropped_count}
       end
 
-    %__MODULE__{state | bound_queue: new_bound_queue}
+    pushed_to_front_count = if front?, do: new_bound_queue.size - bound_queue.size, else: 0
+
+    %__MODULE__{
+      state
+      | bound_queue: new_bound_queue,
+        queue_position: state.queue_position - pushed_to_front_count,
+        dropped_count: state.dropped_count + dropped_count
+    }
+  end
+
+  # Raises the maximum size of the shrunk queue, if needed, so that it has room for `count` more entries.
+  @spec raise_queue_limit(t(), non_neg_integer()) :: t()
+  defp raise_queue_limit(%__MODULE__{bound_queue: %BoundQueue{maximum_size: nil}} = state, _count), do: state
+
+  defp raise_queue_limit(%__MODULE__{bound_queue: %BoundQueue{} = bound_queue} = state, count) do
+    maximum_size = max(bound_queue.maximum_size, bound_queue.size + count)
+    %__MODULE__{state | bound_queue: %BoundQueue{bound_queue | maximum_size: maximum_size}}
   end
 
   # Pushes entries into a BoundQueue until its maximum size is reached.
@@ -1225,7 +1302,9 @@ defmodule Indexer.BufferedTask do
           {entries(), t()}
   defp take_batch(%__MODULE__{bound_queue: bound_queue, max_batch_size: max_batch_size} = state) do
     {batch, new_bound_queue} = take_batch(bound_queue, max_batch_size)
-    {batch, %__MODULE__{state | bound_queue: new_bound_queue}}
+    queue_position = state.queue_position + bound_queue.size - new_bound_queue.size
+
+    {batch, %__MODULE__{state | bound_queue: new_bound_queue, queue_position: queue_position}}
   end
 
   @spec take_batch(BoundQueue.t(term()), non_neg_integer()) :: {entries(), BoundQueue.t(term())}

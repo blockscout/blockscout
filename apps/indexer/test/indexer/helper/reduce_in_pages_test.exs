@@ -5,48 +5,65 @@ defmodule Indexer.Helper.ReduceInPagesTest do
   alias Explorer.BoundQueue
   alias Indexer.{BufferedTask, Helper}
 
+  @moduletag :capture_log
+
+  @page_size 4
+
   defmodule PagedTask do
     @moduledoc false
     @behaviour BufferedTask
 
+    # `pending` is an agent with the entries that still have to be processed, as a DB table would be
     @impl BufferedTask
-    def init(initial, reducer, test_pid) do
-      Helper.reduce_in_pages(initial, reducer, __MODULE__, fn last_entry, page_size ->
-        send(test_pid, {:page_requested, last_entry})
-        Enum.slice(1..10, last_entry || 0, page_size)
+    def init(initial, reducer, %{test_pid: test_pid, pending: pending}) do
+      Helper.reduce_in_pages(initial, reducer, __MODULE__, fn last_entry, limit ->
+        send(test_pid, {:page_requested, last_entry, limit})
+
+        pending
+        |> Agent.get(& &1)
+        |> Enum.filter(&(&1 > (last_entry || 0)))
+        |> Enum.take(limit)
       end)
     end
 
     @impl BufferedTask
-    def run(entries, test_pid) do
+    def run(entries, %{test_pid: test_pid, pending: pending} = state) do
       send(test_pid, {:run, self(), entries})
 
-      receive do
-        :finish -> :ok
+      if state[:manual?] do
+        receive do
+          :finish -> :ok
+        end
+      end
+
+      case Enum.filter(entries, &(&1 in Map.get(state, :failing, []))) do
+        [] ->
+          Agent.update(pending, &(&1 -- entries))
+          :ok
+
+        failed ->
+          # do not spin too fast
+          Process.sleep(5)
+          {:retry, failed}
       end
     end
   end
 
   setup do
     initial_page_size = Application.get_env(:indexer, :fetcher_init_page_size)
-    Application.put_env(:indexer, :fetcher_init_page_size, 4)
+    Application.put_env(:indexer, :fetcher_init_page_size, @page_size)
     on_exit(fn -> Application.put_env(:indexer, :fetcher_init_page_size, initial_page_size) end)
   end
 
-  test "reduces entries of all the pages in order" do
-    fetch_page = fn last_entry, page_size -> Enum.slice(1..8, last_entry || 0, page_size) end
-
-    assert Helper.reduce_in_pages([], &[&1 | &2], __MODULE__, fetch_page) == Enum.to_list(8..1//-1)
-  end
-
-  test "requests the next page only when the queue has room for it" do
+  defp start_task(entries, state) do
+    pending = start_supervised!({Agent, fn -> Enum.to_list(entries) end})
     start_supervised!({Task.Supervisor, name: PagedTask.TaskSupervisor})
 
     start_supervised!(
       {BufferedTask,
        [
          {PagedTask,
-          state: self(),
+          state: Map.merge(%{test_pid: self(), pending: pending}, state),
           task_supervisor: PagedTask.TaskSupervisor,
           flush_interval: 50,
           max_batch_size: 1,
@@ -56,38 +73,117 @@ defmodule Indexer.Helper.ReduceInPagesTest do
        ]}
     )
 
-    assert_receive {:page_requested, nil}
-    assert_receive {:run, pid, [1]}
-
-    # 3 entries are left in the queue, which is more than a half of the page
-    refute_receive {:page_requested, _}, 700
-    assert BufferedTask.queue_size(PagedTask) == {3, nil}
-
-    send(pid, :finish)
-    assert_receive {:run, pid, [2]}
-    assert_receive {:page_requested, 4}, 1_000
-
-    Enum.reduce(3..10, pid, fn entry, pid ->
-      send(pid, :finish)
-      assert_receive {:run, next_pid, [^entry]}, 1_500
-      next_pid
-    end)
-
-    assert_receive {:page_requested, 8}
+    pending
   end
 
-  test "reports the maximum size of the shrunk queue" do
-    {:ok, queue} =
-      BoundQueue.push_back_until_maximum_size(%BoundQueue{}, [1, 2, 3, 4]) |> elem(0) |> BoundQueue.shrink()
+  defp finish(entry) do
+    assert_receive {:run, pid, [^entry]}, 1_500
+    send(pid, :finish)
+  end
 
-    assert {:reply, {2, 2}, _state} =
-             BufferedTask.handle_call(:queue_size, self(), %BufferedTask{
-               bound_queue: queue,
-               callback_module: nil,
-               callback_module_state: nil,
-               task_supervisor: nil,
-               flush_interval: nil,
-               max_batch_size: nil
-             })
+  test "reduces entries of all the pages in order" do
+    fetch_page = fn last_entry, limit -> Enum.slice(1..8, last_entry || 0, limit) end
+
+    assert Helper.reduce_in_pages([], &[&1 | &2], __MODULE__, fetch_page) == Enum.to_list(8..1//-1)
+  end
+
+  test "requests the next page only when the previous one is taken from the queue" do
+    start_task(1..6, %{manual?: true})
+
+    assert_receive {:page_requested, nil, @page_size}
+    Enum.each(1..2, &finish/1)
+    refute_receive {:page_requested, _, _}, 700
+
+    Enum.each(3..4, &finish/1)
+    assert_receive {:page_requested, 4, @page_size}, 1_500
+    Enum.each(5..6, &finish/1)
+  end
+
+  test "loads the rest of the pages when a whole page constantly fails" do
+    pending = start_task(1..10, %{failing: 1..4})
+
+    assert_receive {:run, _pid, [10]}, 5_000
+    assert Enum.take(Agent.get(pending, & &1), 4) == [1, 2, 3, 4]
+  end
+
+  test "requests the pages again when the queue is shrunk" do
+    pending = start_task(1..4, %{manual?: true})
+
+    assert_receive {:run, pid, [1]}
+    assert wait_for(fn -> BufferedTask.queue_progress(PagedTask).size == 3 end)
+    assert :ok = GenServer.call(PagedTask, :shrink)
+    assert %{size: 1, dropped_count: 2} = BufferedTask.queue_progress(PagedTask)
+
+    send(pid, :finish)
+    # 3 and 4 are lost, so they are loaded by the second pass
+    Enum.each(2..4, &finish/1)
+
+    assert wait_for(fn -> Agent.get(pending, & &1) == [] end)
+  end
+
+  test "loads new entries when the shrunk queue is full of constantly retried ones" do
+    pending = start_task(1..10, %{failing: 1..4})
+    assert wait_for(fn -> BufferedTask.queue_progress(PagedTask).size >= 2 end)
+    assert :ok = GenServer.call(PagedTask, :shrink)
+
+    assert wait_for(fn -> Agent.get(pending, & &1) == [1, 2, 3, 4] end, 10_000)
+  end
+
+  describe "BufferedTask queue accounting" do
+    test "position ignores entries pushed to the front" do
+      state = state(%BoundQueue{})
+
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_back, [1, 2]}, self(), state)
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_front, [3]}, self(), state)
+
+      assert {:reply, %{size: 3, position: -1, dropped_count: 0}, _state} =
+               BufferedTask.handle_call(:queue_progress, self(), state)
+    end
+
+    test "rejected entries are counted as dropped" do
+      state = state(%BoundQueue{maximum_size: 1})
+
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_back, [1, 2, 3]}, self(), state)
+
+      assert {:reply, %{size: 1, dropped_count: 2}, _state} =
+               BufferedTask.handle_call(:queue_progress, self(), state)
+    end
+
+    test "the last batch of the initial streaming is accepted by the full queue" do
+      state = state(%BoundQueue{maximum_size: 1})
+
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_back, [1]}, self(), state)
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_back_last, [2]}, self(), state)
+
+      assert {:reply, %{size: 2, dropped_count: 0}, _state} =
+               BufferedTask.handle_call(:queue_progress, self(), state)
+    end
+
+    # no tasks are started, as `max_concurrency` is 0
+    defp state(bound_queue) do
+      %BufferedTask{
+        bound_queue: bound_queue,
+        callback_module: PagedTask,
+        callback_module_state: nil,
+        task_supervisor: nil,
+        flush_interval: :infinity,
+        max_batch_size: 1,
+        max_concurrency: 0
+      }
+    end
+  end
+
+  defp wait_for(condition, timeout \\ 5_000) do
+    cond do
+      condition.() ->
+        true
+
+      timeout <= 0 ->
+        false
+
+      true ->
+        Process.sleep(20)
+        wait_for(condition, timeout - 20)
+    end
   end
 end

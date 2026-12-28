@@ -1066,10 +1066,14 @@ defmodule Indexer.Helper do
   Reduces all the entries returned by `fetch_page` page by page. Applicable for fetchers' `init` function
   (for modules that implement `Indexer.BufferedTask`) that may have a big backlog of entries.
 
-  The next page is requested only when the queue of the fetcher has room for it, so neither the whole backlog is kept
-  in memory nor a database transaction is held open while the backlog is being processed. Unlike limiting the number
-  of entries per `init` call, it neither requires the fetcher to poll nor lets the entries that are constantly retried
-  block the rest of the backlog.
+  The next page is requested only after all the entries queued so far have been passed to `run/2` at least once, so
+  neither the whole backlog is loaded into memory at once nor a database transaction is held open while the backlog is
+  being processed. The entries that are retried stay in the queue, but they do not prevent the next page from being
+  requested.
+
+  If the queue lost some entries in the meantime (see `dropped_count` in `t:Indexer.BufferedTask.t/0`), all the pages
+  are requested once again from the first one after the last page is processed. So `fetch_page` must return only the
+  entries that still have to be processed.
 
   The page size is set by `INDEXER_FETCHER_INIT_PAGE_SIZE`.
 
@@ -1090,34 +1094,57 @@ defmodule Indexer.Helper do
   def reduce_in_pages(initial, reducer, module, fetch_page) do
     page_size = Application.get_env(:indexer, :fetcher_init_page_size)
 
-    do_reduce_in_pages(initial, reducer, module, fetch_page, page_size, nil)
+    # the process is not started when `init` is called directly, e.g. in tests
+    server = if GenServer.whereis(module), do: module
+
+    reduce_all_pages(initial, reducer, server, fetch_page, page_size)
   end
 
-  defp do_reduce_in_pages(acc, reducer, module, fetch_page, page_size, last_entry) do
-    page = fetch_page.(last_entry, page_size)
-    new_acc = Enum.reduce(page, acc, reducer)
+  defp reduce_all_pages(acc, reducer, server, fetch_page, page_size) do
+    dropped_count = dropped_count(server)
+    new_acc = reduce_pages_after(nil, acc, reducer, server, fetch_page, page_size)
 
-    if length(page) < page_size do
+    if dropped_count(server) == dropped_count do
       new_acc
     else
-      wait_for_queue_room(module, page_size)
-      do_reduce_in_pages(new_acc, reducer, module, fetch_page, page_size, List.last(page))
+      reduce_all_pages(new_acc, reducer, server, fetch_page, page_size)
     end
   end
 
-  # Waits until at least half of the page is processed. If the queue is shrunk by the memory monitor, waits until the
-  # next page fits into it as a whole or, if the page is bigger than the queue, until the queue is empty.
-  defp wait_for_queue_room(module, page_size) do
-    # the process is not started when `init` is called directly, e.g. in tests
-    if GenServer.whereis(module) && !queue_has_room?(BufferedTask.queue_size(module), page_size) do
-      :timer.sleep(@enqueue_busy_waiting_timeout)
-      wait_for_queue_room(module, page_size)
+  defp reduce_pages_after(last_entry, acc, reducer, server, fetch_page, page_size) do
+    limit = if server, do: BufferedTask.make_room(server, page_size), else: page_size
+    page = fetch_page.(last_entry, limit)
+    new_acc = Enum.reduce(page, acc, reducer)
+
+    wait_for_queued_entries(server)
+
+    if length(page) < limit do
+      new_acc
+    else
+      page |> List.last() |> reduce_pages_after(new_acc, reducer, server, fetch_page, page_size)
     end
   end
 
-  defp queue_has_room?({0, _maximum_size}, _page_size), do: true
-  defp queue_has_room?({size, nil}, page_size), do: size <= div(page_size, 2)
+  defp dropped_count(nil), do: 0
+  defp dropped_count(server), do: BufferedTask.queue_progress(server).dropped_count
 
-  defp queue_has_room?({size, maximum_size}, page_size),
-    do: size <= div(page_size, 2) and size + page_size <= maximum_size
+  # Waits until all the entries which are in the queue now are taken from it. The size of the queue can't be used for
+  # that, as the entries that are constantly retried never leave the queue for long.
+  defp wait_for_queued_entries(nil), do: :ok
+
+  defp wait_for_queued_entries(server) do
+    %{size: size, position: position} = BufferedTask.queue_progress(server)
+    wait_for_queue_position(server, size, position + size)
+  end
+
+  defp wait_for_queue_position(_server, 0, _target_position), do: :ok
+
+  defp wait_for_queue_position(server, _size, target_position) do
+    :timer.sleep(@enqueue_busy_waiting_timeout)
+
+    case BufferedTask.queue_progress(server) do
+      %{position: position} when position >= target_position -> :ok
+      %{size: size} -> wait_for_queue_position(server, size, target_position)
+    end
+  end
 end
