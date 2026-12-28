@@ -1073,7 +1073,8 @@ defmodule Indexer.Helper do
 
   If the queue lost some entries in the meantime (see `dropped_count` in `t:Indexer.BufferedTask.t/0`), all the pages
   are requested once again from the first one after the last page is processed. So `fetch_page` must return only the
-  entries that still have to be processed.
+  entries that still have to be processed. If some of them may never be processed (e.g. the fetcher gives up on them
+  after a few retries), limit the number of repeated passes with `:max_replays`, as each pass handles them anew.
 
   The page size is set by `INDEXER_FETCHER_INIT_PAGE_SIZE`.
 
@@ -1084,32 +1085,38 @@ defmodule Indexer.Helper do
     - `module`: The fetcher, which is also the name of its `Indexer.BufferedTask` process.
     - `fetch_page`: A function that takes the last entry of the previous page (`nil` for the first page) and the page
       size, and returns the list of the following entries. The entries must have a stable order.
+    - `opts`: Options:
+      - `:max_replays`: How many times the pages may be requested again because of the lost entries. Not limited by
+        default. The entries lost during the last allowed pass are not recovered.
 
   ## Returns
 
   The final accumulator.
   """
-  @spec reduce_in_pages(acc, (entry, acc -> acc), module(), (entry | nil, pos_integer() -> [entry])) :: acc
+  @spec reduce_in_pages(acc, (entry, acc -> acc), module(), (entry | nil, pos_integer() -> [entry]), keyword()) :: acc
         when entry: term(), acc: term()
-  def reduce_in_pages(initial, reducer, module, fetch_page) do
+  def reduce_in_pages(initial, reducer, module, fetch_page, opts \\ []) do
     page_size = Application.get_env(:indexer, :fetcher_init_page_size)
 
     # the process is not started when `init` is called directly, e.g. in tests
     server = if GenServer.whereis(module), do: module
 
-    reduce_all_pages(initial, reducer, server, fetch_page, page_size)
+    reduce_all_pages(initial, reducer, server, fetch_page, page_size, Keyword.get(opts, :max_replays, :infinity))
   end
 
-  defp reduce_all_pages(acc, reducer, server, fetch_page, page_size) do
+  defp reduce_all_pages(acc, reducer, server, fetch_page, page_size, replays_left) do
     dropped_count = dropped_count(server)
     new_acc = reduce_pages_after(nil, acc, reducer, server, fetch_page, page_size)
 
-    if dropped_count(server) == dropped_count do
+    if replays_left == 0 or dropped_count(server) == dropped_count do
       new_acc
     else
-      reduce_all_pages(new_acc, reducer, server, fetch_page, page_size)
+      reduce_all_pages(new_acc, reducer, server, fetch_page, page_size, decrement_replays(replays_left))
     end
   end
+
+  defp decrement_replays(:infinity), do: :infinity
+  defp decrement_replays(replays_left), do: replays_left - 1
 
   defp reduce_pages_after(last_entry, acc, reducer, server, fetch_page, page_size) do
     limit = if server, do: BufferedTask.make_room(server, page_size), else: page_size

@@ -153,7 +153,8 @@ defmodule Explorer.Chain.Beacon.Reader do
   Filters blocks by `min_block` and `max_block` if provided.
 
   The timestamps are collected in a materialized CTE before sorting: otherwise the planner may prefer to walk all the
-  transactions in the index order looking for a few matching ones.
+  transactions in the index order looking for a few matching ones. `last_timestamp` is applied inside the CTE, so each
+  page searches only through the rest of the range.
 
   ## Parameters
   - `last_timestamp`: The last timestamp of the previous page, `nil` for the first page.
@@ -191,11 +192,13 @@ defmodule Explorer.Chain.Beacon.Reader do
     query_with_denormalization =
       if DenormalizationHelper.transactions_denormalization_finished?() do
         query
+        |> after_timestamp(last_timestamp)
         |> distinct([transaction_blob, transaction, blob], transaction.block_timestamp)
         |> select([transaction_blob, transaction, blob], %{block_timestamp: transaction.block_timestamp})
       else
         query
         |> join(:inner, [transaction_blob, transaction, blob], block in Block, on: block.hash == transaction.block_hash)
+        |> after_block_timestamp(last_timestamp)
         |> distinct([transaction_blob, transaction, blob, block], block.timestamp)
         |> select([transaction_blob, transaction, blob, block], %{block_timestamp: block.timestamp})
       end
@@ -207,14 +210,20 @@ defmodule Explorer.Chain.Beacon.Reader do
 
     from(missed in {"missed_timestamps", Transaction}, select: missed.block_timestamp)
     |> with_cte("missed_timestamps", as: ^missed_timestamps, materialized: true)
-    |> after_timestamp(last_timestamp)
     |> order_by([missed], asc: missed.block_timestamp)
     |> limit(^limit)
     |> Repo.all(timeout: :infinity)
   end
 
   defp after_timestamp(query, nil), do: query
-  defp after_timestamp(query, timestamp), do: where(query, [missed], missed.block_timestamp > ^timestamp)
+
+  defp after_timestamp(query, timestamp),
+    do: where(query, [_transaction_blob, transaction], transaction.block_timestamp > ^timestamp)
+
+  defp after_block_timestamp(query, nil), do: query
+
+  defp after_block_timestamp(query, timestamp),
+    do: where(query, [_transaction_blob, _transaction, _blob, block], block.timestamp > ^timestamp)
 
   defp add_min_block_filter(query, block_number) do
     if is_integer(block_number) do

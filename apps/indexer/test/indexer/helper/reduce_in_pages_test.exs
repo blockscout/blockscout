@@ -49,6 +49,23 @@ defmodule Indexer.Helper.ReduceInPagesTest do
     end
   end
 
+  defmodule LossyQueue do
+    @moduledoc false
+    # Acts as `BufferedTask` that loses entries between any two checks
+    use GenServer
+
+    def start_link(_), do: GenServer.start_link(__MODULE__, 0, name: __MODULE__)
+
+    @impl GenServer
+    def init(dropped_count), do: {:ok, dropped_count}
+
+    @impl GenServer
+    def handle_call({:make_room, count}, _from, dropped_count), do: {:reply, count, dropped_count}
+
+    def handle_call(:queue_progress, _from, dropped_count),
+      do: {:reply, %{size: 0, position: 0, dropped_count: dropped_count}, dropped_count + 1}
+  end
+
   setup do
     initial_page_size = Application.get_env(:indexer, :fetcher_init_page_size)
     Application.put_env(:indexer, :fetcher_init_page_size, @page_size)
@@ -119,6 +136,18 @@ defmodule Indexer.Helper.ReduceInPagesTest do
     Enum.each(2..4, &finish/1)
 
     assert wait_for(fn -> Agent.get(pending, & &1) == [] end)
+  end
+
+  test "does not request the pages again more than `max_replays` times" do
+    start_supervised!(LossyQueue)
+    fetch_page = fn last_entry, limit -> Enum.slice(1..6, last_entry || 0, limit) end
+
+    # the first pass and two replays
+    assert [] |> Helper.reduce_in_pages(&[&1 | &2], LossyQueue, fetch_page, max_replays: 2) |> Enum.frequencies() ==
+             Map.new(1..6, &{&1, 3})
+
+    assert [] |> Helper.reduce_in_pages(&[&1 | &2], LossyQueue, fetch_page, max_replays: 0) |> Enum.reverse() ==
+             Enum.to_list(1..6)
   end
 
   test "loads new entries when the shrunk queue is full of constantly retried ones" do
