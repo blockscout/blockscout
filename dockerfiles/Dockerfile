@@ -8,12 +8,18 @@ SHELL ["/bin/bash", "-c"]
 ARG ARG_MIX_ENV=prod
 ARG ARG_NODE_MAJOR=18
 ARG ARG_WORKDIR=/app
+# These flags are read at compile time (apps/block_scout_web/config/config.exs),
+# setting them on the running container has no effect.
+ARG API_V1_WRITE_METHODS_DISABLED=true
+ARG API_V1_READ_METHODS_DISABLED=false
 
 ENV DEBIAN_FRONTEND=noninteractive \
     WORKDIR=$ARG_WORKDIR \
     NODE_MAJOR=$ARG_NODE_MAJOR \
     MIX_ENV=$ARG_MIX_ENV \
-    MIX_HOME=/opt/mix
+    MIX_HOME=/opt/mix \
+    API_V1_WRITE_METHODS_DISABLED=$API_V1_WRITE_METHODS_DISABLED \
+    API_V1_READ_METHODS_DISABLED=$API_V1_READ_METHODS_DISABLED
 
 WORKDIR $WORKDIR
 
