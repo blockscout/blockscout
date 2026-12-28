@@ -88,6 +88,39 @@ defmodule Explorer.Account.Notifier.NotifyTest do
       assert wn.type == "COIN"
     end
 
+    test "missing token record doesn't prevent notifications about the whole batch" do
+      watchlist_address =
+        :account_watchlist_address
+        |> build(watch_coin_input: true, watch_erc_20_input: true, notify_email: false)
+        |> Repo.account_repo().insert!()
+
+      address = insert(:address, hash: watchlist_address.address_hash)
+
+      transaction_with_transfer = with_block(insert(:transaction))
+
+      transfer =
+        insert(:token_transfer,
+          transaction: transaction_with_transfer,
+          block: transaction_with_transfer.block,
+          block_number: transaction_with_transfer.block_number,
+          to_address: address
+        )
+
+      {:ok, token} = Chain.token_from_address_hash(transfer.token_contract_address_hash)
+      Repo.delete!(token)
+
+      coin_transaction = with_block(insert(:transaction, to_address: address))
+
+      Notify.call([transaction_with_transfer, coin_transaction])
+
+      notifications = WatchlistNotification |> order_by(:id) |> Repo.account_repo().all()
+
+      assert Enum.map(notifications, &{&1.transaction_hash, &1.type, &1.name}) == [
+               {transaction_with_transfer.hash, "ERC-20", "Unknown"},
+               {coin_transaction.hash, "COIN", "ETH"}
+             ]
+    end
+
     test "ignore new notification when limit is reached" do
       old_envs = Application.get_env(:explorer, Explorer.Account)
 
