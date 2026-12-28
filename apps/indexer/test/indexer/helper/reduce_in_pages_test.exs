@@ -62,8 +62,10 @@ defmodule Indexer.Helper.ReduceInPagesTest do
     @impl GenServer
     def handle_call({:make_room, count}, _from, dropped_count), do: {:reply, count, dropped_count}
 
+    def handle_call(:await_queued_entries, _from, dropped_count), do: {:reply, 0, dropped_count}
+
     def handle_call(:queue_progress, _from, dropped_count),
-      do: {:reply, %{size: 0, position: 0, dropped_count: dropped_count}, dropped_count + 1}
+      do: {:reply, %{size: 0, awaited_count: 0, dropped_count: dropped_count}, dropped_count + 1}
   end
 
   setup do
@@ -159,14 +161,46 @@ defmodule Indexer.Helper.ReduceInPagesTest do
   end
 
   describe "BufferedTask queue accounting" do
-    test "position ignores entries pushed to the front" do
-      state = state(%BoundQueue{})
+    setup do
+      start_supervised!({Task.Supervisor, name: PagedTask.TaskSupervisor})
+      :ok
+    end
 
-      {:reply, :ok, state} = BufferedTask.handle_call({:push_back, [1, 2]}, self(), state)
+    test "entries pushed to the front are awaited only while they are ahead of the awaited ones" do
+      state = awaiting_state([1, 2])
+
       {:reply, :ok, state} = BufferedTask.handle_call({:push_front, [3]}, self(), state)
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_back, [4]}, self(), state)
+      assert %{size: 4, awaited_count: 3} = progress(state)
 
-      assert {:reply, %{size: 3, position: -1, dropped_count: 0}, _state} =
-               BufferedTask.handle_call(:queue_progress, self(), state)
+      state = take(state, 3)
+      assert %{size: 1, awaited_count: 0} = progress(state)
+
+      # all the awaited entries have been taken, so the new ones do not matter
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_front, [5, 6]}, self(), state)
+      assert %{size: 3, awaited_count: 0} = progress(state)
+    end
+
+    test "entries removed by shrinking are not awaited" do
+      state = awaiting_state([1, 2, 3, 4])
+
+      {:reply, :ok, state, :hibernate} = BufferedTask.handle_call(:shrink, self(), state)
+      assert %{size: 2, awaited_count: 2, dropped_count: 2} = progress(state)
+
+      state = take(state, 1)
+      # a retried entry keeps the queue nonempty
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_back, [1]}, self(), state)
+      assert %{size: 2, awaited_count: 1} = progress(state)
+
+      assert %{size: 1, awaited_count: 0} = state |> take(1) |> progress()
+    end
+
+    test "shrinking does not raise the maximum size of the queue which is over it" do
+      queue = Enum.reduce(1..30, %BoundQueue{}, fn i, queue -> queue |> BoundQueue.push_back(i) |> elem(1) end)
+
+      assert {:ok, %BoundQueue{size: 2, maximum_size: 2}} = BoundQueue.shrink(%{queue | maximum_size: 2})
+      assert {:ok, %BoundQueue{size: 15, maximum_size: 15}} = BoundQueue.shrink(%{queue | maximum_size: 20})
+      assert {:ok, %BoundQueue{size: 15, maximum_size: 15}} = BoundQueue.shrink(queue)
     end
 
     test "rejected entries are counted as dropped" do
@@ -211,13 +245,37 @@ defmodule Indexer.Helper.ReduceInPagesTest do
       assert %{bound_queue: %{size: 4, maximum_size: 2}, dropped_count: 3} = state
     end
 
+    defp awaiting_state(entries) do
+      {:reply, :ok, state} = BufferedTask.handle_call({:push_back, entries}, self(), state(%BoundQueue{}))
+      {:reply, count, state} = BufferedTask.handle_call(:await_queued_entries, self(), state)
+      assert count == length(entries)
+      state
+    end
+
+    defp progress(state) do
+      {:reply, progress, _state} = BufferedTask.handle_call(:queue_progress, self(), state)
+      progress
+    end
+
+    # starts a task with a batch of `count` entries, as a flush of the empty buffer does
+    defp take(state, count) do
+      {:noreply, new_state} =
+        BufferedTask.handle_info(:flush, %{
+          state
+          | max_batch_size: count,
+            max_concurrency: map_size(state.task_ref_to_batch) + 1
+        })
+
+      %{new_state | max_batch_size: 1, max_concurrency: 0}
+    end
+
     # no tasks are started, as `max_concurrency` is 0
     defp state(bound_queue) do
       %BufferedTask{
         bound_queue: bound_queue,
         callback_module: PagedTask,
-        callback_module_state: nil,
-        task_supervisor: nil,
+        callback_module_state: %{test_pid: self(), pending: start_supervised!({Agent, fn -> [] end}, id: make_ref())},
+        task_supervisor: PagedTask.TaskSupervisor,
         flush_interval: :infinity,
         max_batch_size: 1,
         max_concurrency: 0

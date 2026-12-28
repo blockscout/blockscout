@@ -1140,18 +1140,14 @@ defmodule Indexer.Helper do
   defp wait_for_queued_entries(nil), do: :ok
 
   defp wait_for_queued_entries(server) do
-    %{size: size, position: position} = BufferedTask.queue_progress(server)
-    wait_for_queue_position(server, size, position + size)
+    server |> BufferedTask.await_queued_entries() |> wait_for_awaited_entries(server)
   end
 
-  defp wait_for_queue_position(_server, 0, _target_position), do: :ok
+  defp wait_for_awaited_entries(0, _server), do: :ok
 
-  defp wait_for_queue_position(server, _size, target_position) do
+  defp wait_for_awaited_entries(_awaited_count, server) do
     :timer.sleep(@enqueue_busy_waiting_timeout)
 
-    case BufferedTask.queue_progress(server) do
-      %{position: position} when position >= target_position -> :ok
-      %{size: size} -> wait_for_queue_position(server, size, target_position)
-    end
+    wait_for_awaited_entries(BufferedTask.queue_progress(server).awaited_count, server)
   end
 end

@@ -129,12 +129,14 @@ defmodule Explorer.BoundQueue do
   end
 
   @doc """
-  Shrinks the queue to half its current `size` and sets that as its new `max_size`.
+  Shrinks the queue to half its current `size` and sets that as its new `max_size`. If the queue is over its current
+  `max_size`, it is shrunk at least to it, so `max_size` never grows.
   """
   def shrink(%__MODULE__{size: size}) when size <= 1, do: {:error, :minimum_size}
 
-  def shrink(%__MODULE__{size: size} = bound_queue) do
-    shrink(bound_queue, div(size, 2))
+  def shrink(%__MODULE__{size: size, maximum_size: maximum_size} = bound_queue) do
+    # `nil` is greater than any number
+    shrink(bound_queue, min(div(size, 2), maximum_size))
   end
 
   @doc """

@@ -330,7 +330,7 @@ defmodule Indexer.BufferedTask do
             current_front_buffer: [],
             bound_queue: %BoundQueue{},
             task_ref_to_batch: %{},
-            queue_position: 0,
+            awaited_count: 0,
             dropped_count: 0,
             init_allowance: 0
 
@@ -390,10 +390,11 @@ defmodule Indexer.BufferedTask do
     This field is used internally to keep track of which batch is being
     processed by each spawned task, facilitating proper handling of task
     results and retries.
-  * `queue_position` - number of entries taken from the queue minus the number of
-    entries pushed to its front. Once it has grown by the size the queue had at
-    some moment, all the entries queued at that moment have been taken, no matter
-    how many entries (e.g. retried ones) were added to the queue since then.
+  * `awaited_count` - number of entries, counting from the front of the queue,
+    that have to be taken until none of the entries marked by
+    `await_queued_entries/1` is left in the queue. Entries added to the back later
+    (e.g. retried ones) are not included. Once it is zero, it stays zero until the
+    next call of `await_queued_entries/1`.
   * `dropped_count` - number of entries lost because the queue was shrunk or had
     no room for them.
   * `init_allowance` - number of entries the initial streaming task may still push
@@ -415,7 +416,7 @@ defmodule Indexer.BufferedTask do
           current_front_buffer: [term()],
           bound_queue: BoundQueue.t(term()),
           task_ref_to_batch: %{reference() => [term(), ...]},
-          queue_position: integer(),
+          awaited_count: non_neg_integer(),
           dropped_count: non_neg_integer(),
           init_allowance: non_neg_integer()
         }
@@ -589,15 +590,26 @@ defmodule Indexer.BufferedTask do
   end
 
   @doc """
-  Returns the current size of the queue together with the `queue_position` and `dropped_count` counters, see `t:t/0`.
+  Returns the current size of the queue together with the `awaited_count` and `dropped_count` counters, see `t:t/0`.
   """
   @spec queue_progress(GenServer.name()) :: %{
           size: non_neg_integer(),
-          position: integer(),
+          awaited_count: non_neg_integer(),
           dropped_count: non_neg_integer()
         }
   def queue_progress(server) do
     GenServer.call(server, :queue_progress)
+  end
+
+  @doc """
+  Marks all the entries which are in the queue now as awaited and returns their number.
+
+  They have all left the queue once `awaited_count` returned by `queue_progress/1` is zero. Only one process at a time
+  may wait for the entries: a new call replaces the previous mark.
+  """
+  @spec await_queued_entries(GenServer.name()) :: non_neg_integer()
+  def await_queued_entries(server) do
+    GenServer.call(server, :await_queued_entries)
   end
 
   @doc """
@@ -871,11 +883,16 @@ defmodule Indexer.BufferedTask do
   def handle_call(:queue_progress, _from, %__MODULE__{} = state) do
     progress = %{
       size: state.bound_queue.size,
-      position: state.queue_position,
+      awaited_count: state.awaited_count,
       dropped_count: state.dropped_count
     }
 
     {:reply, progress, state}
+  end
+
+  # Marks the entries which are in the queue now as awaited.
+  def handle_call(:await_queued_entries, _from, %__MODULE__{bound_queue: %BoundQueue{size: size}} = state) do
+    {:reply, size, %__MODULE__{state | awaited_count: size}}
   end
 
   # The queue which is not shrunk has room for any number of entries.
@@ -949,7 +966,14 @@ defmodule Indexer.BufferedTask do
         {:ok, shrunk_bound_queue} ->
           shed_count = bound_queue.size - shrunk_bound_queue.size
 
-          {:ok, %__MODULE__{state | bound_queue: shrunk_bound_queue, dropped_count: state.dropped_count + shed_count}}
+          # entries are removed from the back, so the removed ones are not awaited anymore
+          {:ok,
+           %__MODULE__{
+             state
+             | bound_queue: shrunk_bound_queue,
+               awaited_count: min(state.awaited_count, shrunk_bound_queue.size),
+               dropped_count: state.dropped_count + shed_count
+           }}
       end
 
     {:reply, reply, shrunk_state, :hibernate}
@@ -1219,12 +1243,13 @@ defmodule Indexer.BufferedTask do
           {new_bound_queue, dropped_count}
       end
 
-    pushed_to_front_count = if front?, do: new_bound_queue.size - bound_queue.size, else: 0
+    # entries pushed to the front are taken before the awaited ones, if there are any left
+    pushed_ahead_count = if front? and state.awaited_count > 0, do: new_bound_queue.size - bound_queue.size, else: 0
 
     %__MODULE__{
       state
       | bound_queue: new_bound_queue,
-        queue_position: state.queue_position - pushed_to_front_count,
+        awaited_count: state.awaited_count + pushed_ahead_count,
         dropped_count: state.dropped_count + dropped_count
     }
   end
@@ -1314,9 +1339,9 @@ defmodule Indexer.BufferedTask do
           {entries(), t()}
   defp take_batch(%__MODULE__{bound_queue: bound_queue, max_batch_size: max_batch_size} = state) do
     {batch, new_bound_queue} = take_batch(bound_queue, max_batch_size)
-    queue_position = state.queue_position + bound_queue.size - new_bound_queue.size
+    awaited_count = max(state.awaited_count - length(batch), 0)
 
-    {batch, %__MODULE__{state | bound_queue: new_bound_queue, queue_position: queue_position}}
+    {batch, %__MODULE__{state | bound_queue: new_bound_queue, awaited_count: awaited_count}}
   end
 
   @spec take_batch(BoundQueue.t(term()), non_neg_integer()) :: {entries(), BoundQueue.t(term())}
