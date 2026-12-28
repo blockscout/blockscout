@@ -56,7 +56,7 @@ defmodule Explorer.SmartContract.Stylus.PublisherWorker do
   @spec on_failure({binary(), %{String.t() => any()}}, any()) :: any()
   def on_failure({"github_repository", %{"address_hash" => address_hash}}, error) do
     Logger.error("Stylus smart-contract verification #{address_hash} crashed: #{inspect(error)}")
-    broadcast_result(address_hash, {:error, Helper.verification_crash_changeset(address_hash)})
+    broadcast_result(address_hash, Helper.verification_crash_result(address_hash, error))
   end
 
   # Defining `on_failure/2` replaces the default no-op one, so the jobs of other shapes
@@ -109,5 +109,8 @@ defmodule Explorer.SmartContract.Stylus.PublisherWorker do
     Logger.info("Smart-contract #{address_hash} verification: broadcast verification results")
 
     EventsPublisher.broadcast([{:contract_verification_result, {String.downcase(address_hash), result}}], :on_demand)
+  rescue
+    # The result is known already: the exit reason tells `on_failure/2` to broadcast it again.
+    error -> exit({:result_not_sent, result, error})
   end
 end

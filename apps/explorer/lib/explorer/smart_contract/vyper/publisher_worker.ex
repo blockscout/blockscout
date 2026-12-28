@@ -76,7 +76,7 @@ defmodule Explorer.SmartContract.Vyper.PublisherWorker do
 
   defp broadcast_crash(address_hash, error) do
     Logger.error("Vyper smart-contract verification #{address_hash} crashed: #{inspect(error)}")
-    broadcast_result(address_hash, {:error, Helper.verification_crash_changeset(address_hash)}, nil)
+    broadcast_result(address_hash, Helper.verification_crash_result(address_hash, error), nil)
   end
 
   defp broadcast_result(address_hash, result, conn) do
@@ -90,5 +90,8 @@ defmodule Explorer.SmartContract.Vyper.PublisherWorker do
     else
       EventsPublisher.broadcast([{:contract_verification_result, {String.downcase(address_hash), result}}], :on_demand)
     end
+  rescue
+    # The result is known already: the exit reason tells `on_failure/2` to broadcast it again.
+    error -> exit({:result_not_sent, result, error})
   end
 end

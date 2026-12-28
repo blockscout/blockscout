@@ -322,17 +322,35 @@ defmodule Explorer.SmartContract.Helper do
   end
 
   @doc """
-  Builds the error changeset broadcast as the verification result when a verification
-  job crashed before producing its own result.
+  Returns the verification result to broadcast when a verification job crashed before
+  broadcasting its own one.
+
+  The contract may be verified with a full match nevertheless: via another path while the
+  job was running, or by the job itself, if it crashed after storing the contract. A partial
+  match is not enough: it could have been stored by an earlier attempt.
 
   ## Parameters
   - `address_hash`: The address of the contract being verified.
+  - `reason`: The exit reason of the job.
 
   ## Returns
-  - An invalid `Ecto.Changeset.t()` carrying the "unknown error" message.
+  - The result of the job, if it crashed while broadcasting it.
+  - `{:ok, nil}` if the contract is verified with a full match.
+  - `{:error, Ecto.Changeset.t()}` carrying the "unknown error" message otherwise.
   """
-  @spec verification_crash_changeset(binary() | Hash.Address.t()) :: Ecto.Changeset.t()
-  def verification_crash_changeset(address_hash) do
+  @spec verification_crash_result(binary() | Hash.Address.t(), any()) ::
+          {:ok, SmartContract.t() | nil} | {:error, Ecto.Changeset.t() | String.t()}
+  def verification_crash_result(_address_hash, {:result_not_sent, result, _error}), do: result
+
+  def verification_crash_result(address_hash, _reason) do
+    if SmartContract.verified_with_full_match?(address_hash) do
+      {:ok, nil}
+    else
+      {:error, verification_crash_changeset(address_hash)}
+    end
+  end
+
+  defp verification_crash_changeset(address_hash) do
     # `verification_with_files? = true` is passed not because of files: it skips the
     # required fields validation (only the address is known here, so the result would
     # be full of irrelevant "can't be blank" errors) and puts the error on `:files`

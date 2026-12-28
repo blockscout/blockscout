@@ -69,6 +69,13 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorker do
   # stays pending and the UI keeps waiting for the verification result forever.
   # The result is broadcast without `conn`: the old UI is deprecated, its channel drops
   # such a result, so its form keeps waiting, as before.
+  # An RPC attempt that crashed while saving its status is not failed (see `mark_as_passed/1`).
+  def on_failure({type, %{"address_hash" => address_hash}, _input, uid}, {:status_not_saved, _error} = reason)
+      when type in ["json_api", "flattened_api"] do
+    log_crash(address_hash, reason)
+    VerificationStatus.update_status(uid, :pass)
+  end
+
   def on_failure({type, %{"address_hash" => address_hash}, _input, uid}, error)
       when type in ["json_api", "flattened_api"] do
     log_crash(address_hash, error)
@@ -130,7 +137,7 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorker do
 
   defp broadcast_crash(address_hash, error) do
     log_crash(address_hash, error)
-    broadcast_result(address_hash, {:error, Helper.verification_crash_changeset(address_hash)}, nil)
+    broadcast_result(address_hash, Helper.verification_crash_result(address_hash, error), nil)
   end
 
   defp log_crash(address_hash, error) do
@@ -148,6 +155,9 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorker do
     else
       EventsPublisher.broadcast([{:contract_verification_result, {String.downcase(address_hash), result}}], :on_demand)
     end
+  rescue
+    # The result is known already: the exit reason tells `on_failure/2` to broadcast it again.
+    error -> exit({:result_not_sent, result, error})
   end
 
   # The pending attempt is registered before the full match check: a full match committed
@@ -167,12 +177,21 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorker do
     else
       case apply(Publisher, method, args) do
         {:ok, _contract} ->
-          VerificationStatus.update_status(uid, :pass)
+          mark_as_passed(uid)
 
         {:error, _changeset} ->
           resolve_failed_attempt(uid, address_hash)
       end
     end
+  end
+
+  # The contract is already stored, maybe with a partial match only. `on_failure/2` can't tell
+  # which attempt stored a partial match, so if saving the status crashes, the exit reason
+  # tells it to save the status again instead of marking the attempt as failed.
+  defp mark_as_passed(uid) do
+    VerificationStatus.update_status(uid, :pass)
+  rescue
+    error -> exit({:status_not_saved, error})
   end
 
   # The contract may get verified with a full match via another path meanwhile. The statuses

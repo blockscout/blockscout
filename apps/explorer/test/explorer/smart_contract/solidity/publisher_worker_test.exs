@@ -5,6 +5,7 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorkerTest do
 
   import ExUnit.CaptureLog
 
+  alias Explorer.Chain.Events.Publisher, as: EventsPublisher
   alias Explorer.Chain.Events.Subscriber
   alias Explorer.Chain.SmartContract
   alias Explorer.Chain.SmartContract.VerificationStatus
@@ -109,6 +110,34 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorkerTest do
       assert %VerificationStatus{status: 1} = Repo.get_by(VerificationStatus, uid: uid)
     end
 
+    test "marks the RPC verification attempt as passed if the job crashed after storing a partial match" do
+      address = insert(:address)
+      hash_string = to_string(address.hash)
+      uid = VerificationStatus.generate_uid(hash_string)
+      args = {"json_api", %{"address_hash" => hash_string}, "{}", uid}
+
+      :meck.new([Publisher, VerificationStatus], [:passthrough])
+
+      :meck.expect(Publisher, :publish_with_standard_json_input, fn _params, _json_input ->
+        {:ok, insert(:smart_contract, address_hash: address.hash, partially_verified: true, contract_code_md5: "123")}
+      end)
+
+      :meck.expect(VerificationStatus, :update_status, fn _uid, :pass ->
+        raise DBConnection.ConnectionError, "timeout"
+      end)
+
+      capture_log(fn ->
+        # Que passes the exit reason of the job process to `on_failure/2`
+        {_pid, ref} = spawn_monitor(fn -> PublisherWorker.perform(args) end)
+        assert_receive {:DOWN, ^ref, :process, _pid, reason}, 5_000
+        :meck.unload([Publisher, VerificationStatus])
+
+        PublisherWorker.on_failure(args, reason)
+      end)
+
+      assert Repo.get_by(VerificationStatus, uid: uid).status == 1
+    end
+
     test "marks the RPC verification attempt as failed" do
       hash_string = to_string(insert(:address).hash)
       uid = VerificationStatus.generate_uid(hash_string)
@@ -131,6 +160,62 @@ defmodule Explorer.SmartContract.Solidity.PublisherWorkerTest do
 
       assert_receive {:chain_event, :contract_verification_result, :on_demand,
                       {^hash_string, {:error, %Ecto.Changeset{valid?: false}}}}
+    end
+
+    test "broadcasts a successful verification result if the contract is verified with a full match" do
+      address = insert(:address)
+      insert(:smart_contract, address_hash: address.hash, partially_verified: false, contract_code_md5: "123")
+      hash_string = to_string(address.hash)
+      Subscriber.to(:contract_verification_result, :on_demand)
+
+      capture_log(fn ->
+        PublisherWorker.on_failure({"flattened_api_v2", %{"address_hash" => hash_string}}, :boom)
+      end)
+
+      assert_receive {:chain_event, :contract_verification_result, :on_demand, {^hash_string, {:ok, nil}}}
+    end
+
+    test "broadcasts a failed verification result if the contract has only an earlier partial match" do
+      address = insert(:address)
+      insert(:smart_contract, address_hash: address.hash, partially_verified: true, contract_code_md5: "123")
+      hash_string = to_string(address.hash)
+      Subscriber.to(:contract_verification_result, :on_demand)
+
+      capture_log(fn ->
+        PublisherWorker.on_failure({"flattened_api_v2", %{"address_hash" => hash_string}}, :boom)
+      end)
+
+      assert_receive {:chain_event, :contract_verification_result, :on_demand,
+                      {^hash_string, {:error, %Ecto.Changeset{valid?: false}}}}
+    end
+
+    test "broadcasts the verification result again if the job crashed while broadcasting it" do
+      address = insert(:address)
+      hash_string = to_string(address.hash)
+      args = {"flattened_api_v2", %{"address_hash" => hash_string}}
+      Subscriber.to(:contract_verification_result, :on_demand)
+
+      :meck.new([Publisher, EventsPublisher], [:passthrough])
+
+      :meck.expect(Publisher, :publish, fn _address_hash, _params ->
+        {:ok, insert(:smart_contract, address_hash: address.hash, partially_verified: true, contract_code_md5: "123")}
+      end)
+
+      :meck.expect(EventsPublisher, :broadcast, fn _events, :on_demand ->
+        raise DBConnection.ConnectionError, "timeout"
+      end)
+
+      capture_log(fn ->
+        # Que passes the exit reason of the job process to `on_failure/2`
+        {_pid, ref} = spawn_monitor(fn -> PublisherWorker.perform(args) end)
+        assert_receive {:DOWN, ^ref, :process, _pid, reason}, 5_000
+        :meck.unload([Publisher, EventsPublisher])
+
+        PublisherWorker.on_failure(args, reason)
+      end)
+
+      assert_receive {:chain_event, :contract_verification_result, :on_demand,
+                      {^hash_string, {:ok, %SmartContract{partially_verified: true}}}}
     end
 
     test "only logs the crash of a job of another shape" do
