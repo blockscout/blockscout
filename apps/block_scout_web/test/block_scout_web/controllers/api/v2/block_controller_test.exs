@@ -483,6 +483,34 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
       assert %{"items" => []} = json_response(list_request, 200)
     end
 
+    test "does not count internal transactions with their storage disabled", %{conn: conn} do
+      initial_config = Application.get_env(:explorer, InternalTransaction)
+      Application.put_env(:explorer, InternalTransaction, Keyword.merge(initial_config || [], storage_disabled?: true))
+      on_exit(fn -> Application.put_env(:explorer, InternalTransaction, initial_config) end)
+
+      block = insert(:block)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(block)
+
+      insert(:internal_transaction_create,
+        transaction: transaction,
+        index: 1,
+        block_number: block.number,
+        transaction_index: transaction.index,
+        value: 1
+      )
+
+      request = get(conn, "/api/v2/blocks/#{block.number}")
+
+      assert %{
+               "internal_transactions_count" => nil,
+               "non_zero_value_internal_transactions_count" => nil
+             } = json_response(request, 200)
+    end
+
     test "does not count internal transactions in the list of blocks", %{conn: conn} do
       insert(:block)
 

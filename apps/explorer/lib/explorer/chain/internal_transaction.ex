@@ -617,17 +617,26 @@ defmodule Explorer.Chain.InternalTransaction do
   ## Parameters
   - `internal_transactions`: internal transactions of the block
   - `block_number`: the number of the block
+  - `options`: the options selecting the repo; they must be the ones the internal transactions were fetched with,
+    so that the pending operations are read from the same database
 
   ## Returns
   - The internal transactions whose block or transaction does not wait for fetching of internal transactions
   """
-  @spec reject_pending_operations([t()], non_neg_integer()) :: [t()]
-  def reject_pending_operations([], _block_number), do: []
+  @spec reject_pending_operations([t()], non_neg_integer(), [Chain.api?()]) :: [t()]
+  def reject_pending_operations(internal_transactions, block_number, options \\ [])
 
-  def reject_pending_operations(internal_transactions, block_number) do
+  def reject_pending_operations([], _block_number, _options), do: []
+
+  def reject_pending_operations(internal_transactions, block_number, options) do
     case PendingOperationsHelper.pending_operations_type() do
       "blocks" ->
-        if PendingOperationsHelper.block_numbers_pending?([block_number]), do: [], else: internal_transactions
+        block_pending? =
+          [block_number]
+          |> PendingOperationsHelper.block_number_in_query()
+          |> Chain.select_repo(options).exists?()
+
+        if block_pending?, do: [], else: internal_transactions
 
       "transactions" ->
         pending_transaction_indexes =
@@ -637,7 +646,7 @@ defmodule Explorer.Chain.InternalTransaction do
             on: pending_operation.transaction_hash == transaction.hash
           )
           |> select([transaction], transaction.index)
-          |> Repo.all()
+          |> Chain.select_repo(options).all()
           |> MapSet.new()
 
         Enum.reject(internal_transactions, &MapSet.member?(pending_transaction_indexes, &1.transaction_index))

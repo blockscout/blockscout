@@ -153,14 +153,20 @@ defmodule BlockScoutWeb.API.V2.BlockController do
   end
 
   # Leaves in the preloaded internal transactions only those which the list of internal transactions of the block
-  # returns, so that the counters of the block match it.
+  # returns, so that the counters of the block match it. With the internal transactions storage disabled the list is
+  # fetched on demand, while only contract creations are stored, so the counters are not available: `nil` is put
+  # instead of the stored part.
   @spec with_visible_internal_transactions(Block.t()) :: Block.t()
   defp with_visible_internal_transactions(%Block{internal_transactions: internal_transactions} = block)
        when is_list(internal_transactions) do
-    %Block{
-      block
-      | internal_transactions: InternalTransaction.reject_pending_operations(internal_transactions, block.number)
-    }
+    visible_internal_transactions =
+      if InternalTransaction.storage_disabled?() do
+        nil
+      else
+        InternalTransaction.reject_pending_operations(internal_transactions, block.number, @api_true)
+      end
+
+    %Block{block | internal_transactions: visible_internal_transactions}
   end
 
   defp with_visible_internal_transactions(block), do: block
