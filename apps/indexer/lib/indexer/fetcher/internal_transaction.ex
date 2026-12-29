@@ -499,10 +499,11 @@ defmodule Indexer.Fetcher.InternalTransaction do
     case imports do
       {:ok, imported} ->
         Accounts.drop(imported[:addresses])
-        Implementation.upsert_bytecode_implementations(imported[:addresses])
         Blocks.drop_nonconsensus(imported[:remove_consensus_of_missing_transactions_blocks])
 
         async_import_coin_balances(imported)
+
+        Implementation.upsert_bytecode_implementations(imported[:addresses])
 
         async_import_celo_token_balances(celo_token_transfers_params)
 

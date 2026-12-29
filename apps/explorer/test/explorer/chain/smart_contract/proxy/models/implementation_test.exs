@@ -564,6 +564,30 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation.Test do
       refute_implementations(other_contract.hash)
     end
 
+    test "deletes the record when the bytecode is not a proxy anymore", %{implementation_hash: implementation_hash} do
+      recreated = insert(:address, contract_code: eip1167_code(implementation_hash))
+      self_reference = insert(:address, contract_code: eip1167_code(implementation_hash))
+      other_type = insert(:address, contract_code: eip1167_code(implementation_hash))
+
+      assert {3, nil} = Implementation.upsert_bytecode_implementations([recreated, self_reference, other_type])
+
+      # a record of a proxy type which isn't resolved by the bytecode is kept
+      Implementation
+      |> where([implementation], implementation.proxy_address_hash == ^other_type.hash)
+      |> Repo.update_all(set: [proxy_type: :eip1967])
+
+      recreated = update_code(recreated, "0x6080")
+      self_reference = update_code(self_reference, eip1167_code(self_reference.hash))
+      other_type = update_code(other_type, "0x6080")
+
+      assert {0, nil} = Implementation.upsert_bytecode_implementations([recreated, self_reference, other_type])
+
+      refute_implementations(recreated.hash)
+      refute_implementations(self_reference.hash)
+
+      assert %Implementation{proxy_type: :eip1967} = Implementation.get_proxy_implementations(other_type.hash)
+    end
+
     defp eip1167_code(implementation_hash),
       do: "0x363d3d373d3d3d363d73" <> hex(implementation_hash) <> "5af43d82803e903d91602b57fd5bf3"
 

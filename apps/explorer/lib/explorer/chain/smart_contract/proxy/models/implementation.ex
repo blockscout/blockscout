@@ -52,6 +52,8 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
     {MinimalProxy, :minimal_proxy}
   ]
 
+  @bytecode_proxy_types Enum.map(@bytecode_resolvers, &elem(&1, 1))
+
   @typedoc """
   * `proxy_address_hash` - proxy `smart_contract` address hash.
   * `proxy_type` - type of the proxy.
@@ -560,10 +562,16 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
   RPC node. Addresses with any other bytecode are skipped: their proxy type is
   detected on demand.
 
-  The bytecode of the given addresses only selects the candidates. The records are
-  built from the current address rows, which are locked until the records are
-  written: another import can replace the bytecode after the caller's one is
-  committed, and its record must not be overwritten with an outdated one.
+  The given addresses only select the candidates: the ones with a bytecode. The
+  records are built from the current address rows, which are locked until the
+  records are written: another import can replace the bytecode after the caller's
+  one is committed, and its record must not be overwritten with an outdated one.
+  The rows locked by another transaction are skipped instead of being waited for,
+  and are resolved on demand.
+
+  A record of one of these proxy types is deleted when the current bytecode of
+  its address doesn't resolve anymore (the contract is destroyed or re-created
+  with another bytecode).
 
   A database failure is logged and not raised: the bytecode is already committed
   at this point, and the missing records are resolved on demand.
@@ -580,18 +588,18 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
   def upsert_bytecode_implementations(nil), do: {0, nil}
 
   def upsert_bytecode_implementations(addresses) do
-    case Enum.flat_map(addresses, &resolve_by_bytecode/1) do
+    case addresses |> Enum.filter(& &1.contract_code) |> Enum.map(& &1.hash) do
       [] ->
         {0, nil}
 
-      candidates ->
+      address_hashes ->
         {:ok, result} =
           Repo.transaction(fn ->
-            candidates
-            |> Enum.map(&elem(&1, 0))
-            |> lock_addresses()
-            |> Enum.flat_map(&resolve_by_bytecode/1)
-            |> insert_bytecode_implementations()
+            locked_addresses = lock_addresses(address_hashes)
+            resolved_proxies = Enum.flat_map(locked_addresses, &resolve_by_bytecode/1)
+
+            delete_outdated_bytecode_implementations(locked_addresses, resolved_proxies)
+            insert_bytecode_implementations(resolved_proxies)
           end)
 
         result
@@ -615,17 +623,38 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
   end
 
   # `FOR SHARE` conflicts with updates of the rows, so the bytecode can't change
-  # until the end of the transaction. The addresses import locks the rows in the
-  # same order.
+  # until the end of the transaction. `SKIP LOCKED` never waits for the imports
+  # which are updating the rows: waiting could stall the caller or deadlock with
+  # an import that updates the addresses in another order.
   defp lock_addresses(address_hashes) do
     Repo.all(
       from(address in Address,
         where: address.hash in ^address_hashes,
         select: struct(address, [:hash, :contract_code]),
         order_by: address.hash,
-        lock: "FOR SHARE"
+        lock: "FOR SHARE SKIP LOCKED"
       )
     )
+  end
+
+  # Deletes the bytecode proxy records of the locked addresses whose current
+  # bytecode doesn't resolve to an implementation
+  defp delete_outdated_bytecode_implementations(locked_addresses, resolved_proxies) do
+    resolved_address_hashes = MapSet.new(resolved_proxies, &elem(&1, 0))
+
+    case locked_addresses |> Enum.map(& &1.hash) |> Enum.reject(&MapSet.member?(resolved_address_hashes, &1)) do
+      [] ->
+        {0, nil}
+
+      address_hashes ->
+        Repo.delete_all(
+          from(proxy_implementations in __MODULE__,
+            where:
+              proxy_implementations.proxy_address_hash in ^address_hashes and
+                proxy_implementations.proxy_type in ^@bytecode_proxy_types
+          )
+        )
+    end
   end
 
   defp insert_bytecode_implementations([]), do: {0, nil}
