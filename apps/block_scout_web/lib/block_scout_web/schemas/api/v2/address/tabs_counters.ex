@@ -17,7 +17,17 @@ defmodule BlockScoutWeb.Schemas.API.V2.Address.TabsCounters do
     token_balances_count: %Schema{type: :integer, nullable: false},
     logs_count: %Schema{type: :integer, nullable: false},
     withdrawals_count: %Schema{type: :integer, nullable: false},
-    internal_transactions_count: %Schema{type: :integer, nullable: false},
+    internal_transactions_count: %Schema{
+      type: :integer,
+      nullable: false,
+      description: "Number of internal transactions of the address, including zero-value calls."
+    },
+    non_zero_value_internal_transactions_count: %Schema{
+      type: :integer,
+      nullable: false,
+      minimum: 0,
+      description: "Number of internal transactions of the address, excluding zero-value calls."
+    },
     validations_count: %Schema{type: :integer, nullable: false}
   }
 

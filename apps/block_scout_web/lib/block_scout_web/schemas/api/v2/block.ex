@@ -289,6 +289,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.Block.Common do
     :timestamp,
     :transactions_count,
     :internal_transactions_count,
+    :non_zero_value_internal_transactions_count,
     :miner,
     :size,
     :hash,
@@ -396,7 +397,15 @@ defmodule BlockScoutWeb.Schemas.API.V2.Block.Common do
           type: :integer,
           nullable: true,
           minimum: 0,
-          description: "Number of internal transactions in this block; null when the count is unavailable."
+          description:
+            "Number of internal transactions in this block; null when the count is unavailable (in the list of blocks, or when the storage of internal transactions is disabled)."
+        },
+        non_zero_value_internal_transactions_count: %Schema{
+          type: :integer,
+          nullable: true,
+          minimum: 0,
+          description:
+            "Number of internal transactions in this block, excluding zero-value calls; null when the count is unavailable (in the list of blocks, or when the storage of internal transactions is disabled)."
         },
         miner: %Schema{
           allOf: [Address],

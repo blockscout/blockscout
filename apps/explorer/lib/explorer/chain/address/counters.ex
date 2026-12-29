@@ -47,8 +47,10 @@ defmodule Explorer.Chain.Address.Counters do
     :logs,
     :withdrawals,
     :internal_transactions,
+    :non_zero_value_internal_transactions,
     :beacon_deposits
   ]
+  @scam_tokens_dependent_types [:token_transfers, :token_balances]
   @transactions_types [:transactions_from, :transactions_to, :transactions_contract]
 
   defp address_hash_to_logs_query(address_hash, options) do
@@ -288,12 +290,15 @@ defmodule Explorer.Chain.Address.Counters do
     |> ExplorerHelper.maybe_hide_scam_addresses(:token_contract_address_hash, options)
   end
 
-  defp address_hash_to_internal_transactions_limited_count_query(address_hash, options) do
+  # With `include_zero_value?` set to false, zero-value calls are left out, as in the lists of internal
+  # transactions requested with `include_zero_value=false`.
+  defp address_hash_to_internal_transactions_limited_count_query(address_hash, include_zero_value?, options) do
     query_to_address_hash_wrapped =
       InternalTransaction
       |> InternalTransaction.where_nonpending_operation()
       |> InternalTransaction.where_address_fields_match(address_hash, :to, options)
       |> InternalTransaction.where_is_different_from_parent_transaction()
+      |> InternalTransaction.include_zero_value(include_zero_value?)
       |> limit(@counters_limit)
       |> wrapped_union_subquery()
 
@@ -302,6 +307,7 @@ defmodule Explorer.Chain.Address.Counters do
       |> InternalTransaction.where_nonpending_operation()
       |> InternalTransaction.where_address_fields_match(address_hash, :from_address_hash, options)
       |> InternalTransaction.where_is_different_from_parent_transaction()
+      |> InternalTransaction.include_zero_value(include_zero_value?)
       |> limit(@counters_limit)
       |> wrapped_union_subquery()
 
@@ -324,7 +330,7 @@ defmodule Explorer.Chain.Address.Counters do
 
     cached_counters =
       Enum.reduce(@types, %{}, fn type, acc ->
-        scam_flag = if type in [:token_transfers, :token_balances], do: show_scam_tokens?, else: false
+        scam_flag = if type in @scam_tokens_dependent_types, do: show_scam_tokens?, else: false
 
         case AddressTabsElementsCount.get_counter(type, address_hash, scam_flag) do
           {_datetime, counter, status} ->
@@ -461,7 +467,20 @@ defmodule Explorer.Chain.Address.Counters do
       configure_task(
         :internal_transactions,
         cached_counters,
-        fn -> {address_hash_to_internal_transactions_limited_count_query(address_hash, options), address_hash} end,
+        fn ->
+          {address_hash_to_internal_transactions_limited_count_query(address_hash, true, options), address_hash}
+        end,
+        address_hash,
+        options
+      )
+
+    non_zero_value_internal_transactions_count_task =
+      configure_task(
+        :non_zero_value_internal_transactions,
+        cached_counters,
+        fn ->
+          {address_hash_to_internal_transactions_limited_count_query(address_hash, false, options), address_hash}
+        end,
         address_hash,
         options
       )
@@ -501,6 +520,7 @@ defmodule Explorer.Chain.Address.Counters do
         logs_count_task,
         withdrawals_count_task,
         internal_transactions_count_task,
+        non_zero_value_internal_transactions_count_task,
         celo_election_rewards_count_task,
         beacon_deposits_count_task
       ]
@@ -572,7 +592,9 @@ defmodule Explorer.Chain.Address.Counters do
   # cache check, and not by the caller.
   defp configure_task(counter_type, cache, query, address_hash, options) do
     address_hash = to_string(address_hash)
-    show_scam_tokens? = options[:show_scam_tokens?] || false
+    # only the token counters depend on the flag; the rest is cached under `false`, as `address_limited_counters/2`
+    # reads it
+    show_scam_tokens? = counter_type in @scam_tokens_dependent_types and (options[:show_scam_tokens?] || false)
     start = System.monotonic_time()
 
     run_or_ignore(cache[counter_type], counter_type, address_hash, show_scam_tokens?, fn ->
@@ -598,7 +620,10 @@ defmodule Explorer.Chain.Address.Counters do
 
   # With the internal transactions storage disabled, only the ones creating contracts are stored, and the rest is
   # estimated by the address placeholders, which point at the blocks to trace for them
-  defp count({query, address_hash}, options, :internal_transactions) do
+  # The placeholders do not tell the values of the internal transactions they stand for, so both counters of internal
+  # transactions get the same estimate from them
+  defp count({query, address_hash}, options, counter_type)
+       when counter_type in [:internal_transactions, :non_zero_value_internal_transactions] do
     stored_count =
       query
       |> select_repo(options).all()

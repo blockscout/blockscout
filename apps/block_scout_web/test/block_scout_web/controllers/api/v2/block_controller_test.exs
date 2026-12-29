@@ -409,6 +409,166 @@ defmodule BlockScoutWeb.API.V2.BlockControllerTest do
       compare_item(block, response_2)
     end
 
+    test "counts internal transactions with and without zero-value calls", %{conn: conn} do
+      block = insert(:block)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(block)
+
+      internal_transaction_attrs = fn index ->
+        [
+          transaction: transaction,
+          index: index,
+          block_number: block.number,
+          transaction_index: transaction.index
+        ]
+      end
+
+      # the top-level call repeats the transaction itself, so it is not counted
+      insert(:internal_transaction, [value: 1] ++ internal_transaction_attrs.(0))
+      insert(:internal_transaction, [value: 0] ++ internal_transaction_attrs.(1))
+      insert(:internal_transaction, [value: 0] ++ internal_transaction_attrs.(2))
+      insert(:internal_transaction, [value: 1] ++ internal_transaction_attrs.(3))
+      insert(:internal_transaction_create, [value: 0] ++ internal_transaction_attrs.(4))
+
+      request = get(conn, "/api/v2/blocks/#{block.number}")
+
+      assert %{
+               "internal_transactions_count" => 4,
+               "non_zero_value_internal_transactions_count" => 2
+             } = json_response(request, 200)
+
+      list_request =
+        get(conn, "/api/v2/blocks/#{block.number}/internal-transactions", %{"include_zero_value" => "false"})
+
+      assert %{"items" => items} = json_response(list_request, 200)
+      assert Enum.count(items) == 2
+    end
+
+    test "does not count internal transactions of a block waiting for their fetching", %{conn: conn} do
+      block = insert(:block)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(block)
+
+      for index <- 0..2 do
+        insert(:internal_transaction,
+          transaction: transaction,
+          index: index,
+          block_number: block.number,
+          transaction_index: transaction.index,
+          value: 1
+        )
+      end
+
+      case Explorer.Chain.PendingOperationsHelper.pending_operations_type() do
+        "blocks" -> insert(:pending_block_operation, block_hash: block.hash, block_number: block.number)
+        "transactions" -> insert(:pending_transaction_operation, transaction_hash: transaction.hash)
+      end
+
+      request = get(conn, "/api/v2/blocks/#{block.number}")
+
+      assert %{
+               "internal_transactions_count" => 0,
+               "non_zero_value_internal_transactions_count" => 0
+             } = json_response(request, 200)
+
+      list_request =
+        get(conn, "/api/v2/blocks/#{block.number}/internal-transactions", %{"include_zero_value" => "false"})
+
+      assert %{"items" => []} = json_response(list_request, 200)
+    end
+
+    test "counts the internal transactions which the list of the block returns", %{conn: conn} do
+      block = insert(:block)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(block)
+
+      insert(:internal_transaction,
+        transaction: transaction,
+        index: 1,
+        block_number: block.number,
+        transaction_index: transaction.index,
+        value: 1
+      )
+
+      # an internal transaction left without its transaction in the block, e.g. after a reorg
+      insert(:internal_transaction,
+        transaction: transaction,
+        index: 1,
+        block_number: block.number,
+        transaction_index: transaction.index + 1,
+        value: 1
+      )
+
+      list_request =
+        get(conn, "/api/v2/blocks/#{block.number}/internal-transactions", %{"include_zero_value" => "false"})
+
+      assert %{"items" => items} = json_response(list_request, 200)
+
+      expected_count =
+        case Explorer.Chain.PendingOperationsHelper.pending_operations_type() do
+          "blocks" -> 2
+          "transactions" -> 1
+        end
+
+      assert Enum.count(items) == expected_count
+
+      request = get(conn, "/api/v2/blocks/#{block.number}")
+
+      assert %{
+               "internal_transactions_count" => ^expected_count,
+               "non_zero_value_internal_transactions_count" => ^expected_count
+             } = json_response(request, 200)
+    end
+
+    test "does not count internal transactions with their storage disabled", %{conn: conn} do
+      initial_config = Application.get_env(:explorer, InternalTransaction)
+      Application.put_env(:explorer, InternalTransaction, Keyword.merge(initial_config || [], storage_disabled?: true))
+      on_exit(fn -> Application.put_env(:explorer, InternalTransaction, initial_config) end)
+
+      block = insert(:block)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block(block)
+
+      insert(:internal_transaction_create,
+        transaction: transaction,
+        index: 1,
+        block_number: block.number,
+        transaction_index: transaction.index,
+        value: 1
+      )
+
+      request = get(conn, "/api/v2/blocks/#{block.number}")
+
+      assert %{
+               "internal_transactions_count" => nil,
+               "non_zero_value_internal_transactions_count" => nil
+             } = json_response(request, 200)
+    end
+
+    test "does not count internal transactions in the list of blocks", %{conn: conn} do
+      insert(:block)
+
+      request = get(conn, "/api/v2/blocks")
+
+      assert %{
+               "items" => [
+                 %{"internal_transactions_count" => nil, "non_zero_value_internal_transactions_count" => nil}
+               ]
+             } = json_response(request, 200)
+    end
+
     test "includes is_pending_update field in response", %{conn: conn} do
       block_refetch_needed = insert(:block, refetch_needed: true)
       block_no_refetch = insert(:block, refetch_needed: false)

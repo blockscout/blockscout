@@ -10,7 +10,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
 
   alias ABI.{TypeDecoder, TypeEncoder}
   alias Explorer.{Chain, Repo, TestHelper}
-  alias Explorer.Chain.Cache.Counters.AddressCountersConsolidator
+  alias Explorer.Chain.Cache.Counters.{AddressCountersConsolidator, AddressTabsElementsCount}
 
   alias Explorer.Chain.{
     Address,
@@ -4741,7 +4741,8 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
           "token_balances_count" => 0,
           "logs_count" => 0,
           "withdrawals_count" => 0,
-          "internal_transactions_count" => 0
+          "internal_transactions_count" => 0,
+          "non_zero_value_internal_transactions_count" => 0
         }
         |> then(fn expected_response ->
           case @chain_identity do
@@ -4791,6 +4792,79 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
                "withdrawals_count" => 0,
                "internal_transactions_count" => 0
              } = response
+    end
+
+    test "counts internal transactions with and without zero-value calls", %{conn: conn} do
+      address = insert(:address)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      internal_transaction_attrs = fn index ->
+        [
+          transaction: transaction,
+          index: index,
+          block_number: transaction.block_number,
+          transaction_index: transaction.index
+        ]
+      end
+
+      insert(:internal_transaction, [to_address: address, value: 0] ++ internal_transaction_attrs.(1))
+      insert(:internal_transaction, [from_address: address, value: 0] ++ internal_transaction_attrs.(2))
+      insert(:internal_transaction, [to_address: address, value: 1] ++ internal_transaction_attrs.(3))
+      insert(:internal_transaction, [from_address: address, value: 2] ++ internal_transaction_attrs.(4))
+      insert(:internal_transaction_create, [from_address: address, value: 0] ++ internal_transaction_attrs.(5))
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/tabs-counters")
+
+      assert %{
+               "internal_transactions_count" => 5,
+               "non_zero_value_internal_transactions_count" => 3
+             } = json_response(request, 200)
+
+      list_request =
+        get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions", %{"include_zero_value" => "false"})
+
+      assert %{"items" => items} = json_response(list_request, 200)
+      assert Enum.count(items) == 3
+    end
+
+    test "caches internal transactions counters requested with scam tokens shown", %{conn: conn} do
+      address = insert(:address)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      insert(:internal_transaction,
+        transaction: transaction,
+        index: 1,
+        block_number: transaction.block_number,
+        transaction_index: transaction.index,
+        to_address: address,
+        value: 1
+      )
+
+      request =
+        conn |> put_req_cookie("show_scam_tokens", "true") |> get("/api/v2/addresses/#{address.hash}/tabs-counters")
+
+      assert %{
+               "internal_transactions_count" => 1,
+               "non_zero_value_internal_transactions_count" => 1
+             } = json_response(request, 200)
+
+      address_hash = to_string(address.hash)
+
+      assert {_, 1, :up_to_date} = AddressTabsElementsCount.get_counter(:internal_transactions, address_hash)
+
+      assert {_, 1, :up_to_date} =
+               AddressTabsElementsCount.get_counter(:non_zero_value_internal_transactions, address_hash)
+
+      refute AddressTabsElementsCount.get_task(:non_zero_value_internal_transactions, address_hash)
+      refute AddressTabsElementsCount.get_task(:non_zero_value_internal_transactions, address_hash, true)
     end
 
     test "get counters and check that cache works", %{conn: conn} do

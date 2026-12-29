@@ -12,6 +12,7 @@ defmodule Explorer.Chain.InternalTransaction do
     Data,
     Hash,
     PendingOperationsHelper,
+    PendingTransactionOperation,
     Transaction,
     TransactionError,
     Wei
@@ -606,6 +607,53 @@ defmodule Explorer.Chain.InternalTransaction do
             t.hash
           )
         )
+    end
+  end
+
+  @doc """
+  Rejects the internal transactions of the block with the given number that are hidden by
+  `where_nonpending_operation/1`, for a list that was fetched without that filter.
+
+  ## Parameters
+  - `internal_transactions`: internal transactions of the block
+  - `block_number`: the number of the block
+  - `options`: the options selecting the repo; they must be the ones the internal transactions were fetched with,
+    so that the pending operations are read from the same database
+
+  ## Returns
+  - The internal transactions which the lists of internal transactions of the block return: those whose block or
+    transaction does not wait for fetching of internal transactions
+  """
+  @spec reject_pending_operations([t()], non_neg_integer(), [Chain.api?()]) :: [t()]
+  def reject_pending_operations(internal_transactions, block_number, options \\ [])
+
+  def reject_pending_operations([], _block_number, _options), do: []
+
+  def reject_pending_operations(internal_transactions, block_number, options) do
+    case PendingOperationsHelper.pending_operations_type() do
+      "blocks" ->
+        block_pending? =
+          [block_number]
+          |> PendingOperationsHelper.block_number_in_query()
+          |> Chain.select_repo(options).exists?()
+
+        if block_pending?, do: [], else: internal_transactions
+
+      # as `where_nonpending_operation/1` joins the transactions, an internal transaction is visible only with a
+      # consensus transaction of the block, which has no pending operation
+      "transactions" ->
+        visible_transaction_indexes =
+          Transaction
+          |> where([transaction], transaction.block_number == ^block_number and transaction.block_consensus == true)
+          |> join(:left, [transaction], pending_operation in PendingTransactionOperation,
+            on: pending_operation.transaction_hash == transaction.hash
+          )
+          |> where([transaction, pending_operation], is_nil(pending_operation.transaction_hash))
+          |> select([transaction], transaction.index)
+          |> Chain.select_repo(options).all()
+          |> MapSet.new()
+
+        Enum.filter(internal_transactions, &MapSet.member?(visible_transaction_indexes, &1.transaction_index))
     end
   end
 
