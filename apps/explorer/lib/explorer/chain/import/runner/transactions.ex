@@ -3,11 +3,13 @@ defmodule Explorer.Chain.Import.Runner.Transactions do
   @moduledoc """
   Bulk imports `t:Explorer.Chain.Transaction.t/0`.
   """
-  use Utils.CompileTimeEnvHelper, chain_identity: [:explorer, :chain_identity]
+
+  use Utils.RuntimeEnvHelper,
+    chain_identity: [:explorer, :chain_identity]
 
   require Ecto.Query
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [dynamic: 1, dynamic: 2, from: 2]
 
   alias Ecto.{Multi, Repo}
   alias EthereumJSONRPC.Utility.RangesHelper
@@ -206,585 +208,216 @@ defmodule Explorer.Chain.Import.Runner.Transactions do
     end)
   end
 
-  # todo: avoid code duplication
-  case @chain_identity do
-    {:suave, nil} ->
-      defp default_on_conflict do
-        from(
-          transaction in Transaction,
-          update: [
-            set: [
-              block_hash: fragment("EXCLUDED.block_hash"),
-              old_block_hash: transaction.block_hash,
-              block_number: fragment("EXCLUDED.block_number"),
-              block_consensus: fragment("EXCLUDED.block_consensus"),
-              block_timestamp: fragment("EXCLUDED.block_timestamp"),
-              created_contract_address_hash: fragment("EXCLUDED.created_contract_address_hash"),
-              created_contract_code_indexed_at: fragment("EXCLUDED.created_contract_code_indexed_at"),
-              cumulative_gas_used: fragment("EXCLUDED.cumulative_gas_used"),
-              error: fragment("EXCLUDED.error"),
-              from_address_hash: fragment("EXCLUDED.from_address_hash"),
-              gas: fragment("EXCLUDED.gas"),
-              gas_price: fragment("EXCLUDED.gas_price"),
-              gas_used: fragment("EXCLUDED.gas_used"),
-              index: fragment("EXCLUDED.index"),
-              input: fragment("EXCLUDED.input"),
-              nonce: fragment("EXCLUDED.nonce"),
-              r: fragment("EXCLUDED.r"),
-              s: fragment("EXCLUDED.s"),
-              status: fragment("EXCLUDED.status"),
-              to_address_hash: fragment("EXCLUDED.to_address_hash"),
-              v: fragment("EXCLUDED.v"),
-              value: fragment("EXCLUDED.value"),
-              earliest_processing_start: fragment("EXCLUDED.earliest_processing_start"),
-              revert_reason: fragment("EXCLUDED.revert_reason"),
-              max_priority_fee_per_gas: fragment("EXCLUDED.max_priority_fee_per_gas"),
-              max_fee_per_gas: fragment("EXCLUDED.max_fee_per_gas"),
-              type: fragment("EXCLUDED.type"),
-              execution_node_hash: fragment("EXCLUDED.execution_node_hash"),
-              wrapped_type: fragment("EXCLUDED.wrapped_type"),
-              wrapped_nonce: fragment("EXCLUDED.wrapped_nonce"),
-              wrapped_to_address_hash: fragment("EXCLUDED.wrapped_to_address_hash"),
-              wrapped_gas: fragment("EXCLUDED.wrapped_gas"),
-              wrapped_gas_price: fragment("EXCLUDED.wrapped_gas_price"),
-              wrapped_max_priority_fee_per_gas: fragment("EXCLUDED.wrapped_max_priority_fee_per_gas"),
-              wrapped_max_fee_per_gas: fragment("EXCLUDED.wrapped_max_fee_per_gas"),
-              wrapped_value: fragment("EXCLUDED.wrapped_value"),
-              wrapped_input: fragment("EXCLUDED.wrapped_input"),
-              wrapped_v: fragment("EXCLUDED.wrapped_v"),
-              wrapped_r: fragment("EXCLUDED.wrapped_r"),
-              wrapped_s: fragment("EXCLUDED.wrapped_s"),
-              wrapped_hash: fragment("EXCLUDED.wrapped_hash"),
-              has_token_transfers: fragment("EXCLUDED.has_token_transfers"),
-              # Don't update `hash` as it is part of the primary key and used for the conflict target
-              inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", transaction.inserted_at),
-              updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", transaction.updated_at)
-            ]
-          ],
-          where:
-            fragment(
-              "(EXCLUDED.block_hash, EXCLUDED.block_number, EXCLUDED.block_consensus, EXCLUDED.block_timestamp, EXCLUDED.created_contract_address_hash, EXCLUDED.created_contract_code_indexed_at, EXCLUDED.cumulative_gas_used, EXCLUDED.from_address_hash, EXCLUDED.gas, EXCLUDED.gas_price, EXCLUDED.gas_used, EXCLUDED.index, EXCLUDED.input, EXCLUDED.nonce, EXCLUDED.r, EXCLUDED.s, EXCLUDED.status, EXCLUDED.to_address_hash, EXCLUDED.v, EXCLUDED.value, EXCLUDED.earliest_processing_start, EXCLUDED.revert_reason, EXCLUDED.max_priority_fee_per_gas, EXCLUDED.max_fee_per_gas, EXCLUDED.type, EXCLUDED.execution_node_hash, EXCLUDED.wrapped_type, EXCLUDED.wrapped_nonce, EXCLUDED.wrapped_to_address_hash, EXCLUDED.wrapped_gas, EXCLUDED.wrapped_gas_price, EXCLUDED.wrapped_max_priority_fee_per_gas, EXCLUDED.wrapped_max_fee_per_gas, EXCLUDED.wrapped_value, EXCLUDED.wrapped_input, EXCLUDED.wrapped_v, EXCLUDED.wrapped_r, EXCLUDED.wrapped_s, EXCLUDED.wrapped_hash, EXCLUDED.has_token_transfers) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              transaction.block_hash,
-              transaction.block_number,
-              transaction.block_consensus,
-              transaction.block_timestamp,
-              transaction.created_contract_address_hash,
-              transaction.created_contract_code_indexed_at,
-              transaction.cumulative_gas_used,
-              transaction.from_address_hash,
-              transaction.gas,
-              transaction.gas_price,
-              transaction.gas_used,
-              transaction.index,
-              transaction.input,
-              transaction.nonce,
-              transaction.r,
-              transaction.s,
-              transaction.status,
-              transaction.to_address_hash,
-              transaction.v,
-              transaction.value,
-              transaction.earliest_processing_start,
-              transaction.revert_reason,
-              transaction.max_priority_fee_per_gas,
-              transaction.max_fee_per_gas,
-              transaction.type,
-              transaction.execution_node_hash,
-              transaction.wrapped_type,
-              transaction.wrapped_nonce,
-              transaction.wrapped_to_address_hash,
-              transaction.wrapped_gas,
-              transaction.wrapped_gas_price,
-              transaction.wrapped_max_priority_fee_per_gas,
-              transaction.wrapped_max_fee_per_gas,
-              transaction.wrapped_value,
-              transaction.wrapped_input,
-              transaction.wrapped_v,
-              transaction.wrapped_r,
-              transaction.wrapped_s,
-              transaction.wrapped_hash,
-              transaction.has_token_transfers
-            )
+  defp default_on_conflict do
+    base_fields = [
+      block_hash: dynamic(fragment("EXCLUDED.block_hash")),
+      old_block_hash: dynamic([transaction], transaction.block_hash),
+      block_number: dynamic(fragment("EXCLUDED.block_number")),
+      block_consensus: dynamic(fragment("EXCLUDED.block_consensus")),
+      block_timestamp: dynamic(fragment("EXCLUDED.block_timestamp")),
+      created_contract_address_hash: dynamic(fragment("EXCLUDED.created_contract_address_hash")),
+      created_contract_code_indexed_at: dynamic(fragment("EXCLUDED.created_contract_code_indexed_at")),
+      cumulative_gas_used: dynamic(fragment("EXCLUDED.cumulative_gas_used")),
+      error: dynamic(fragment("EXCLUDED.error")),
+      from_address_hash: dynamic(fragment("EXCLUDED.from_address_hash")),
+      gas: dynamic(fragment("EXCLUDED.gas")),
+      gas_price: dynamic(fragment("EXCLUDED.gas_price")),
+      gas_used: dynamic(fragment("EXCLUDED.gas_used")),
+      index: dynamic(fragment("EXCLUDED.index")),
+      input: dynamic(fragment("EXCLUDED.input")),
+      nonce: dynamic(fragment("EXCLUDED.nonce")),
+      r: dynamic(fragment("EXCLUDED.r")),
+      s: dynamic(fragment("EXCLUDED.s")),
+      status: dynamic(fragment("EXCLUDED.status")),
+      to_address_hash: dynamic(fragment("EXCLUDED.to_address_hash")),
+      v: dynamic(fragment("EXCLUDED.v")),
+      value: dynamic(fragment("EXCLUDED.value")),
+      earliest_processing_start: dynamic(fragment("EXCLUDED.earliest_processing_start")),
+      revert_reason: dynamic(fragment("EXCLUDED.revert_reason")),
+      max_priority_fee_per_gas: dynamic(fragment("EXCLUDED.max_priority_fee_per_gas")),
+      max_fee_per_gas: dynamic(fragment("EXCLUDED.max_fee_per_gas")),
+      type: dynamic(fragment("EXCLUDED.type")),
+      has_token_transfers: dynamic(fragment("EXCLUDED.has_token_transfers")),
+      # Don't update `hash` as it is part of the primary key and used for the conflict target
+      inserted_at: dynamic([transaction], fragment("LEAST(?, EXCLUDED.inserted_at)", transaction.inserted_at)),
+      updated_at: dynamic([transaction], fragment("GREATEST(?, EXCLUDED.updated_at)", transaction.updated_at))
+    ]
+
+    base_condition =
+      dynamic(
+        [transaction],
+        fragment(
+          "(EXCLUDED.block_hash, EXCLUDED.block_number, EXCLUDED.block_consensus, EXCLUDED.block_timestamp, EXCLUDED.created_contract_address_hash, EXCLUDED.created_contract_code_indexed_at, EXCLUDED.cumulative_gas_used, EXCLUDED.from_address_hash, EXCLUDED.gas, EXCLUDED.gas_price, EXCLUDED.gas_used, EXCLUDED.index, EXCLUDED.input, EXCLUDED.nonce, EXCLUDED.r, EXCLUDED.s, EXCLUDED.status, EXCLUDED.to_address_hash, EXCLUDED.v, EXCLUDED.value, EXCLUDED.earliest_processing_start, EXCLUDED.revert_reason, EXCLUDED.max_priority_fee_per_gas, EXCLUDED.max_fee_per_gas, EXCLUDED.type, EXCLUDED.has_token_transfers) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          transaction.block_hash,
+          transaction.block_number,
+          transaction.block_consensus,
+          transaction.block_timestamp,
+          transaction.created_contract_address_hash,
+          transaction.created_contract_code_indexed_at,
+          transaction.cumulative_gas_used,
+          transaction.from_address_hash,
+          transaction.gas,
+          transaction.gas_price,
+          transaction.gas_used,
+          transaction.index,
+          transaction.input,
+          transaction.nonce,
+          transaction.r,
+          transaction.s,
+          transaction.status,
+          transaction.to_address_hash,
+          transaction.v,
+          transaction.value,
+          transaction.earliest_processing_start,
+          transaction.revert_reason,
+          transaction.max_priority_fee_per_gas,
+          transaction.max_fee_per_gas,
+          transaction.type,
+          transaction.has_token_transfers
         )
+      )
+
+    {fields, condition} =
+      case on_conflict_chain_identity_extension(chain_identity()) do
+        {extension_fields, extension_condition} ->
+          {base_fields ++ extension_fields, dynamic(^base_condition or ^extension_condition)}
+
+        nil ->
+          {base_fields, base_condition}
       end
 
-    {:eden, nil} ->
-      defp default_on_conflict do
-        from(
-          transaction in Transaction,
-          update: [
-            set: [
-              block_hash: fragment("EXCLUDED.block_hash"),
-              old_block_hash: transaction.block_hash,
-              block_number: fragment("EXCLUDED.block_number"),
-              block_consensus: fragment("EXCLUDED.block_consensus"),
-              block_timestamp: fragment("EXCLUDED.block_timestamp"),
-              created_contract_address_hash: fragment("EXCLUDED.created_contract_address_hash"),
-              created_contract_code_indexed_at: fragment("EXCLUDED.created_contract_code_indexed_at"),
-              cumulative_gas_used: fragment("EXCLUDED.cumulative_gas_used"),
-              error: fragment("EXCLUDED.error"),
-              from_address_hash: fragment("EXCLUDED.from_address_hash"),
-              gas: fragment("EXCLUDED.gas"),
-              gas_price: fragment("EXCLUDED.gas_price"),
-              gas_used: fragment("EXCLUDED.gas_used"),
-              index: fragment("EXCLUDED.index"),
-              input: fragment("EXCLUDED.input"),
-              nonce: fragment("EXCLUDED.nonce"),
-              r: fragment("EXCLUDED.r"),
-              s: fragment("EXCLUDED.s"),
-              status: fragment("EXCLUDED.status"),
-              to_address_hash: fragment("EXCLUDED.to_address_hash"),
-              v: fragment("EXCLUDED.v"),
-              value: fragment("EXCLUDED.value"),
-              earliest_processing_start: fragment("EXCLUDED.earliest_processing_start"),
-              revert_reason: fragment("EXCLUDED.revert_reason"),
-              max_priority_fee_per_gas: fragment("EXCLUDED.max_priority_fee_per_gas"),
-              max_fee_per_gas: fragment("EXCLUDED.max_fee_per_gas"),
-              type: fragment("EXCLUDED.type"),
-              fee_payer_address_hash: fragment("EXCLUDED.fee_payer_address_hash"),
-              calls: fragment("EXCLUDED.calls"),
-              # Don't update `hash` as it is part of the primary key and used for the conflict target
-              inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", transaction.inserted_at),
-              updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", transaction.updated_at)
-            ]
-          ],
-          where:
-            fragment(
-              "(EXCLUDED.block_hash, EXCLUDED.block_number, EXCLUDED.block_consensus, EXCLUDED.block_timestamp, EXCLUDED.created_contract_address_hash, EXCLUDED.created_contract_code_indexed_at, EXCLUDED.cumulative_gas_used, EXCLUDED.from_address_hash, EXCLUDED.gas, EXCLUDED.gas_price, EXCLUDED.gas_used, EXCLUDED.index, EXCLUDED.input, EXCLUDED.nonce, EXCLUDED.r, EXCLUDED.s, EXCLUDED.status, EXCLUDED.to_address_hash, EXCLUDED.v, EXCLUDED.value, EXCLUDED.earliest_processing_start, EXCLUDED.revert_reason, EXCLUDED.max_priority_fee_per_gas, EXCLUDED.max_fee_per_gas, EXCLUDED.type, EXCLUDED.fee_payer_address_hash, EXCLUDED.calls) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              transaction.block_hash,
-              transaction.block_number,
-              transaction.block_consensus,
-              transaction.block_timestamp,
-              transaction.created_contract_address_hash,
-              transaction.created_contract_code_indexed_at,
-              transaction.cumulative_gas_used,
-              transaction.from_address_hash,
-              transaction.gas,
-              transaction.gas_price,
-              transaction.gas_used,
-              transaction.index,
-              transaction.input,
-              transaction.nonce,
-              transaction.r,
-              transaction.s,
-              transaction.status,
-              transaction.to_address_hash,
-              transaction.v,
-              transaction.value,
-              transaction.earliest_processing_start,
-              transaction.revert_reason,
-              transaction.max_priority_fee_per_gas,
-              transaction.max_fee_per_gas,
-              transaction.type,
-              transaction.fee_payer_address_hash,
-              transaction.calls
-            )
-        )
-      end
-
-    {:optimism, nil} ->
-      defp default_on_conflict do
-        from(
-          transaction in Transaction,
-          update: [
-            set: [
-              block_hash: fragment("EXCLUDED.block_hash"),
-              old_block_hash: transaction.block_hash,
-              block_number: fragment("EXCLUDED.block_number"),
-              block_consensus: fragment("EXCLUDED.block_consensus"),
-              block_timestamp: fragment("EXCLUDED.block_timestamp"),
-              created_contract_address_hash: fragment("EXCLUDED.created_contract_address_hash"),
-              created_contract_code_indexed_at: fragment("EXCLUDED.created_contract_code_indexed_at"),
-              cumulative_gas_used: fragment("EXCLUDED.cumulative_gas_used"),
-              error: fragment("EXCLUDED.error"),
-              from_address_hash: fragment("EXCLUDED.from_address_hash"),
-              gas: fragment("EXCLUDED.gas"),
-              gas_price: fragment("EXCLUDED.gas_price"),
-              gas_used: fragment("EXCLUDED.gas_used"),
-              index: fragment("EXCLUDED.index"),
-              input: fragment("EXCLUDED.input"),
-              nonce: fragment("EXCLUDED.nonce"),
-              r: fragment("EXCLUDED.r"),
-              s: fragment("EXCLUDED.s"),
-              status: fragment("EXCLUDED.status"),
-              to_address_hash: fragment("EXCLUDED.to_address_hash"),
-              v: fragment("EXCLUDED.v"),
-              value: fragment("EXCLUDED.value"),
-              earliest_processing_start: fragment("EXCLUDED.earliest_processing_start"),
-              revert_reason: fragment("EXCLUDED.revert_reason"),
-              max_priority_fee_per_gas: fragment("EXCLUDED.max_priority_fee_per_gas"),
-              max_fee_per_gas: fragment("EXCLUDED.max_fee_per_gas"),
-              type: fragment("EXCLUDED.type"),
-              l1_fee: fragment("EXCLUDED.l1_fee"),
-              l1_fee_scalar: fragment("EXCLUDED.l1_fee_scalar"),
-              l1_gas_price: fragment("EXCLUDED.l1_gas_price"),
-              l1_gas_used: fragment("EXCLUDED.l1_gas_used"),
-              l1_transaction_origin: fragment("EXCLUDED.l1_transaction_origin"),
-              l1_block_number: fragment("EXCLUDED.l1_block_number"),
-              operator_fee_scalar: fragment("EXCLUDED.operator_fee_scalar"),
-              operator_fee_constant: fragment("EXCLUDED.operator_fee_constant"),
-              da_footprint_gas_scalar: fragment("EXCLUDED.da_footprint_gas_scalar"),
-              has_token_transfers: fragment("EXCLUDED.has_token_transfers"),
-              # Don't update `hash` as it is part of the primary key and used for the conflict target
-              inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", transaction.inserted_at),
-              updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", transaction.updated_at)
-            ]
-          ],
-          where:
-            fragment(
-              "(EXCLUDED.block_hash, EXCLUDED.block_number, EXCLUDED.block_consensus, EXCLUDED.block_timestamp, EXCLUDED.created_contract_address_hash, EXCLUDED.created_contract_code_indexed_at, EXCLUDED.cumulative_gas_used, EXCLUDED.from_address_hash, EXCLUDED.gas, EXCLUDED.gas_price, EXCLUDED.gas_used, EXCLUDED.index, EXCLUDED.input, EXCLUDED.nonce, EXCLUDED.r, EXCLUDED.s, EXCLUDED.status, EXCLUDED.to_address_hash, EXCLUDED.v, EXCLUDED.value, EXCLUDED.earliest_processing_start, EXCLUDED.revert_reason, EXCLUDED.max_priority_fee_per_gas, EXCLUDED.max_fee_per_gas, EXCLUDED.type, EXCLUDED.l1_fee, EXCLUDED.l1_fee_scalar, EXCLUDED.l1_gas_price, EXCLUDED.l1_gas_used, EXCLUDED.l1_transaction_origin, EXCLUDED.l1_block_number, EXCLUDED.operator_fee_scalar, EXCLUDED.operator_fee_constant, EXCLUDED.da_footprint_gas_scalar, EXCLUDED.has_token_transfers) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              transaction.block_hash,
-              transaction.block_number,
-              transaction.block_consensus,
-              transaction.block_timestamp,
-              transaction.created_contract_address_hash,
-              transaction.created_contract_code_indexed_at,
-              transaction.cumulative_gas_used,
-              transaction.from_address_hash,
-              transaction.gas,
-              transaction.gas_price,
-              transaction.gas_used,
-              transaction.index,
-              transaction.input,
-              transaction.nonce,
-              transaction.r,
-              transaction.s,
-              transaction.status,
-              transaction.to_address_hash,
-              transaction.v,
-              transaction.value,
-              transaction.earliest_processing_start,
-              transaction.revert_reason,
-              transaction.max_priority_fee_per_gas,
-              transaction.max_fee_per_gas,
-              transaction.type,
-              transaction.l1_fee,
-              transaction.l1_fee_scalar,
-              transaction.l1_gas_price,
-              transaction.l1_gas_used,
-              transaction.l1_transaction_origin,
-              transaction.l1_block_number,
-              transaction.operator_fee_scalar,
-              transaction.operator_fee_constant,
-              transaction.da_footprint_gas_scalar,
-              transaction.has_token_transfers
-            )
-        )
-      end
-
-    {:arbitrum, nil} ->
-      defp default_on_conflict do
-        from(
-          transaction in Transaction,
-          update: [
-            set: [
-              block_hash: fragment("EXCLUDED.block_hash"),
-              old_block_hash: transaction.block_hash,
-              block_number: fragment("EXCLUDED.block_number"),
-              block_consensus: fragment("EXCLUDED.block_consensus"),
-              block_timestamp: fragment("EXCLUDED.block_timestamp"),
-              created_contract_address_hash: fragment("EXCLUDED.created_contract_address_hash"),
-              created_contract_code_indexed_at: fragment("EXCLUDED.created_contract_code_indexed_at"),
-              cumulative_gas_used: fragment("EXCLUDED.cumulative_gas_used"),
-              error: fragment("EXCLUDED.error"),
-              from_address_hash: fragment("EXCLUDED.from_address_hash"),
-              gas: fragment("EXCLUDED.gas"),
-              gas_price: fragment("EXCLUDED.gas_price"),
-              gas_used: fragment("EXCLUDED.gas_used"),
-              index: fragment("EXCLUDED.index"),
-              input: fragment("EXCLUDED.input"),
-              nonce: fragment("EXCLUDED.nonce"),
-              r: fragment("EXCLUDED.r"),
-              s: fragment("EXCLUDED.s"),
-              status: fragment("EXCLUDED.status"),
-              to_address_hash: fragment("EXCLUDED.to_address_hash"),
-              v: fragment("EXCLUDED.v"),
-              value: fragment("EXCLUDED.value"),
-              earliest_processing_start: fragment("EXCLUDED.earliest_processing_start"),
-              revert_reason: fragment("EXCLUDED.revert_reason"),
-              max_priority_fee_per_gas: fragment("EXCLUDED.max_priority_fee_per_gas"),
-              max_fee_per_gas: fragment("EXCLUDED.max_fee_per_gas"),
-              type: fragment("EXCLUDED.type"),
-              gas_used_for_l1: fragment("EXCLUDED.gas_used_for_l1"),
-              has_token_transfers: fragment("EXCLUDED.has_token_transfers"),
-              # Don't update `hash` as it is part of the primary key and used for the conflict target
-              inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", transaction.inserted_at),
-              updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", transaction.updated_at)
-            ]
-          ],
-          where:
-            fragment(
-              "(EXCLUDED.block_hash, EXCLUDED.block_number, EXCLUDED.block_consensus, EXCLUDED.block_timestamp, EXCLUDED.created_contract_address_hash, EXCLUDED.created_contract_code_indexed_at, EXCLUDED.cumulative_gas_used, EXCLUDED.from_address_hash, EXCLUDED.gas, EXCLUDED.gas_price, EXCLUDED.gas_used, EXCLUDED.index, EXCLUDED.input, EXCLUDED.nonce, EXCLUDED.r, EXCLUDED.s, EXCLUDED.status, EXCLUDED.to_address_hash, EXCLUDED.v, EXCLUDED.value, EXCLUDED.earliest_processing_start, EXCLUDED.revert_reason, EXCLUDED.max_priority_fee_per_gas, EXCLUDED.max_fee_per_gas, EXCLUDED.type, EXCLUDED.gas_used_for_l1, EXCLUDED.has_token_transfers) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              transaction.block_hash,
-              transaction.block_number,
-              transaction.block_consensus,
-              transaction.block_timestamp,
-              transaction.created_contract_address_hash,
-              transaction.created_contract_code_indexed_at,
-              transaction.cumulative_gas_used,
-              transaction.from_address_hash,
-              transaction.gas,
-              transaction.gas_price,
-              transaction.gas_used,
-              transaction.index,
-              transaction.input,
-              transaction.nonce,
-              transaction.r,
-              transaction.s,
-              transaction.status,
-              transaction.to_address_hash,
-              transaction.v,
-              transaction.value,
-              transaction.earliest_processing_start,
-              transaction.revert_reason,
-              transaction.max_priority_fee_per_gas,
-              transaction.max_fee_per_gas,
-              transaction.type,
-              transaction.gas_used_for_l1,
-              transaction.has_token_transfers
-            )
-        )
-      end
-
-    {:scroll, nil} ->
-      defp default_on_conflict do
-        from(
-          transaction in Transaction,
-          update: [
-            set: [
-              block_hash: fragment("EXCLUDED.block_hash"),
-              old_block_hash: transaction.block_hash,
-              block_number: fragment("EXCLUDED.block_number"),
-              block_consensus: fragment("EXCLUDED.block_consensus"),
-              block_timestamp: fragment("EXCLUDED.block_timestamp"),
-              created_contract_address_hash: fragment("EXCLUDED.created_contract_address_hash"),
-              created_contract_code_indexed_at: fragment("EXCLUDED.created_contract_code_indexed_at"),
-              cumulative_gas_used: fragment("EXCLUDED.cumulative_gas_used"),
-              error: fragment("EXCLUDED.error"),
-              from_address_hash: fragment("EXCLUDED.from_address_hash"),
-              gas: fragment("EXCLUDED.gas"),
-              gas_price: fragment("EXCLUDED.gas_price"),
-              gas_used: fragment("EXCLUDED.gas_used"),
-              index: fragment("EXCLUDED.index"),
-              input: fragment("EXCLUDED.input"),
-              nonce: fragment("EXCLUDED.nonce"),
-              r: fragment("EXCLUDED.r"),
-              s: fragment("EXCLUDED.s"),
-              status: fragment("EXCLUDED.status"),
-              to_address_hash: fragment("EXCLUDED.to_address_hash"),
-              v: fragment("EXCLUDED.v"),
-              value: fragment("EXCLUDED.value"),
-              earliest_processing_start: fragment("EXCLUDED.earliest_processing_start"),
-              revert_reason: fragment("EXCLUDED.revert_reason"),
-              max_priority_fee_per_gas: fragment("EXCLUDED.max_priority_fee_per_gas"),
-              max_fee_per_gas: fragment("EXCLUDED.max_fee_per_gas"),
-              type: fragment("EXCLUDED.type"),
-              l1_fee: fragment("EXCLUDED.l1_fee"),
-              queue_index: fragment("EXCLUDED.queue_index"),
-              has_token_transfers: fragment("EXCLUDED.has_token_transfers"),
-              # Don't update `hash` as it is part of the primary key and used for the conflict target
-              inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", transaction.inserted_at),
-              updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", transaction.updated_at)
-            ]
-          ],
-          where:
-            fragment(
-              "(EXCLUDED.block_hash, EXCLUDED.block_number, EXCLUDED.block_consensus, EXCLUDED.block_timestamp, EXCLUDED.created_contract_address_hash, EXCLUDED.created_contract_code_indexed_at, EXCLUDED.cumulative_gas_used, EXCLUDED.from_address_hash, EXCLUDED.gas, EXCLUDED.gas_price, EXCLUDED.gas_used, EXCLUDED.index, EXCLUDED.input, EXCLUDED.nonce, EXCLUDED.r, EXCLUDED.s, EXCLUDED.status, EXCLUDED.to_address_hash, EXCLUDED.v, EXCLUDED.value, EXCLUDED.earliest_processing_start, EXCLUDED.revert_reason, EXCLUDED.max_priority_fee_per_gas, EXCLUDED.max_fee_per_gas, EXCLUDED.type, EXCLUDED.l1_fee, EXCLUDED.queue_index, EXCLUDED.has_token_transfers) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              transaction.block_hash,
-              transaction.block_number,
-              transaction.block_consensus,
-              transaction.block_timestamp,
-              transaction.created_contract_address_hash,
-              transaction.created_contract_code_indexed_at,
-              transaction.cumulative_gas_used,
-              transaction.from_address_hash,
-              transaction.gas,
-              transaction.gas_price,
-              transaction.gas_used,
-              transaction.index,
-              transaction.input,
-              transaction.nonce,
-              transaction.r,
-              transaction.s,
-              transaction.status,
-              transaction.to_address_hash,
-              transaction.v,
-              transaction.value,
-              transaction.earliest_processing_start,
-              transaction.revert_reason,
-              transaction.max_priority_fee_per_gas,
-              transaction.max_fee_per_gas,
-              transaction.type,
-              transaction.l1_fee,
-              transaction.queue_index,
-              transaction.has_token_transfers
-            )
-        )
-      end
-
-    {:optimism, :celo} ->
-      defp default_on_conflict do
-        from(
-          transaction in Transaction,
-          update: [
-            set: [
-              block_hash: fragment("EXCLUDED.block_hash"),
-              old_block_hash: transaction.block_hash,
-              block_number: fragment("EXCLUDED.block_number"),
-              block_consensus: fragment("EXCLUDED.block_consensus"),
-              block_timestamp: fragment("EXCLUDED.block_timestamp"),
-              created_contract_address_hash: fragment("EXCLUDED.created_contract_address_hash"),
-              created_contract_code_indexed_at: fragment("EXCLUDED.created_contract_code_indexed_at"),
-              cumulative_gas_used: fragment("EXCLUDED.cumulative_gas_used"),
-              error: fragment("EXCLUDED.error"),
-              from_address_hash: fragment("EXCLUDED.from_address_hash"),
-              gas: fragment("EXCLUDED.gas"),
-              gas_price: fragment("EXCLUDED.gas_price"),
-              gas_used: fragment("EXCLUDED.gas_used"),
-              index: fragment("EXCLUDED.index"),
-              input: fragment("EXCLUDED.input"),
-              nonce: fragment("EXCLUDED.nonce"),
-              r: fragment("EXCLUDED.r"),
-              s: fragment("EXCLUDED.s"),
-              status: fragment("EXCLUDED.status"),
-              to_address_hash: fragment("EXCLUDED.to_address_hash"),
-              v: fragment("EXCLUDED.v"),
-              value: fragment("EXCLUDED.value"),
-              earliest_processing_start: fragment("EXCLUDED.earliest_processing_start"),
-              revert_reason: fragment("EXCLUDED.revert_reason"),
-              max_priority_fee_per_gas: fragment("EXCLUDED.max_priority_fee_per_gas"),
-              max_fee_per_gas: fragment("EXCLUDED.max_fee_per_gas"),
-              type: fragment("EXCLUDED.type"),
-              l1_fee: fragment("EXCLUDED.l1_fee"),
-              l1_fee_scalar: fragment("EXCLUDED.l1_fee_scalar"),
-              l1_gas_price: fragment("EXCLUDED.l1_gas_price"),
-              l1_gas_used: fragment("EXCLUDED.l1_gas_used"),
-              l1_transaction_origin: fragment("EXCLUDED.l1_transaction_origin"),
-              l1_block_number: fragment("EXCLUDED.l1_block_number"),
-              has_token_transfers: fragment("EXCLUDED.has_token_transfers"),
-              # Don't update `hash` as it is part of the primary key and used for the conflict target
-              inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", transaction.inserted_at),
-              updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", transaction.updated_at),
-              # Celo custom fields
-              gas_token_contract_address_hash: fragment("EXCLUDED.gas_token_contract_address_hash"),
-              gas_fee_recipient_address_hash: fragment("EXCLUDED.gas_fee_recipient_address_hash"),
-              gateway_fee: fragment("EXCLUDED.gateway_fee")
-            ]
-          ],
-          where:
-            fragment(
-              "(EXCLUDED.block_hash, EXCLUDED.block_number, EXCLUDED.block_consensus, EXCLUDED.block_timestamp, EXCLUDED.created_contract_address_hash, EXCLUDED.created_contract_code_indexed_at, EXCLUDED.cumulative_gas_used, EXCLUDED.from_address_hash, EXCLUDED.gas, EXCLUDED.gas_price, EXCLUDED.gas_used, EXCLUDED.index, EXCLUDED.input, EXCLUDED.nonce, EXCLUDED.r, EXCLUDED.s, EXCLUDED.status, EXCLUDED.to_address_hash, EXCLUDED.v, EXCLUDED.value, EXCLUDED.earliest_processing_start, EXCLUDED.revert_reason, EXCLUDED.max_priority_fee_per_gas, EXCLUDED.max_fee_per_gas, EXCLUDED.type, EXCLUDED.l1_fee, EXCLUDED.l1_fee_scalar, EXCLUDED.l1_gas_price, EXCLUDED.l1_gas_used, EXCLUDED.l1_transaction_origin, EXCLUDED.l1_block_number, EXCLUDED.gas_token_contract_address_hash, EXCLUDED.gas_fee_recipient_address_hash, EXCLUDED.gateway_fee, EXCLUDED.has_token_transfers) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              transaction.block_hash,
-              transaction.block_number,
-              transaction.block_consensus,
-              transaction.block_timestamp,
-              transaction.created_contract_address_hash,
-              transaction.created_contract_code_indexed_at,
-              transaction.cumulative_gas_used,
-              transaction.from_address_hash,
-              transaction.gas,
-              transaction.gas_price,
-              transaction.gas_used,
-              transaction.index,
-              transaction.input,
-              transaction.nonce,
-              transaction.r,
-              transaction.s,
-              transaction.status,
-              transaction.to_address_hash,
-              transaction.v,
-              transaction.value,
-              transaction.earliest_processing_start,
-              transaction.revert_reason,
-              transaction.max_priority_fee_per_gas,
-              transaction.max_fee_per_gas,
-              transaction.type,
-              transaction.l1_fee,
-              transaction.l1_fee_scalar,
-              transaction.l1_gas_price,
-              transaction.l1_gas_used,
-              transaction.l1_transaction_origin,
-              transaction.l1_block_number,
-              transaction.gas_token_contract_address_hash,
-              transaction.gas_fee_recipient_address_hash,
-              transaction.gateway_fee,
-              transaction.has_token_transfers
-            )
-        )
-      end
-
-    _ ->
-      defp default_on_conflict do
-        from(
-          transaction in Transaction,
-          update: [
-            set: [
-              block_hash: fragment("EXCLUDED.block_hash"),
-              old_block_hash: transaction.block_hash,
-              block_number: fragment("EXCLUDED.block_number"),
-              block_consensus: fragment("EXCLUDED.block_consensus"),
-              block_timestamp: fragment("EXCLUDED.block_timestamp"),
-              created_contract_address_hash: fragment("EXCLUDED.created_contract_address_hash"),
-              created_contract_code_indexed_at: fragment("EXCLUDED.created_contract_code_indexed_at"),
-              cumulative_gas_used: fragment("EXCLUDED.cumulative_gas_used"),
-              error: fragment("EXCLUDED.error"),
-              from_address_hash: fragment("EXCLUDED.from_address_hash"),
-              gas: fragment("EXCLUDED.gas"),
-              gas_price: fragment("EXCLUDED.gas_price"),
-              gas_used: fragment("EXCLUDED.gas_used"),
-              index: fragment("EXCLUDED.index"),
-              input: fragment("EXCLUDED.input"),
-              nonce: fragment("EXCLUDED.nonce"),
-              r: fragment("EXCLUDED.r"),
-              s: fragment("EXCLUDED.s"),
-              status: fragment("EXCLUDED.status"),
-              to_address_hash: fragment("EXCLUDED.to_address_hash"),
-              v: fragment("EXCLUDED.v"),
-              value: fragment("EXCLUDED.value"),
-              earliest_processing_start: fragment("EXCLUDED.earliest_processing_start"),
-              revert_reason: fragment("EXCLUDED.revert_reason"),
-              max_priority_fee_per_gas: fragment("EXCLUDED.max_priority_fee_per_gas"),
-              max_fee_per_gas: fragment("EXCLUDED.max_fee_per_gas"),
-              type: fragment("EXCLUDED.type"),
-              has_token_transfers: fragment("EXCLUDED.has_token_transfers"),
-              # Don't update `hash` as it is part of the primary key and used for the conflict target
-              inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", transaction.inserted_at),
-              updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", transaction.updated_at)
-            ]
-          ],
-          where:
-            fragment(
-              "(EXCLUDED.block_hash, EXCLUDED.block_number, EXCLUDED.block_consensus, EXCLUDED.block_timestamp, EXCLUDED.created_contract_address_hash, EXCLUDED.created_contract_code_indexed_at, EXCLUDED.cumulative_gas_used, EXCLUDED.from_address_hash, EXCLUDED.gas, EXCLUDED.gas_price, EXCLUDED.gas_used, EXCLUDED.index, EXCLUDED.input, EXCLUDED.nonce, EXCLUDED.r, EXCLUDED.s, EXCLUDED.status, EXCLUDED.to_address_hash, EXCLUDED.v, EXCLUDED.value, EXCLUDED.earliest_processing_start, EXCLUDED.revert_reason, EXCLUDED.max_priority_fee_per_gas, EXCLUDED.max_fee_per_gas, EXCLUDED.type, EXCLUDED.has_token_transfers) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-              transaction.block_hash,
-              transaction.block_number,
-              transaction.block_consensus,
-              transaction.block_timestamp,
-              transaction.created_contract_address_hash,
-              transaction.created_contract_code_indexed_at,
-              transaction.cumulative_gas_used,
-              transaction.from_address_hash,
-              transaction.gas,
-              transaction.gas_price,
-              transaction.gas_used,
-              transaction.index,
-              transaction.input,
-              transaction.nonce,
-              transaction.r,
-              transaction.s,
-              transaction.status,
-              transaction.to_address_hash,
-              transaction.v,
-              transaction.value,
-              transaction.earliest_processing_start,
-              transaction.revert_reason,
-              transaction.max_priority_fee_per_gas,
-              transaction.max_fee_per_gas,
-              transaction.type,
-              transaction.has_token_transfers
-            )
-        )
-      end
+    from(
+      transaction in Transaction,
+      update: ^[set: fields],
+      where: ^condition
+    )
   end
+
+  # Returns the columns that only the given chain identity has, in addition to the ones
+  # listed in `default_on_conflict/0`: the fields to set on conflict and the condition that
+  # is true when any of them changes. A column added here must be added to both.
+  defp on_conflict_chain_identity_extension({:suave, nil}) do
+    {
+      [
+        execution_node_hash: dynamic(fragment("EXCLUDED.execution_node_hash")),
+        wrapped_type: dynamic(fragment("EXCLUDED.wrapped_type")),
+        wrapped_nonce: dynamic(fragment("EXCLUDED.wrapped_nonce")),
+        wrapped_to_address_hash: dynamic(fragment("EXCLUDED.wrapped_to_address_hash")),
+        wrapped_gas: dynamic(fragment("EXCLUDED.wrapped_gas")),
+        wrapped_gas_price: dynamic(fragment("EXCLUDED.wrapped_gas_price")),
+        wrapped_max_priority_fee_per_gas: dynamic(fragment("EXCLUDED.wrapped_max_priority_fee_per_gas")),
+        wrapped_max_fee_per_gas: dynamic(fragment("EXCLUDED.wrapped_max_fee_per_gas")),
+        wrapped_value: dynamic(fragment("EXCLUDED.wrapped_value")),
+        wrapped_input: dynamic(fragment("EXCLUDED.wrapped_input")),
+        wrapped_v: dynamic(fragment("EXCLUDED.wrapped_v")),
+        wrapped_r: dynamic(fragment("EXCLUDED.wrapped_r")),
+        wrapped_s: dynamic(fragment("EXCLUDED.wrapped_s")),
+        wrapped_hash: dynamic(fragment("EXCLUDED.wrapped_hash"))
+      ],
+      dynamic(
+        [transaction],
+        fragment(
+          "(EXCLUDED.execution_node_hash, EXCLUDED.wrapped_type, EXCLUDED.wrapped_nonce, EXCLUDED.wrapped_to_address_hash, EXCLUDED.wrapped_gas, EXCLUDED.wrapped_gas_price, EXCLUDED.wrapped_max_priority_fee_per_gas, EXCLUDED.wrapped_max_fee_per_gas, EXCLUDED.wrapped_value, EXCLUDED.wrapped_input, EXCLUDED.wrapped_v, EXCLUDED.wrapped_r, EXCLUDED.wrapped_s, EXCLUDED.wrapped_hash) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          transaction.execution_node_hash,
+          transaction.wrapped_type,
+          transaction.wrapped_nonce,
+          transaction.wrapped_to_address_hash,
+          transaction.wrapped_gas,
+          transaction.wrapped_gas_price,
+          transaction.wrapped_max_priority_fee_per_gas,
+          transaction.wrapped_max_fee_per_gas,
+          transaction.wrapped_value,
+          transaction.wrapped_input,
+          transaction.wrapped_v,
+          transaction.wrapped_r,
+          transaction.wrapped_s,
+          transaction.wrapped_hash
+        )
+      )
+    }
+  end
+
+  defp on_conflict_chain_identity_extension({:eden, nil}) do
+    {
+      [
+        fee_payer_address_hash: dynamic(fragment("EXCLUDED.fee_payer_address_hash")),
+        calls: dynamic(fragment("EXCLUDED.calls"))
+      ],
+      dynamic(
+        [transaction],
+        fragment(
+          "(EXCLUDED.fee_payer_address_hash, EXCLUDED.calls) IS DISTINCT FROM (?, ?)",
+          transaction.fee_payer_address_hash,
+          transaction.calls
+        )
+      )
+    }
+  end
+
+  defp on_conflict_chain_identity_extension({:optimism, nil}) do
+    {
+      [
+        l1_fee: dynamic(fragment("EXCLUDED.l1_fee")),
+        l1_fee_scalar: dynamic(fragment("EXCLUDED.l1_fee_scalar")),
+        l1_gas_price: dynamic(fragment("EXCLUDED.l1_gas_price")),
+        l1_gas_used: dynamic(fragment("EXCLUDED.l1_gas_used")),
+        l1_transaction_origin: dynamic(fragment("EXCLUDED.l1_transaction_origin")),
+        l1_block_number: dynamic(fragment("EXCLUDED.l1_block_number")),
+        operator_fee_scalar: dynamic(fragment("EXCLUDED.operator_fee_scalar")),
+        operator_fee_constant: dynamic(fragment("EXCLUDED.operator_fee_constant")),
+        da_footprint_gas_scalar: dynamic(fragment("EXCLUDED.da_footprint_gas_scalar"))
+      ],
+      dynamic(
+        [transaction],
+        fragment(
+          "(EXCLUDED.l1_fee, EXCLUDED.l1_fee_scalar, EXCLUDED.l1_gas_price, EXCLUDED.l1_gas_used, EXCLUDED.l1_transaction_origin, EXCLUDED.l1_block_number, EXCLUDED.operator_fee_scalar, EXCLUDED.operator_fee_constant, EXCLUDED.da_footprint_gas_scalar) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          transaction.l1_fee,
+          transaction.l1_fee_scalar,
+          transaction.l1_gas_price,
+          transaction.l1_gas_used,
+          transaction.l1_transaction_origin,
+          transaction.l1_block_number,
+          transaction.operator_fee_scalar,
+          transaction.operator_fee_constant,
+          transaction.da_footprint_gas_scalar
+        )
+      )
+    }
+  end
+
+  defp on_conflict_chain_identity_extension({:arbitrum, nil}) do
+    {
+      [
+        gas_used_for_l1: dynamic(fragment("EXCLUDED.gas_used_for_l1"))
+      ],
+      dynamic([transaction], fragment("EXCLUDED.gas_used_for_l1 IS DISTINCT FROM ?", transaction.gas_used_for_l1))
+    }
+  end
+
+  defp on_conflict_chain_identity_extension({:optimism, :celo}) do
+    {optimism_fields, optimism_condition} = on_conflict_chain_identity_extension({:optimism, nil})
+
+    celo_fields = [
+      gas_token_contract_address_hash: dynamic(fragment("EXCLUDED.gas_token_contract_address_hash")),
+      gas_fee_recipient_address_hash: dynamic(fragment("EXCLUDED.gas_fee_recipient_address_hash")),
+      gateway_fee: dynamic(fragment("EXCLUDED.gateway_fee"))
+    ]
+
+    celo_condition =
+      dynamic(
+        [transaction],
+        fragment(
+          "(EXCLUDED.gas_token_contract_address_hash, EXCLUDED.gas_fee_recipient_address_hash, EXCLUDED.gateway_fee) IS DISTINCT FROM (?, ?, ?)",
+          transaction.gas_token_contract_address_hash,
+          transaction.gas_fee_recipient_address_hash,
+          transaction.gateway_fee
+        )
+      )
+
+    {optimism_fields ++ celo_fields, dynamic(^optimism_condition or ^celo_condition)}
+  end
+
+  defp on_conflict_chain_identity_extension(_), do: nil
 
   defp discard_blocks_for_recollated_transactions(repo, changes_list, %{
          timeout: timeout,

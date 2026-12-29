@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 defmodule Explorer.SmartContract.Solidity.CodeCompilerTest do
-  use ExUnit.Case, async: true
+  # not async: the setup changes the global Tesla adapter
+  use ExUnit.Case, async: false
 
   use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
 

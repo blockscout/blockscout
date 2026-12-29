@@ -7,6 +7,7 @@ defmodule Indexer.PendingTransactionsSanitizerTest do
   import Mox
 
   alias Explorer.Chain.{Transaction, Wei}
+  alias Explorer.Chain.Import.WriteLock
   alias Explorer.Repo
   alias Indexer.PendingTransactionsSanitizer
 
@@ -76,6 +77,30 @@ defmodule Indexer.PendingTransactionsSanitizerTest do
 
       updated_block = Repo.reload(block)
       assert updated_block.refetch_needed == false
+
+      assert [] = Repo.all(Transaction)
+    end
+
+    # The test must not touch the `logs` table before `with_table_locked/2`
+    test "with empty result while the logs table is locked", %{json_rpc_named_arguments: json_rpc_named_arguments} do
+      :persistent_term.erase({WriteLock, "logs"})
+      on_exit(fn -> :persistent_term.erase({WriteLock, "logs"}) end)
+
+      %Transaction{hash: transaction_hash} = insert(:transaction, inserted_at: Timex.shift(Timex.now(), days: -2))
+
+      EthereumJSONRPC.Mox
+      |> expect(:json_rpc, 2, fn _json, _options ->
+        {:ok, [%{id: 0, jsonrpc: "2.0", result: nil}]}
+      end)
+
+      with_table_locked("logs", fn ->
+        PendingTransactionsSanitizer.sanitize_pending_transactions(json_rpc_named_arguments)
+
+        # the deletion would cascade to the locked logs table, so it is postponed
+        assert [%Transaction{hash: ^transaction_hash}] = Repo.all(Transaction)
+      end)
+
+      PendingTransactionsSanitizer.sanitize_pending_transactions(json_rpc_named_arguments)
 
       assert [] = Repo.all(Transaction)
     end

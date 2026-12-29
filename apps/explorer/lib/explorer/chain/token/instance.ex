@@ -1096,39 +1096,68 @@ defmodule Explorer.Chain.Token.Instance do
   end
 
   @doc """
-    Finds all token instances where metadata never tried to fetch
+  Returns a page of token instances whose metadata has never been fetched.
+
+  No index covers these instances, so they are collected in a materialized CTE before sorting: otherwise the
+  planner may prefer to walk the whole table in the index order looking for a few matching rows.
+
+  ## Parameters
+  - `last_instance`: The last entry of the previous page, `nil` for the first page.
+  - `limit`: The maximum size of the page.
   """
-  @spec stream_token_instances_with_unfetched_metadata(
-          initial :: accumulator,
-          reducer :: (entry :: map(), accumulator -> accumulator)
-        ) :: {:ok, accumulator}
-        when accumulator: term()
-  def stream_token_instances_with_unfetched_metadata(initial, reducer) when is_function(reducer, 2) do
-    __MODULE__
-    |> where([instance], is_nil(instance.error) and is_nil(instance.metadata))
-    |> select([instance], %{
-      contract_address_hash: instance.token_contract_address_hash,
-      token_id: instance.token_id
-    })
-    |> Repo.stream_reduce(initial, reducer)
+  @spec instances_with_unfetched_metadata_page(instance_key | nil, pos_integer()) :: [instance_key]
+        when instance_key: %{contract_address_hash: Hash.Address.t(), token_id: Decimal.t()}
+  def instances_with_unfetched_metadata_page(last_instance, limit) do
+    unfetched_instances =
+      __MODULE__
+      |> where([instance], is_nil(instance.error) and is_nil(instance.metadata))
+      |> after_instance(last_instance)
+      |> select([instance], %{
+        token_contract_address_hash: instance.token_contract_address_hash,
+        token_id: instance.token_id
+      })
+
+    {"unfetched_instances", __MODULE__}
+    |> with_cte("unfetched_instances", as: ^unfetched_instances, materialized: true)
+    |> instances_page(limit)
   end
 
   @doc """
-    Finds all token instances where metadata never tried to fetch
+  Returns a page of token instances marked to be re-fetched.
+
+  ## Parameters
+  - `last_instance`: The last entry of the previous page, `nil` for the first page.
+  - `limit`: The maximum size of the page.
   """
-  @spec stream_token_instances_marked_to_refetch(
-          initial :: accumulator,
-          reducer :: (entry :: map(), accumulator -> accumulator)
-        ) :: {:ok, accumulator}
-        when accumulator: term()
-  def stream_token_instances_marked_to_refetch(initial, reducer) when is_function(reducer, 2) do
+  @spec instances_marked_to_refetch_page(instance_key | nil, pos_integer()) :: [instance_key]
+        when instance_key: %{contract_address_hash: Hash.Address.t(), token_id: Decimal.t()}
+  def instances_marked_to_refetch_page(last_instance, limit) do
     __MODULE__
     |> where([instance], instance.error == ^@marked_to_refetch and is_nil(instance.metadata))
+    |> after_instance(last_instance)
+    |> instances_page(limit)
+  end
+
+  defp after_instance(query, nil), do: query
+
+  defp after_instance(query, %{contract_address_hash: contract_address_hash, token_id: token_id}) do
+    where(
+      query,
+      [instance],
+      instance.token_contract_address_hash > ^contract_address_hash or
+        (instance.token_contract_address_hash == ^contract_address_hash and instance.token_id > ^token_id)
+    )
+  end
+
+  defp instances_page(query, limit) do
+    query
+    |> order_by([instance], asc: instance.token_contract_address_hash, asc: instance.token_id)
+    |> limit(^limit)
     |> select([instance], %{
       contract_address_hash: instance.token_contract_address_hash,
       token_id: instance.token_id
     })
-    |> Repo.stream_reduce(initial, reducer)
+    |> Repo.all(timeout: :infinity)
   end
 
   @doc """

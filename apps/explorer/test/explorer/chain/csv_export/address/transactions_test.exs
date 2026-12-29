@@ -2,8 +2,11 @@
 defmodule Explorer.Chain.Address.TransactionsTest do
   use Explorer.DataCase
 
+  import Explorer.QuerySources, only: [with_query_sources: 1]
+
   alias Explorer.Chain.CsvExport.Address.Transactions, as: AddressTransactionsCsvExporter
   alias Explorer.Chain.Wei
+  alias Explorer.PagingOptions
 
   describe "export/3" do
     test "exports address transactions to csv" do
@@ -157,6 +160,36 @@ defmodule Explorer.Chain.Address.TransactionsTest do
         |> Enum.drop(1)
 
       assert Enum.count(result) == 600
+    end
+  end
+
+  describe "fetch_transactions/6" do
+    test "preloads smart contracts once, for the resulting transactions only" do
+      address = insert(:contract_address)
+      insert(:smart_contract, address_hash: address.hash, contract_code_md5: "123")
+
+      callee = insert(:contract_address)
+      insert(:smart_contract, address_hash: callee.hash, contract_code_md5: "123")
+
+      _truncated = :transaction |> insert(from_address: address, to_address: callee) |> with_block()
+      incoming = :transaction |> insert(to_address: address) |> with_block()
+      outgoing = :transaction |> insert(from_address: address, to_address: callee) |> with_block()
+
+      {transactions, sources} =
+        with_query_sources(fn ->
+          AddressTransactionsCsvExporter.fetch_transactions(
+            address.hash,
+            0,
+            outgoing.block_number,
+            nil,
+            nil,
+            %PagingOptions{page_size: 2}
+          )
+        end)
+
+      assert Enum.map(transactions, & &1.hash) == [outgoing.hash, incoming.hash]
+      assert Enum.map(transactions, & &1.to_address.smart_contract.address_hash) == [callee.hash, address.hash]
+      assert Enum.count(sources, &(&1 == "smart_contracts")) == 1
     end
   end
 end

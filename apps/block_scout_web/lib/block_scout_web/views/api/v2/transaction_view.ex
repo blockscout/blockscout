@@ -14,6 +14,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
     Helper,
     InternalTransactionsPendingStatusHelper,
     InternalTransactionView,
+    LogsPendingStatusHelper,
     TokenTransferView,
     TokenView
   }
@@ -208,9 +209,10 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
         end),
       "next_page_params" => next_page_params
     }
+    |> put_logs_pending_status(Map.get(assigns, :pending_status?, false))
   end
 
-  def render("logs.json", %{logs: logs, next_page_params: next_page_params}) do
+  def render("logs.json", %{logs: logs, next_page_params: next_page_params} = assigns) do
     decoded_logs = decode_logs(logs, false)
 
     %{
@@ -222,6 +224,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
         end),
       "next_page_params" => next_page_params
     }
+    |> put_logs_pending_status(Map.get(assigns, :pending_status?, false))
   end
 
   def render("state_changes.json", %{state_changes: state_changes, next_page_params: next_page_params}) do
@@ -284,6 +287,14 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
   end
 
   defp put_pending_status(response, _) do
+    Map.put(response, "meta", %{"status" => 1, "message" => nil})
+  end
+
+  defp put_logs_pending_status(response, true) do
+    Map.put(response, "meta", %{"status" => 2, "message" => LogsPendingStatusHelper.pending_message()})
+  end
+
+  defp put_logs_pending_status(response, _) do
     Map.put(response, "meta", %{"status" => 1, "message" => nil})
   end
 
@@ -626,7 +637,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
       "base_fee_per_gas" => base_fee_per_gas,
       "priority_fee" => priority_fee_display(priority_fee_per_gas, transaction),
       "transaction_burnt_fee" => burnt_fees(transaction, base_fee_per_gas),
-      "nonce" => transaction.nonce,
+      "nonce" => if(Transaction.op_stack_post_exec_transaction?(transaction), do: nil, else: transaction.nonce),
       "position" => transaction.index,
       "revert_reason" => revert_reason,
       "raw_input" => transaction.input,
@@ -915,13 +926,9 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
     transaction_types(transaction, types, :op_stack_post_exec_transaction)
   end
 
-  def transaction_types(
-        %Transaction{type: type} = transaction,
-        types,
-        :op_stack_post_exec_transaction
-      ) do
+  def transaction_types(transaction, types, :op_stack_post_exec_transaction) do
     types =
-      if chain_type() == :optimism and type == 0x7D do
+      if Transaction.op_stack_post_exec_transaction?(transaction) do
         [:op_stack_post_exec_transaction | types]
       else
         types
@@ -999,7 +1006,7 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
         :contract_creation
       ) do
     types =
-      if is_nil(to_address_hash) do
+      if is_nil(to_address_hash) and not Transaction.op_stack_post_exec_transaction?(transaction) do
         [:contract_creation | types]
       else
         types
@@ -1185,11 +1192,6 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
     BlockScoutWeb.API.V2.OptimismView.extend_transaction_json_response(result, transaction)
   end
 
-  defp do_with_chain_type_fields(result, :scroll, transaction, true = _single_transaction?, _conn, _watchlist_names) do
-    # credo:disable-for-next-line Credo.Check.Design.AliasUsage
-    BlockScoutWeb.API.V2.ScrollView.extend_transaction_json_response(result, transaction)
-  end
-
   defp do_with_chain_type_fields(result, :suave, transaction, true = single_transaction?, conn, watchlist_names) do
     # credo:disable-for-next-line Credo.Check.Design.AliasUsage
     BlockScoutWeb.API.V2.SuaveView.extend_transaction_json_response(
@@ -1220,11 +1222,6 @@ defmodule BlockScoutWeb.API.V2.TransactionView do
   defp do_with_chain_type_fields(result, :ethereum, transaction, _single_transaction?, _conn, _watchlist_names) do
     # credo:disable-for-next-line Credo.Check.Design.AliasUsage
     BlockScoutWeb.API.V2.EthereumView.extend_transaction_json_response(result, transaction)
-  end
-
-  defp do_with_chain_type_fields(result, :zilliqa, transaction, _single_tx?, _conn, _watchlist_names) do
-    # credo:disable-for-next-line Credo.Check.Design.AliasUsage
-    BlockScoutWeb.API.V2.ZilliqaView.extend_transaction_json_response(result, transaction)
   end
 
   defp do_with_chain_type_fields(result, _chain_type, _transaction, _single_transaction?, _conn, _watchlist_names) do

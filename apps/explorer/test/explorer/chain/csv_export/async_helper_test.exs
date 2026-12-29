@@ -24,6 +24,32 @@ defmodule Explorer.Chain.CsvExport.AsyncHelperTest do
     :ok
   end
 
+  describe "async_db_timeout/0" do
+    test "returns the configured async timeout" do
+      config = Application.get_env(:explorer, Explorer.Chain.CsvExport)
+
+      Application.put_env(
+        :explorer,
+        Explorer.Chain.CsvExport,
+        Keyword.merge(config, db_timeout: 300_000, async_db_timeout: 3_600_000)
+      )
+
+      assert AsyncHelper.async_db_timeout() == 3_600_000
+    end
+
+    test "falls back to db_timeout when the async timeout is not configured" do
+      config = Application.get_env(:explorer, Explorer.Chain.CsvExport)
+
+      Application.put_env(
+        :explorer,
+        Explorer.Chain.CsvExport,
+        config |> Keyword.delete(:async_db_timeout) |> Keyword.put(:db_timeout, 300_000)
+      )
+
+      assert AsyncHelper.async_db_timeout() == 300_000
+    end
+  end
+
   describe "actualize_csv_export_request/1" do
     test "returns request as-is when file_id is nil (pending)" do
       {:ok, request} =

@@ -422,4 +422,46 @@ defmodule Explorer.Chain.Token.InstanceTest do
       assert hd(results).token_id == instance.token_id
     end
   end
+
+  describe "pages of token instances to fetch metadata for" do
+    test "instances_with_unfetched_metadata_page/2 returns only never fetched instances page by page" do
+      expected = insert_instances(metadata: nil, error: nil)
+      insert_instances(metadata: nil, error: "no uri")
+      insert_instances(metadata: %{"name" => "fetched"}, error: nil)
+
+      assert collect_instance_pages(&Instance.instances_with_unfetched_metadata_page/2) == expected
+    end
+
+    test "instances_marked_to_refetch_page/2 returns only marked instances page by page" do
+      expected = insert_instances(metadata: nil, error: ":marked_to_refetch")
+      insert_instances(metadata: nil, error: nil)
+
+      assert collect_instance_pages(&Instance.instances_marked_to_refetch_page/2) == expected
+    end
+
+    defp insert_instances(params) do
+      instances =
+        for _ <- 1..2, token = insert(:token), token_id <- 1..3 do
+          insert(
+            :token_instance,
+            [token_contract_address_hash: token.contract_address_hash, token_id: token_id] ++ params
+          )
+        end
+
+      instances
+      |> Enum.map(&{to_string(&1.token_contract_address_hash), Decimal.to_integer(Decimal.new(&1.token_id))})
+      |> Enum.sort()
+    end
+
+    defp collect_instance_pages(fetch_page, last_instance \\ nil) do
+      case fetch_page.(last_instance, 2) do
+        [] ->
+          []
+
+        page ->
+          Enum.map(page, &{to_string(&1.contract_address_hash), Decimal.to_integer(&1.token_id)}) ++
+            collect_instance_pages(fetch_page, List.last(page))
+      end
+    end
+  end
 end

@@ -66,7 +66,7 @@ defmodule Explorer.Mixfile do
     [
       {:bamboo, "~> 2.5.0"},
       {:mime, "~> 2.0"},
-      {:bcrypt_elixir, "~> 3.0"},
+      {:bcrypt_elixir, "~> 4.0"},
       # benchmark optimizations
       {:benchee, "~> 1.5.0", only: :test},
       # CSV output for benchee
@@ -75,7 +75,7 @@ defmodule Explorer.Mixfile do
       {:briefly, "~> 0.4", github: "CargoSense/briefly"},
       {:comeonin, "~> 5.3"},
       # For Absinthe to load data in batches
-      {:dataloader, "~> 2.0.0"},
+      {:dataloader, "~> 2.1.0"},
       {:decimal, "~> 3.0"},
       {:dialyxir, "~> 1.1", only: [:dev, :test], runtime: false},
       # `override: true` for `ex_machina` compatibility
@@ -87,8 +87,6 @@ defmodule Explorer.Mixfile do
       {:ex_keccak, "~> 0.7.5"},
       # Data factory for testing
       {:ex_machina, "~> 2.3", only: [:test]},
-      # ZSTD compression/decompression
-      {:ezstd, "~> 1.2"},
       {:httpoison, "~> 3.0"},
       {:junit_formatter, ">= 0.0.0", only: [:test], runtime: false},
       {:libcluster, "~> 3.5"},

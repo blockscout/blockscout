@@ -14,7 +14,7 @@ defmodule Explorer.Chain.CsvExport.AdvancedFilter do
           Enumerable.t()
   def export(full_options) do
     full_options
-    |> Keyword.put(:timeout, AsyncHelper.db_timeout())
+    |> Keyword.put_new(:timeout, AsyncHelper.db_timeout())
     |> AdvancedFilter.list()
     |> to_csv_format()
     |> Helper.dump_to_stream()

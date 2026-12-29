@@ -12,6 +12,7 @@ defmodule Indexer.Fetcher.ReplacedTransaction do
   alias Explorer.Chain.{Hash, Transaction}
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Fetcher.ReplacedTransaction.Supervisor, as: ReplacedTransactionSupervisor
+  alias Indexer.Helper, as: IndexerHelper
 
   @behaviour BufferedTask
 
@@ -89,18 +90,12 @@ defmodule Indexer.Fetcher.ReplacedTransaction do
   # so that the periodic re-scan is not limited to an arbitrary sample of all pending transactions.
   @impl BufferedTask
   def init(initial, reducer, _) do
-    {:ok, final} =
-      [:nonce, :from_address_hash, :hash]
-      |> Transaction.stream_replaced_pending_transactions(
-        initial,
-        fn transaction_fields, acc ->
-          transaction_fields
-          |> pending_entry()
-          |> reducer.(acc)
-        end
-      )
-
-    final
+    IndexerHelper.reduce_in_pages(
+      initial,
+      fn transaction_fields, acc -> transaction_fields |> pending_entry() |> reducer.(acc) end,
+      __MODULE__,
+      &Transaction.replaced_pending_transactions_page/2
+    )
   end
 
   defp entry(%{

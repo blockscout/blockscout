@@ -53,13 +53,6 @@ defmodule EthereumJSONRPC.Transaction do
                            ]
                          )
 
-    :scroll ->
-      @chain_type_fields quote(
-                           do: [
-                             queue_index: non_neg_integer()
-                           ]
-                         )
-
     :eden ->
       @chain_type_fields quote(
                            do: [
@@ -165,9 +158,6 @@ defmodule EthereumJSONRPC.Transaction do
     :optimism -> """
        * `"l1TxOrigin"` - .
        * `"l1BlockNumber"` - .
-      """
-    :scroll -> """
-       * `"queueIndex"` - An index of L1MessageTx (replaces Nonce) in Scroll rollup.
       """
     :suave -> """
        * `"executionNode"` - `t:EthereumJSONRPC.address/0` of execution node (used by Suave).
@@ -587,7 +577,8 @@ defmodule EthereumJSONRPC.Transaction do
 
   # OP Stack post-exec transactions only carry post-execution metadata. Add compatibility values
   # for fields required by the standard transaction parser while retaining the block context
-  # supplied by the execution client.
+  # supplied by the execution client. The `nonce`, `r`, `s` and `v` placeholders are hidden when the
+  # transaction is rendered.
   @spec optimism_compatibility_fields(%{String.t() => any()}) :: %{String.t() => any()}
   defp optimism_compatibility_fields(%{"type" => @post_exec_tx_type} = elixir) do
     Enum.reduce(
@@ -675,11 +666,6 @@ defmodule EthereumJSONRPC.Transaction do
           {"l1TxOrigin", :l1_transaction_origin},
           {"l1BlockNumber", :l1_block_number},
           {"blobVersionedHashes", :blob_versioned_hashes}
-        ])
-
-      :scroll ->
-        put_if_present(params, elixir, [
-          {"queueIndex", :queue_index}
         ])
 
       :suave ->
@@ -855,7 +841,7 @@ defmodule EthereumJSONRPC.Transaction do
     do: {"input", value}
 
   defp entry_to_elixir({key, quantity})
-       when key in ~w(gas gasPrice nonce r s standardV v value type maxPriorityFeePerGas maxFeePerGas maxFeePerBlobGas queueIndex) and
+       when key in ~w(gas gasPrice nonce r s standardV v value type maxPriorityFeePerGas maxFeePerGas maxFeePerBlobGas) and
               quantity != nil do
     {key, quantity_to_integer(quantity)}
   end

@@ -82,12 +82,16 @@ for migrator <- [
       Explorer.Migrator.SanitizeEmptyContractCodeAddresses,
       Explorer.Migrator.BackfillMetadataURL,
       Explorer.Migrator.SanitizeErc1155TokenBalancesWithoutTokenIds,
+      Explorer.Migrator.SanitizeErc721TokenInstanceOwners,
+      Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds,
       Explorer.Migrator.SanitizeEip7708TokenTransfers,
       Explorer.Migrator.SanitizeErc404Tokens,
+      Explorer.Migrator.BackfillERC8167ProxyImplementations,
       Explorer.Migrator.MergeAdjacentMissingBlockRanges,
       Explorer.Migrator.UnescapeQuotesInTokens,
       Explorer.Migrator.UnescapeAmpersandsInTokens,
       Explorer.Migrator.SanitizeDuplicateSmartContractAdditionalSources,
+      Explorer.Migrator.SanitizeSourcifyConstructorArguments,
       Explorer.Migrator.ReindexBlocksWithUncatalogedTokenTransfers,
       Explorer.Migrator.ReindexBlocksWithStaleInternalTransactions,
       Explorer.Migrator.DeleteZeroValueInternalTransactions,
@@ -170,7 +174,8 @@ for migrator <- [
       Explorer.Migrator.HeavyDbIndexOperation.RemoveArbitrumBatchL2BlocksConfirmationId,
       Explorer.Migrator.HeavyDbIndexOperation.VacuumTokenTransfersAfterEip7708Sanitizing,
       Explorer.Migrator.HeavyDbIndexOperation.ReindexTokenTransfersTokenContractAddressHashBlockNumberDescLogIndexDescIndex,
-      Explorer.Migrator.HeavyDbIndexOperation.ReindexTokenTransfersTokenContractAddressHashTokenIdsIndex
+      Explorer.Migrator.HeavyDbIndexOperation.ReindexTokenTransfersTokenContractAddressHashTokenIdsIndex,
+      Explorer.Migrator.HeavyDbIndexOperation.RemoveLogsObsoleteColumns
     ] do
   config :explorer, migrator, enabled: false
 end

@@ -26,9 +26,6 @@ defmodule Explorer.Chain.Block.Schema do
   alias Explorer.Chain.Block.{Reward, SecondDegreeRelation}
   alias Explorer.Chain.Celo.Epoch, as: CeloEpoch
   alias Explorer.Chain.Optimism.TransactionBatch, as: OptimismTransactionBatch
-  alias Explorer.Chain.Zilliqa.AggregateQuorumCertificate, as: ZilliqaAggregateQuorumCertificate
-  alias Explorer.Chain.Zilliqa.QuorumCertificate, as: ZilliqaQuorumCertificate
-  alias Explorer.Chain.Zilliqa.Zrc2.TokenTransfer, as: Zrc2TokenTransfer
   alias Explorer.Chain.ZkSync.BatchBlock, as: ZkSyncBatchBlock
 
   @chain_type_fields (case @chain_type do
@@ -101,29 +98,6 @@ defmodule Explorer.Chain.Block.Schema do
                               # controller reads it from `Explorer.Chain.Arbitrum.RollupBlockConfirmation`
                               # after the main query.
                               field(:arbitrum_confirmation_transaction, :any, virtual: true)
-                            end,
-                            2
-                          )
-
-                        :zilliqa ->
-                          elem(
-                            quote do
-                              field(:zilliqa_view, :integer)
-
-                              has_one(:zilliqa_quorum_certificate, ZilliqaQuorumCertificate,
-                                foreign_key: :block_hash,
-                                references: :hash
-                              )
-
-                              has_one(:zilliqa_aggregate_quorum_certificate, ZilliqaAggregateQuorumCertificate,
-                                foreign_key: :block_hash,
-                                references: :hash
-                              )
-
-                              has_many(:zilliqa_zrc2_token_transfers, Zrc2TokenTransfer,
-                                foreign_key: :block_hash,
-                                references: :hash
-                              )
                             end,
                             2
                           )
@@ -260,9 +234,6 @@ defmodule Explorer.Chain.Block do
 
                                 :arbitrum ->
                                   ~w(send_count send_root l1_block_number)a
-
-                                :zilliqa ->
-                                  ~w(zilliqa_view)a
 
                                 _ ->
                                   ~w()a
@@ -1213,13 +1184,32 @@ defmodule Explorer.Chain.Block do
   end
 
   @doc """
-  Calls `reducer` on a stream of `t:Explorer.Chain.Block.t/0` without `t:Explorer.Chain.Block.Reward.t/0`.
+  Returns a page of numbers of the consensus blocks without `t:Explorer.Chain.Block.Reward.t/0`, the latest blocks
+  first.
+
+  ## Parameters
+  - `last_page_number`: The last number of the previous page, `nil` for the first page.
+  - `limit`: The maximum size of the page.
+  - `last_block_number`: When given, blocks with a greater number are not included.
   """
-  def stream_blocks_without_rewards(initial, reducer, limited? \\ false) when is_function(reducer, 2) do
+  @spec block_numbers_without_rewards_page(block_number() | nil, pos_integer(), block_number() | nil) :: [
+          block_number()
+        ]
+  def block_numbers_without_rewards_page(last_page_number, limit, last_block_number \\ nil) do
     blocks_without_reward_query()
-    |> Chain.add_fetcher_limit(limited?)
-    |> Repo.stream_reduce(initial, reducer)
+    |> where_number_at_most(last_block_number)
+    |> where_number_less_than(last_page_number)
+    |> order_by([b], desc: b.number)
+    |> limit(^limit)
+    |> select([b], b.number)
+    |> Repo.all(timeout: :infinity)
   end
+
+  defp where_number_less_than(query, nil), do: query
+  defp where_number_less_than(query, number), do: where(query, [b], b.number < ^number)
+
+  defp where_number_at_most(query, nil), do: query
+  defp where_number_at_most(query, number), do: where(query, [b], b.number <= ^number)
 
   @doc """
   Returns a stream of all blocks that are marked as unfetched in `t:Explorer.Chain.Block.SecondDegreeRelation.t/0`.

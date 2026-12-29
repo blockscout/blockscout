@@ -47,19 +47,6 @@ defmodule Explorer.Chain.Import.Stage.ChainTypeSpecific do
       Runner.Arbitrum.BatchToDaBlobs,
       Runner.Arbitrum.RollupBlockConfirmations
     ],
-    scroll: [
-      Runner.Scroll.BatchBundles,
-      Runner.Scroll.Batches,
-      Runner.Scroll.BridgeOperations,
-      Runner.Scroll.L1FeeParams
-    ],
-    zilliqa: [
-      Runner.Zilliqa.AggregateQuorumCertificates,
-      Runner.Zilliqa.NestedQuorumCertificates,
-      Runner.Zilliqa.QuorumCertificates,
-      Runner.Zilliqa.Zrc2.TokenAdapters,
-      Runner.Zilliqa.Zrc2.TokenTransfers
-    ],
     stability: [
       Runner.Stability.Validators
     ]

@@ -12,10 +12,11 @@ defmodule Explorer.Chain.Import.Runner.Logs do
   alias Ecto.{Changeset, Multi, Repo}
   alias Explorer.Chain.{Import, Log}
   alias Explorer.Chain.Import.Runner.Helper
+  alias Explorer.Chain.Import.WriteLock
   alias Explorer.Prometheus.Instrumenter
-  alias Explorer.Utility.{AddressIdToAddressHash, LogFirstTopic, LogHelper}
+  alias Explorer.Utility.{AddressIdToAddressHash, DeferredImportQueue, LogFirstTopic}
 
-  import Ecto.Query, only: [from: 2]
+  import Ecto.Query, only: [dynamic: 1, dynamic: 2, from: 2]
 
   @behaviour Import.Runner
 
@@ -49,13 +50,7 @@ defmodule Explorer.Chain.Import.Runner.Logs do
 
     Multi.run(multi, :logs, fn repo, _ ->
       Instrumenter.block_import_stage_runner(
-        fn ->
-          # logs of a block that lost consensus after its import must not be inserted, see the helper docs
-          consensus_changes_list =
-            Helper.reject_changes_of_non_consensus_blocks(repo, changes_list, insert_options, "logs")
-
-          insert(repo, consensus_changes_list, insert_options)
-        end,
+        fn -> run_insert(repo, changes_list, insert_options) end,
         :block_referencing,
         :logs,
         :logs
@@ -94,6 +89,35 @@ defmodule Explorer.Chain.Import.Runner.Logs do
   @impl Import.Runner
   def timeout, do: @timeout
 
+  defp run_insert(_repo, [], _insert_options), do: {:ok, []}
+
+  # `blocks` are locked before `logs`, as in the migrations which lock both
+  # tables (e.g. `RemoveLogsObsoleteColumns`): the opposite order deadlocks with
+  # them. While `logs` is locked by a conflicting lock (e.g. `VACUUM FULL`), the
+  # heights are queued instead of inserting their logs, see
+  # `Explorer.Utility.DeferredImportQueue`.
+  defp run_insert(repo, changes_list, %{timestamps: timestamps} = insert_options) do
+    # logs of a block that lost consensus after its import must not be inserted, see the helper docs
+    consensus_changes_list =
+      Helper.reject_changes_of_non_consensus_blocks(repo, changes_list, insert_options, "logs")
+
+    case WriteLock.acquire(repo, Log) do
+      :ok ->
+        # `block_hash` is a virtual field of `Log`, so it is dropped after the check
+        insert(repo, Enum.map(consensus_changes_list, &Map.delete(&1, :block_hash)), insert_options)
+
+      :locked ->
+        block_numbers =
+          consensus_changes_list
+          |> Enum.map(&Map.get(&1, :block_number))
+          |> Enum.reject(&is_nil/1)
+          |> Enum.uniq()
+
+        :ok = DeferredImportQueue.enqueue(repo, :logs, block_numbers, timestamps)
+        {:ok, []}
+    end
+  end
+
   @spec insert(Repo.t(), [map()], %{
           optional(:on_conflict) => Import.Runner.on_conflict(),
           required(:timeout) => timeout,
@@ -108,30 +132,16 @@ defmodule Explorer.Chain.Import.Runner.Logs do
     {ordered_changes_list, conflict_target} =
       case chain_identity() do
         {:optimism, :celo} ->
-          if LogHelper.primary_key_updated?() do
-            {
-              Enum.sort_by(changes_list, &{&1.block_number, &1.index}),
-              [:index, :block_number]
-            }
-          else
-            {
-              Enum.sort_by(changes_list, &{&1.block_number, &1.index}),
-              [:index, :block_hash]
-            }
-          end
+          {
+            Enum.sort_by(changes_list, &{&1.block_number, &1.index}),
+            [:index, :block_number]
+          }
 
         _ ->
-          if LogHelper.primary_key_updated?() do
-            {
-              Enum.sort_by(changes_list, &{&1.block_number, &1.transaction_index, &1.index}),
-              [:transaction_index, :index, :block_number]
-            }
-          else
-            {
-              Enum.sort_by(changes_list, &{&1.block_number, &1.transaction_index, &1.index}),
-              [:transaction_hash, :index, :block_hash]
-            }
-          end
+          {
+            Enum.sort_by(changes_list, &{&1.block_number, &1.transaction_index, &1.index}),
+            [:transaction_index, :index, :block_number]
+          }
       end
 
     {:ok, _} =
@@ -148,130 +158,58 @@ defmodule Explorer.Chain.Import.Runner.Logs do
   end
 
   defp default_on_conflict do
-    case chain_identity() do
-      {:optimism, :celo} ->
-        if LogHelper.primary_key_updated?() do
-          from(
-            log in Log,
-            update: [
-              set: [
-                address_id: fragment("EXCLUDED.address_id"),
-                compressed_data: fragment("EXCLUDED.compressed_data"),
-                first_topic_id: fragment("EXCLUDED.first_topic_id"),
-                second_topic: fragment("EXCLUDED.second_topic"),
-                third_topic: fragment("EXCLUDED.third_topic"),
-                fourth_topic: fragment("EXCLUDED.fourth_topic"),
-                # Don't update `index` as it is part of the composite primary key and used for the conflict target
-                transaction_index: fragment("EXCLUDED.transaction_index"),
-                inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", log.inserted_at),
-                updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", log.updated_at)
-              ]
-            ],
-            where:
-              fragment(
-                "(EXCLUDED.address_id, EXCLUDED.compressed_data, EXCLUDED.first_topic_id, EXCLUDED.second_topic, EXCLUDED.third_topic, EXCLUDED.fourth_topic, EXCLUDED.transaction_index) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?)",
-                log.address_id,
-                log.compressed_data,
-                log.first_topic_id,
-                log.second_topic,
-                log.third_topic,
-                log.fourth_topic,
-                log.transaction_index
-              )
-          )
-        else
-          from(
-            log in Log,
-            update: [
-              set: [
-                address_id: fragment("EXCLUDED.address_id"),
-                compressed_data: fragment("EXCLUDED.compressed_data"),
-                first_topic_id: fragment("EXCLUDED.first_topic_id"),
-                second_topic: fragment("EXCLUDED.second_topic"),
-                third_topic: fragment("EXCLUDED.third_topic"),
-                fourth_topic: fragment("EXCLUDED.fourth_topic"),
-                # Don't update `index` as it is part of the composite primary key and used for the conflict target
-                transaction_hash: fragment("EXCLUDED.transaction_hash"),
-                inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", log.inserted_at),
-                updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", log.updated_at)
-              ]
-            ],
-            where:
-              fragment(
-                "(EXCLUDED.address_id, EXCLUDED.compressed_data, EXCLUDED.first_topic_id, EXCLUDED.second_topic, EXCLUDED.third_topic, EXCLUDED.fourth_topic, EXCLUDED.transaction_hash) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?)",
-                log.address_id,
-                log.compressed_data,
-                log.first_topic_id,
-                log.second_topic,
-                log.third_topic,
-                log.fourth_topic,
-                log.transaction_hash
-              )
-          )
-        end
+    base_fields = [
+      # Don't update `block_number` and `index` as they are part of the composite primary key and used for the conflict target
+      address_id: dynamic(fragment("EXCLUDED.address_id")),
+      compressed_data: dynamic(fragment("EXCLUDED.compressed_data")),
+      first_topic_id: dynamic(fragment("EXCLUDED.first_topic_id")),
+      second_topic: dynamic(fragment("EXCLUDED.second_topic")),
+      third_topic: dynamic(fragment("EXCLUDED.third_topic")),
+      fourth_topic: dynamic(fragment("EXCLUDED.fourth_topic")),
+      inserted_at: dynamic([log], fragment("LEAST(?, EXCLUDED.inserted_at)", log.inserted_at)),
+      updated_at: dynamic([log], fragment("GREATEST(?, EXCLUDED.updated_at)", log.updated_at))
+    ]
 
-      _ ->
-        if LogHelper.primary_key_updated?() do
-          from(
-            log in Log,
-            update: [
-              set: [
-                address_id: fragment("EXCLUDED.address_id"),
-                compressed_data: fragment("EXCLUDED.compressed_data"),
-                first_topic_id: fragment("EXCLUDED.first_topic_id"),
-                second_topic: fragment("EXCLUDED.second_topic"),
-                third_topic: fragment("EXCLUDED.third_topic"),
-                fourth_topic: fragment("EXCLUDED.fourth_topic"),
-                # Don't update `index` as it is part of the composite primary key and used for the conflict target
-                # Don't update `transaction_index` as it is part of the composite primary key and used for the conflict target
-                inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", log.inserted_at),
-                updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", log.updated_at)
-              ]
-            ],
-            where:
-              fragment(
-                "(EXCLUDED.address_id, EXCLUDED.compressed_data, EXCLUDED.first_topic_id, EXCLUDED.second_topic, EXCLUDED.third_topic, EXCLUDED.fourth_topic) IS DISTINCT FROM (?, ?, ?, ?, ?, ?)",
-                log.address_id,
-                log.compressed_data,
-                log.first_topic_id,
-                log.second_topic,
-                log.third_topic,
-                log.fourth_topic
-              )
-          )
-        else
-          from(
-            log in Log,
-            update: [
-              set: [
-                address_id: fragment("EXCLUDED.address_id"),
-                compressed_data: fragment("EXCLUDED.compressed_data"),
-                first_topic_id: fragment("EXCLUDED.first_topic_id"),
-                second_topic: fragment("EXCLUDED.second_topic"),
-                third_topic: fragment("EXCLUDED.third_topic"),
-                fourth_topic: fragment("EXCLUDED.fourth_topic"),
-                # Don't update `index` as it is part of the composite primary key and used for the conflict target
-                # `transaction_index` is not a part of the conflict target yet, so it has to be updated in order to
-                # backfill the rows inserted before the `transaction_index` column was introduced. Otherwise such rows
-                # violate the `logs_transaction_index_not_null` constraint on update.
-                transaction_index: fragment("EXCLUDED.transaction_index"),
-                inserted_at: fragment("LEAST(?, EXCLUDED.inserted_at)", log.inserted_at),
-                updated_at: fragment("GREATEST(?, EXCLUDED.updated_at)", log.updated_at)
-              ]
-            ],
-            where:
-              fragment(
-                "(EXCLUDED.address_id, EXCLUDED.compressed_data, EXCLUDED.first_topic_id, EXCLUDED.second_topic, EXCLUDED.third_topic, EXCLUDED.fourth_topic, EXCLUDED.transaction_index) IS DISTINCT FROM (?, ?, ?, ?, ?, ?, ?)",
-                log.address_id,
-                log.compressed_data,
-                log.first_topic_id,
-                log.second_topic,
-                log.third_topic,
-                log.fourth_topic,
-                log.transaction_index
-              )
-          )
-        end
-    end
+    base_condition =
+      dynamic(
+        [log],
+        fragment(
+          "(EXCLUDED.address_id, EXCLUDED.compressed_data, EXCLUDED.first_topic_id, EXCLUDED.second_topic, EXCLUDED.third_topic, EXCLUDED.fourth_topic) IS DISTINCT FROM (?, ?, ?, ?, ?, ?)",
+          log.address_id,
+          log.compressed_data,
+          log.first_topic_id,
+          log.second_topic,
+          log.third_topic,
+          log.fourth_topic
+        )
+      )
+
+    {fields, condition} =
+      case on_conflict_chain_identity_extension(chain_identity()) do
+        {extension_fields, extension_condition} ->
+          {base_fields ++ extension_fields, dynamic(^base_condition or ^extension_condition)}
+
+        nil ->
+          {base_fields, base_condition}
+      end
+
+    from(
+      log in Log,
+      update: ^[set: fields],
+      where: ^condition
+    )
   end
+
+  # On Celo `transaction_index` is not a part of the conflict target (see `insert/3`), so it is
+  # updated there. On the other chains it is, and it must not be updated.
+  defp on_conflict_chain_identity_extension({:optimism, :celo}) do
+    {
+      [
+        transaction_index: dynamic(fragment("EXCLUDED.transaction_index"))
+      ],
+      dynamic([log], fragment("EXCLUDED.transaction_index IS DISTINCT FROM ?", log.transaction_index))
+    }
+  end
+
+  defp on_conflict_chain_identity_extension(_), do: nil
 end

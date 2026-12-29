@@ -102,14 +102,16 @@ defmodule Explorer.Chain.Arbitrum.Reader.Indexer.Settlement do
 
   @doc """
     Gets the rollup block number by the hash of the block. The lookup reads the
-    indexed blocks. The function returns `nil` if the block is not indexed yet.
+    indexed blocks of the rollup chain. It does not read a block that a
+    reorganization of the chain replaced. The function returns `nil` if the block
+    is not indexed yet.
 
     ## Parameters
     - `block_hash`: The hash of a rollup block.
 
     ## Returns
     - the number of the rollup block corresponding to the given hash or `nil` if the
-      block is not indexed yet.
+      block is not indexed yet, or if another block replaced it.
   """
   @spec rollup_block_hash_to_num(binary()) :: FullBlock.block_number() | nil
   def rollup_block_hash_to_num(block_hash) when is_binary(block_hash) do
@@ -117,7 +119,7 @@ defmodule Explorer.Chain.Arbitrum.Reader.Indexer.Settlement do
       from(
         fb in FullBlock,
         select: fb.number,
-        where: fb.hash == ^block_hash
+        where: fb.hash == ^block_hash and fb.consensus == true
       )
 
     query

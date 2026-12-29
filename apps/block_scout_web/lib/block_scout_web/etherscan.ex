@@ -18,9 +18,6 @@ defmodule BlockScoutWeb.Etherscan do
                                 "L1FeeScalar" => "0.684"
                               }
 
-                            :scroll ->
-                              %{"L1FeesPaid" => "83741055139"}
-
                             _ ->
                               %{}
                           end)
@@ -723,9 +720,6 @@ defmodule BlockScoutWeb.Etherscan do
                               example: ~s("0.684")
                             }
                           }
-
-                        :scroll ->
-                          %{L1FeesPaid: l1_fees_paid_type}
 
                         _ ->
                           %{}

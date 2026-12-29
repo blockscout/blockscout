@@ -19,7 +19,6 @@ defmodule Explorer.Chain.Transaction.Schema do
     Data,
     Hash,
     InternalTransaction,
-    Log,
     PendingTransactionOperation,
     SignedAuthorization,
     TokenTransfer,
@@ -53,15 +52,6 @@ defmodule Explorer.Chain.Transaction.Schema do
                               field(:operator_fee_scalar, :decimal)
                               field(:operator_fee_constant, :decimal)
                               field(:da_footprint_gas_scalar, :decimal)
-                            end,
-                            2
-                          )
-
-                        :scroll ->
-                          elem(
-                            quote do
-                              field(:l1_fee, Wei)
-                              field(:queue_index, :integer)
                             end,
                             2
                           )
@@ -172,18 +162,6 @@ defmodule Explorer.Chain.Transaction.Schema do
                             2
                           )
 
-                        :zilliqa ->
-                          alias Explorer.Chain.Zilliqa.Zrc2.TokenTransfer, as: Zrc2TokenTransfer
-
-                          quote do
-                            [
-                              has_many(:zilliqa_zrc2_token_transfers, Zrc2TokenTransfer,
-                                foreign_key: :transaction_hash,
-                                references: :hash
-                              )
-                            ]
-                          end
-
                         _ ->
                           []
                       end)
@@ -270,8 +248,6 @@ defmodule Explorer.Chain.Transaction.Schema do
           type: Hash.Address
         )
 
-        has_many(:logs, Log, foreign_key: :transaction_hash, references: :hash)
-
         has_many(:token_transfers, TokenTransfer, foreign_key: :transaction_hash, references: :hash)
 
         belongs_to(
@@ -352,8 +328,6 @@ defmodule Explorer.Chain.Transaction do
 
   alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
 
-  alias Explorer.Chain.Zilliqa.Helper, as: ZilliqaHelper
-
   alias Explorer.SmartContract.SigProviderInterface
 
   @optional_attrs ~w(max_priority_fee_per_gas max_fee_per_gas block_hash block_number
@@ -365,9 +339,6 @@ defmodule Explorer.Chain.Transaction do
   @chain_type_optional_attrs (case @chain_type do
                                 :optimism ->
                                   ~w(l1_fee l1_fee_scalar l1_gas_price l1_gas_used l1_transaction_origin l1_block_number operator_fee_scalar operator_fee_constant da_footprint_gas_scalar)a
-
-                                :scroll ->
-                                  ~w(l1_fee queue_index)a
 
                                 :eden ->
                                   ~w(fee_payer_address_hash calls)a
@@ -498,7 +469,6 @@ defmodule Explorer.Chain.Transaction do
      | `:error` | Don't Care                       | Non-Empty  | Don't Care      | When `internal_transactions` are indexed. | Fetched                 | A contract call that failed.                                                                        |
      | `nil`    | Don't Care                       | Don't Care | Don't Care      | When `internal_transactions` are indexed. | Depends                 | A pending post-Byzantium transaction will only know its status from receipt.                        |
      | `nil`    | Don't Care                       | Don't Care | Don't Care      | When `internal_transactions` are indexed. | Fetched                 | A pre-Byzantium transaction requires internal transactions to determine status.                     |
-   * `logs` - events that occurred while mining the `transaction`.
    * `nonce` - the number of transaction made by the sender prior to this one
    * `r` - the R field of the signature. The (r, s) is the normal output of an ECDSA signature, where r is computed as
        the X coordinate of a point R, modulo the curve order n.
@@ -1550,6 +1520,40 @@ defmodule Explorer.Chain.Transaction do
     |> Repo.stream_reduce(initial, reducer)
   end
 
+  @op_stack_post_exec_type 0x7D
+
+  @doc """
+  Returns true if the transaction is an OP Stack post-exec transaction.
+
+  Such transactions have no recipient, but they are not executed and never create a contract. They also have no
+  nonce and no signature: the zeros stored in the database for these fields are placeholders and should not be
+  exposed.
+  """
+  @spec op_stack_post_exec_transaction?(__MODULE__.t()) :: boolean()
+  def op_stack_post_exec_transaction?(%__MODULE__{type: type}) do
+    type == @op_stack_post_exec_type and Application.get_env(:explorer, :chain_type) == :optimism
+  end
+
+  @doc """
+  Builds a dynamic condition matching contract creation transactions.
+
+  The transaction must be the first binding of the query. OP Stack post-exec transactions are excluded, see
+  `op_stack_post_exec_transaction?/1`.
+  """
+  @spec contract_creation_dynamic() :: Ecto.Query.dynamic_expr()
+  def contract_creation_dynamic do
+    if Application.get_env(:explorer, :chain_type) == :optimism do
+      # `type` is nullable, so a plain `!=` would drop transactions without a type
+      dynamic(
+        [transaction],
+        is_nil(transaction.to_address_hash) and
+          (is_nil(transaction.type) or transaction.type != @op_stack_post_exec_type)
+      )
+    else
+      dynamic([transaction], is_nil(transaction.to_address_hash))
+    end
+  end
+
   @doc """
   Returns true if the transaction is a Rootstock REMASC transaction.
   """
@@ -2383,16 +2387,28 @@ defmodule Explorer.Chain.Transaction do
   """
   @spec where_transactions_to_from(Hash.Address.t()) :: any()
   def where_transactions_to_from(address_hash) do
+    if only_incoming_transactions?(address_hash) do
+      dynamic([transaction], transaction.to_address_hash == ^address_hash)
+    else
+      dynamic(
+        [transaction],
+        transaction.from_address_hash == ^address_hash or transaction.to_address_hash == ^address_hash
+      )
+    end
+  end
+
+  @doc """
+  Checks whether only incoming transactions are expected for the address, i.e. it is a smart contract.
+  EOAs with code (EIP-7702) are treated as regular EOAs.
+  """
+  @spec only_incoming_transactions?(Hash.Address.t()) :: boolean()
+  def only_incoming_transactions?(address_hash) do
     with {:ok, address} <- Chain.hash_to_address(address_hash),
          true <- Address.smart_contract?(address),
          false <- Address.eoa_with_code?(address) do
-      dynamic([transaction], transaction.to_address_hash == ^address_hash)
+      true
     else
-      _ ->
-        dynamic(
-          [transaction],
-          transaction.from_address_hash == ^address_hash or transaction.to_address_hash == ^address_hash
-        )
+      _ -> false
     end
   end
 
@@ -2525,7 +2541,6 @@ defmodule Explorer.Chain.Transaction do
   def filter_non_traceable_transactions(transactions) do
     case Application.get_env(:explorer, :chain_type) do
       :zetachain -> Enum.reject(transactions, &(Map.get(&1, :type) == @zetachain_non_traceable_type))
-      :zilliqa -> Enum.reject(transactions, &ZilliqaHelper.scilla_transaction?(Map.get(&1, :type)))
       _ -> transactions
     end
   end
@@ -2977,7 +2992,7 @@ defmodule Explorer.Chain.Transaction do
   defp apply_filter_by_type_to_transactions_inner(dynamic_query, _, query), do: {dynamic_query, query}
 
   defp filter_contract_creation_dynamic(dynamic) do
-    dynamic([transaction], ^dynamic or is_nil(transaction.to_address_hash))
+    dynamic([transaction], ^dynamic or ^contract_creation_dynamic())
   end
 
   defp filter_transaction_dynamic(dynamic) do
@@ -3152,26 +3167,33 @@ defmodule Explorer.Chain.Transaction do
   end
 
   @doc """
-  Streams pending transactions that have already been replaced, i.e. pending transactions for which a mined
+  Returns a page of pending transactions that have already been replaced, i.e. pending transactions for which a mined
   transaction with the same `from_address_hash` and `nonce` exists, but which have not been marked as
   `dropped/replaced` yet.
 
-  Unlike `stream_pending_transactions/4` the result is not limited by the fetcher init limit: the result set only
-  contains transactions that need to be updated, so it stays small.
-  """
-  @spec stream_replaced_pending_transactions(
-          fields :: [:block_hash | :from_address_hash | :hash | :nonce],
-          initial :: accumulator,
-          reducer :: (entry :: term(), accumulator -> accumulator)
-        ) :: {:ok, accumulator}
-        when accumulator: term()
-  def stream_replaced_pending_transactions(fields, initial, reducer) when is_function(reducer, 2) do
-    query =
-      __MODULE__
-      |> replaced_pending_transactions_query()
-      |> select(^fields)
+  The transactions are ordered by `{inserted_at, hash}`, the columns of the `pending_txs_index` partial index.
 
-    Repo.stream_reduce(query, initial, reducer)
+  ## Parameters
+  - `last_transaction`: The last entry of the previous page, `nil` for the first page.
+  - `limit`: The maximum size of the page.
+  """
+  @spec replaced_pending_transactions_page(replaced_transaction | nil, pos_integer()) :: [replaced_transaction]
+        when replaced_transaction: %{
+               hash: Hash.Full.t(),
+               nonce: non_neg_integer(),
+               from_address_hash: Hash.Address.t(),
+               inserted_at: DateTime.t()
+             }
+  def replaced_pending_transactions_page(last_transaction, limit) do
+    last_key = last_transaction && {last_transaction.inserted_at, last_transaction.hash}
+
+    __MODULE__
+    |> replaced_pending_transactions_query()
+    |> where_after_pending_key(last_key)
+    |> order_by([transaction], asc: transaction.inserted_at, asc: transaction.hash)
+    |> limit(^limit)
+    |> select([transaction], map(transaction, [:hash, :nonce, :from_address_hash, :inserted_at]))
+    |> Repo.all(timeout: :infinity)
   end
 
   @doc """

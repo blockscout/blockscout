@@ -3,8 +3,8 @@ defmodule Explorer.Chain.CsvExport.Worker do
   @moduledoc """
   Oban worker for asynchronous CSV export jobs.
 
-  Processes export requests in the background when the requested period exceeds
-  the async threshold, streaming results to a temp file and uploading to storage.
+  Processes export requests queued by the API when asynchronous CSV export is
+  enabled, streaming results to a temp file and uploading them to storage.
   """
   use Oban.Worker, queue: :csv_export, max_attempts: 1
 
@@ -28,6 +28,7 @@ defmodule Explorer.Chain.CsvExport.Worker do
       advanced_filters_params
       |> Base.decode64!()
       |> :erlang.binary_to_term([:safe])
+      |> Keyword.put(:timeout, AsyncHelper.async_db_timeout())
       |> AdvancedFilter.export()
       |> AsyncHelper.stream_to_temp_file(request_id)
       |> AsyncHelper.upload_file(filename, request_id)

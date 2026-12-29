@@ -213,6 +213,7 @@ defmodule Explorer.Application do
         configure_mode_dependent_process(Explorer.Migrator.SanitizeIncorrectWETHTokenTransfers, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.SanitizeEip7708TokenTransfers, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.SanitizeErc404Tokens, :indexer),
+        configure_mode_dependent_process(Explorer.Migrator.BackfillERC8167ProxyImplementations, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.TransactionBlockConsensus, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.TokenTransferBlockConsensus, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.RestoreOmittedWETHTransfers, :indexer),
@@ -223,6 +224,11 @@ defmodule Explorer.Application do
         configure_mode_dependent_process(Explorer.Migrator.CeloAccounts, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.CeloAggregatedElectionRewards, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.SanitizeErc1155TokenBalancesWithoutTokenIds, :indexer),
+        configure_mode_dependent_process(Explorer.Migrator.SanitizeErc721TokenInstanceOwners, :indexer),
+        configure_mode_dependent_process(
+          Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds,
+          :indexer
+        ),
         configure_mode_dependent_process(Explorer.Migrator.TransactionHasTokenTransfers, :indexer),
         Explorer.Migrator.BackfillMultichainSearchDB
         |> configure_mode_dependent_process(:indexer)
@@ -241,7 +247,6 @@ defmodule Explorer.Application do
         Explorer.Chain.Cache.LatestL1BlockNumber
         |> configure_chain_type_dependent_process([
           :optimism,
-          :scroll,
           :shibarium
         ])
         |> only_in_mode(:indexer),
@@ -263,6 +268,7 @@ defmodule Explorer.Application do
         configure_mode_dependent_process(Explorer.Migrator.ReindexBlocksWithUncatalogedTokenTransfers, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.ReindexBlocksWithStaleInternalTransactions, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.SanitizeDuplicateSmartContractAdditionalSources, :indexer),
+        configure_mode_dependent_process(Explorer.Migrator.SanitizeSourcifyConstructorArguments, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.DeleteZeroValueInternalTransactions, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.EmptyInternalTransactionsData, :indexer),
         configure_mode_dependent_process(Explorer.Migrator.FillInternalTransactionsAddressIds, :indexer),
@@ -552,6 +558,10 @@ defmodule Explorer.Application do
           :indexer
         ),
         configure_mode_dependent_process(
+          Explorer.Migrator.HeavyDbIndexOperation.RemoveLogsObsoleteColumns,
+          :indexer
+        ),
+        configure_mode_dependent_process(
           Explorer.Migrator.HeavyDbIndexOperation.CreateAddressCurrentTokenBalancesTokenHoldersIndex,
           :indexer
         ),
@@ -605,12 +615,10 @@ defmodule Explorer.Application do
         Explorer.Repo.Optimism,
         Explorer.Repo.PolygonEdge,
         Explorer.Repo.RSK,
-        Explorer.Repo.Scroll,
         Explorer.Repo.Shibarium,
         Explorer.Repo.ShrunkInternalTransactions,
         Explorer.Repo.Stability,
         Explorer.Repo.Suave,
-        Explorer.Repo.Zilliqa,
         Explorer.Repo.ZkSync
       ]
     else

@@ -94,6 +94,10 @@ defmodule Explorer.Chain.Import.Runner.Tokens do
       |> Map.put_new(:timeout, @timeout)
       |> Map.put(:timestamps, timestamps)
 
+    # Bind only what the Multi closures need: `options` carries every runner's raw params,
+    # and capturing it copies all of them into each import task.
+    fields_to_update = options[option_key()][:fields_to_update] || @default_fields_to_replace
+
     multi
     |> Multi.run(:filter_token_params, fn repo, _ ->
       Instrumenter.block_import_stage_runner(
@@ -101,7 +105,7 @@ defmodule Explorer.Chain.Import.Runner.Tokens do
           filter_token_params(
             repo,
             changes_list,
-            options[option_key()][:fields_to_update] || @default_fields_to_replace
+            fields_to_update
           )
         end,
         :block_referencing,

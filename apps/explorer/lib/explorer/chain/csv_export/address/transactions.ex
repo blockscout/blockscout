@@ -4,8 +4,10 @@ defmodule Explorer.Chain.CsvExport.Address.Transactions do
   Exports transactions to a csv file.
   """
 
+  alias Explorer.Chain
   alias Explorer.Chain.{Address, DenormalizationHelper, Hash, Transaction, Wei}
   alias Explorer.Chain.CsvExport.{AsyncHelper, Helper}
+  alias Explorer.Helper, as: ExplorerHelper
   alias Explorer.Market
   alias Explorer.Market.MarketHistory
 
@@ -29,7 +31,7 @@ defmodule Explorer.Chain.CsvExport.Address.Transactions do
   # sobelow_skip ["DOS.StringToAtom"]
   def fetch_transactions(address_hash, from_block, to_block, filter_type, filter_value, paging_options) do
     options =
-      [necessity_by_association: %{[to_address: :smart_contract] => :optional}]
+      []
       |> DenormalizationHelper.extend_block_necessity(:required)
       |> Keyword.put(:paging_options, paging_options)
       |> Keyword.put(:from_block, from_block)
@@ -40,7 +42,15 @@ defmodule Explorer.Chain.CsvExport.Address.Transactions do
             else: &1
           )).()
 
-    Transaction.address_to_transactions_without_rewards(address_hash, options)
+    # `address_to_transactions_without_rewards/2` runs a separate query of up to
+    # `page_size` rows per address role, so contracts are preloaded only for the
+    # transactions left after the results are merged and truncated.
+    address_hash
+    |> Transaction.address_to_transactions_without_rewards(options)
+    |> Chain.select_repo(options).preload(
+      [to_address: :smart_contract],
+      ExplorerHelper.maybe_timeout(options[:timeout])
+    )
   end
 
   defp to_csv_format(transactions_with_decoded_data, address_hash, exchange_rate) do

@@ -16,7 +16,10 @@ defmodule BlockScoutWeb.TransactionStateController do
   import BlockScoutWeb.Account.AuthController, only: [current_user: 1]
   import BlockScoutWeb.Models.GetAddressTags, only: [get_address_tags: 2]
   import BlockScoutWeb.Models.GetTransactionTags, only: [get_transaction_with_addresses_tags: 2]
-  import BlockScoutWeb.Chain, only: [paging_options: 1, next_page_params_for_state_changes: 3]
+
+  import BlockScoutWeb.Chain,
+    only: [paging_options: 1, next_page_params_for_state_changes: 3, internal_transactions_trace_failed_message: 1]
+
   import Explorer.Chain.SmartContract, only: [burn_address_hash_string: 0]
 
   {:ok, burn_address_hash} = Chain.string_to_address_hash(burn_address_hash_string())
@@ -30,15 +33,9 @@ defmodule BlockScoutWeb.TransactionStateController do
          {:ok, false} <-
            AccessHelper.restricted_access?(to_string(transaction.from_address_hash), params),
          {:ok, false} <-
-           AccessHelper.restricted_access?(to_string(transaction.to_address_hash), params) do
-      full_options =
-        params
-        |> paging_options()
-        |> Keyword.put(:ip, AccessHelper.conn_to_ip_string(conn))
-
-      state_changes_plus_next_page =
-        TransactionStateHelper.state_changes(transaction, full_options)
-
+           AccessHelper.restricted_access?(to_string(transaction.to_address_hash), params),
+         full_options = params |> paging_options() |> Keyword.put(:ip, AccessHelper.conn_to_ip_string(conn)),
+         {:ok, state_changes_plus_next_page} <- TransactionStateHelper.state_changes(transaction, full_options) do
       {state_changes, next_page_params} =
         next_page_params_for_state_changes(state_changes_plus_next_page, params, full_options[:paging_options])
 
@@ -82,6 +79,12 @@ defmodule BlockScoutWeb.TransactionStateController do
 
       {:error, :not_found} ->
         TransactionController.set_not_found_view(conn, transaction_hash_string)
+
+      # the internal transactions storage is disabled, and the node fails to trace the block of the transaction
+      {:error, {:internal_transactions_trace_failed, block_number}} ->
+        conn
+        |> put_status(500)
+        |> json(%{error: internal_transactions_trace_failed_message(block_number)})
     end
   end
 

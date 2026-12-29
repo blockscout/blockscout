@@ -26,12 +26,15 @@ defmodule Explorer.EthRPC do
 
   alias Explorer.Chain.Cache.{BlockNumber, GasPriceOracle}
   alias Explorer.Etherscan.{Blocks, Logs}
+  alias Explorer.Utility.DeferredImportQueue
 
   # Error codes
   @invalid_request_code -32600
   @method_not_found_code -32601
   @invalid_param_code -32602
   @internal_error_code -32603
+  # JSON-RPC 2.0 "server error" range; used by geth and erigon for data which is temporarily unavailable
+  @server_error_code -32000
 
   # Error messages
   @nil_gas_price_message "Gas price is not estimated yet"
@@ -1111,6 +1114,8 @@ defmodule Explorer.EthRPC do
     {:ok, chain_id()}
   end
 
+  @post_exec_absent_fields ~w(nonce chainId gasPrice maxFeePerGas maxPriorityFeePerGas to accessList v r s yParity)
+
   @doc """
   Handles `eth_getTransactionByHash` method
   """
@@ -1155,8 +1160,19 @@ defmodule Explorer.EthRPC do
       |> maybe_add_signed_authorizations(transaction)
       |> maybe_add_chain_type_extra_transaction_info_properties(transaction)
       |> maybe_add_access_list(transaction)
+      |> maybe_drop_post_exec_absent_fields(transaction)
 
     {:ok, result}
+  end
+
+  # OP Stack post-exec transactions omit the fields that do not apply to them, see
+  # https://specs.optimism.io/protocol/lagoon/post-exec.html#generic-transaction-interface-representation
+  defp maybe_drop_post_exec_absent_fields(props, transaction) do
+    if Transaction.op_stack_post_exec_transaction?(transaction) do
+      Map.drop(props, @post_exec_absent_fields)
+    else
+      props
+    end
   end
 
   @doc """
@@ -1165,7 +1181,7 @@ defmodule Explorer.EthRPC do
   @spec eth_get_transaction_receipt(String.t()) :: {:ok, map() | nil} | {:error, error()}
   def eth_get_transaction_receipt(transaction_hash_string) do
     necessity_by_association =
-      %{block: :optional, logs: :optional}
+      %{block: :optional}
       |> Map.merge(chain_type_transaction_necessity_by_association())
 
     validate_and_render_transaction(transaction_hash_string, &render_transaction_receipt/1,
@@ -1182,41 +1198,52 @@ defmodule Explorer.EthRPC do
     end
   end
 
+  defp render_transaction_receipt(%Transaction{block_hash: nil}), do: {:ok, nil}
+
+  # The `logs` and `logsBloom` of the receipt are built from the logs of the
+  # transaction, so they would be incomplete while the logs of its block are
+  # deferred.
   defp render_transaction_receipt(transaction) do
-    {:ok, status} = Status.dump(transaction.status)
+    with :ok <- check_transaction_logs_processed(transaction) do
+      {:ok, status} = Status.dump(transaction.status)
 
-    logs =
-      transaction.logs
-      |> Log.preload_block()
-      |> Log.preload_transaction()
-      |> Log.preload_address()
-      |> Log.prepare_data()
-      |> Log.prepare_first_topic()
+      logs =
+        transaction
+        |> Log.fetch_logs_by_transaction(api?: true)
+        |> Log.preload_block(Repo.replica())
+        |> Log.preload_transaction([], Repo.replica())
+        |> Log.preload_address([api?: true], Repo.replica())
+        |> Log.prepare_data()
+        |> Log.prepare_first_topic(api?: true)
 
-    props =
-      %{
-        "blockHash" => transaction.block_hash,
-        "blockNumber" => encode_quantity(transaction.block_number),
-        "contractAddress" => transaction.created_contract_address_hash,
-        "cumulativeGasUsed" => encode_quantity(transaction.cumulative_gas_used),
-        "effectiveGasPrice" =>
-          (transaction.gas_price || transaction |> Transaction.effective_gas_price())
-          |> Wei.to(:wei)
-          |> encode_quantity(),
-        "from" => transaction.from_address_hash,
-        "gasUsed" => encode_quantity(transaction.gas_used),
-        "logs" => Enum.map(logs, &render_log(&1, transaction)),
-        "logsBloom" => "0x" <> (logs |> BloomFilter.logs_bloom() |> Base.encode16(case: :lower)),
-        "status" => encode_quantity(status),
-        "to" => transaction.to_address_hash,
-        "transactionHash" => transaction.hash,
-        "transactionIndex" => encode_quantity(transaction.index),
-        "type" => encode_quantity(transaction.type) || "0x0"
-      }
-      |> maybe_add_chain_type_extra_receipt_properties(transaction)
+      props =
+        %{
+          "blockHash" => transaction.block_hash,
+          "blockNumber" => encode_quantity(transaction.block_number),
+          "contractAddress" => transaction.created_contract_address_hash,
+          "cumulativeGasUsed" => encode_quantity(transaction.cumulative_gas_used),
+          "effectiveGasPrice" =>
+            (transaction.gas_price || transaction |> Transaction.effective_gas_price())
+            |> Wei.to(:wei)
+            |> encode_quantity(),
+          "from" => transaction.from_address_hash,
+          "gasUsed" => encode_quantity(transaction.gas_used),
+          "logs" => Enum.map(logs, &render_log(&1, transaction)),
+          "logsBloom" => "0x" <> (logs |> BloomFilter.logs_bloom() |> Base.encode16(case: :lower)),
+          "status" => encode_quantity(status),
+          "to" => transaction.to_address_hash,
+          "transactionHash" => transaction.hash,
+          "transactionIndex" => encode_quantity(transaction.index),
+          "type" => encode_quantity(transaction.type) || "0x0"
+        }
+        |> maybe_add_chain_type_extra_receipt_properties(transaction)
 
-    {:ok, props}
+      {:ok, props}
+    end
   end
+
+  defp check_transaction_logs_processed(%Transaction{block_number: block_number}),
+    do: check_logs_processed(block_number, block_number)
 
   defp maybe_add_eip_1559_fields(props, %Transaction{
          max_fee_per_gas: max_fee_per_gas,
@@ -1317,6 +1344,7 @@ defmodule Explorer.EthRPC do
          {:ok, from_block_param, to_block_param} <- logs_blocks_filter(filter_options),
          {:ok, from_block} <- cast_block(from_block_param),
          {:ok, to_block} <- cast_block(to_block_param),
+         :ok <- check_logs_processed(from_block, to_block),
          {:ok, paging_options} <- paging_options(filter_options) do
       filter =
         address_or_topic_params
@@ -1403,6 +1431,17 @@ defmodule Explorer.EthRPC do
 
   defp cast_block(integer) when is_integer(integer), do: {:ok, integer}
   defp cast_block(_), do: {:error, %{code: @invalid_param_code, message: @invalid_block_number_message}}
+
+  # The logs of the heights in the deferred import queue are incomplete, so the
+  # whole response would be incomplete: an error is returned instead, so that
+  # the client can retry later (or narrow the range of `eth_getLogs`).
+  defp check_logs_processed(from_block, to_block) do
+    if DeferredImportQueue.block_range_pending?(:logs, from_block, to_block, api?: true) do
+      {:error, %{code: @server_error_code, message: DeferredImportQueue.pending_message(:logs)}}
+    else
+      :ok
+    end
+  end
 
   defp address_or_topic_params(filter_options) do
     address_param = Map.get(filter_options, "address")

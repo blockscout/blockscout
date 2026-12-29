@@ -59,9 +59,6 @@ defmodule Explorer.Account.Notifier.Email do
       "ERC-8056" ->
         amount
 
-      "ZRC-2" ->
-        amount
-
       "ERC-721" ->
         "Token ID: " <> subject <> " of "
 

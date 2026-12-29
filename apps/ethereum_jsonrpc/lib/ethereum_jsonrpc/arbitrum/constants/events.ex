@@ -7,6 +7,9 @@ defmodule EthereumJSONRPC.Arbitrum.Constants.Events do
     parameter types for various Arbitrum protocol events, including:
     - L2ToL1Tx
     - NodeCreated
+    - NodeConfirmed
+    - AssertionCreated
+    - AssertionConfirmed
     - SetValidKeyset
     - SequencerBatchDelivered
     - SendRootUpdated
@@ -89,6 +92,96 @@ defmodule EthereumJSONRPC.Arbitrum.Constants.Events do
 
   @spec node_created_unindexed_params() :: [atom() | {atom(), non_neg_integer()}]
   def node_created_unindexed_params, do: @node_created_unindexed_params
+
+  # keccak256("NodeConfirmed(uint64,bytes32,bytes32)")
+  @node_confirmed "0x22ef0479a7ff660660d1c2fe35f1b632cf31675c2d9378db8cec95b00d8ffa3c"
+
+  @doc """
+    Returns 32-byte signature of the event `NodeConfirmed`
+  """
+  @spec node_confirmed() :: <<_::528>>
+  def node_confirmed, do: @node_confirmed
+
+  # keccak256("AssertionCreated(bytes32,bytes32,((bytes32,bytes32,(bytes32,uint256,address,uint64,uint64)),((bytes32[2],uint64[2]),uint8,bytes32),((bytes32[2],uint64[2]),uint8,bytes32)),bytes32,uint256,bytes32,uint256,address,uint64)")
+  @assertion_created "0x901c3aee23cf4478825462caaab375c606ab83516060388344f0650340753630"
+  # AssertionState: the state of the rollup before or after an assertion
+  @assertion_state_params {:tuple,
+   [
+     # GlobalState globalState
+     {:tuple,
+      [
+        # bytes32[2] bytes32Values
+        {:array, {:bytes, 32}, 2},
+        # uint64[2] u64Values
+        {:array, {:uint, 64}, 2}
+      ]},
+     # MachineStatus machineStatus: enum MachineStatus {RUNNING, FINISHED, ERRORED}
+     {:uint, 256},
+     # bytes32 endHistoryRoot
+     {:bytes, 32}
+   ]}
+  @assertion_created_unindexed_params [
+    # AssertionInputs assertion
+    {:tuple,
+     [
+       # BeforeStateData beforeStateData
+       {:tuple,
+        [
+          # bytes32 prevPrevAssertionHash
+          {:bytes, 32},
+          # bytes32 sequencerBatchAcc
+          {:bytes, 32},
+          # ConfigData configData
+          {:tuple,
+           [
+             # bytes32 wasmModuleRoot
+             {:bytes, 32},
+             # uint256 requiredStake
+             {:uint, 256},
+             # address challengeManager
+             :address,
+             # uint64 confirmPeriodBlocks
+             {:uint, 64},
+             # uint64 nextInboxPosition
+             {:uint, 64}
+           ]}
+        ]},
+       # AssertionState beforeState
+       @assertion_state_params,
+       # AssertionState afterState
+       @assertion_state_params
+     ]},
+    # bytes32 afterInboxBatchAcc
+    {:bytes, 32},
+    # uint256 inboxMaxCount
+    {:uint, 256},
+    # bytes32 wasmModuleRoot
+    {:bytes, 32},
+    # uint256 requiredStake
+    {:uint, 256},
+    # address challengeManager
+    :address,
+    # uint64 confirmPeriodBlocks
+    {:uint, 64}
+  ]
+
+  @doc """
+    Returns 32-byte signature of the event `AssertionCreated`
+  """
+  @spec assertion_created() :: <<_::528>>
+  def assertion_created, do: @assertion_created
+
+  @spec assertion_created_unindexed_params() :: [atom() | {atom(), any()}]
+  def assertion_created_unindexed_params, do: @assertion_created_unindexed_params
+
+  # keccak256("AssertionConfirmed(bytes32,bytes32,bytes32)")
+  @assertion_confirmed "0xfc42829b29c259a7370ab56c8f69fce23b5f351a9ce151da453281993ec0090c"
+
+  @doc """
+    Returns 32-byte signature of the event `AssertionConfirmed`
+  """
+  @spec assertion_confirmed() :: <<_::528>>
+  def assertion_confirmed, do: @assertion_confirmed
 
   # keccak256("SetValidKeyset(bytes32,bytes)")
   @set_valid_keyset "0xabca9b7986bc22ad0160eb0cb88ae75411eacfba4052af0b457a9335ef655722"

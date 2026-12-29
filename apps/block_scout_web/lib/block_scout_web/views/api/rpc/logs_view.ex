@@ -10,6 +10,11 @@ defmodule BlockScoutWeb.API.RPC.LogsView do
     RPCView.render("show.json", data: data)
   end
 
+  def render("pending_logs.json", %{logs: logs, message: message}) do
+    data = Enum.map(logs, &prepare_log/1)
+    RPCView.render("pending.json", data: data, message: message)
+  end
+
   def render("error.json", assigns) do
     RPCView.render("error.json", assigns)
   end

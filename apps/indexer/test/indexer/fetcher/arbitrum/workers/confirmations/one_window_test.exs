@@ -3,6 +3,8 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
   defmodule Indexer.Fetcher.Arbitrum.Workers.Confirmations.OneWindowTest do
     use Indexer.Fetcher.Arbitrum.Workers.Confirmations.TestCase
 
+    import ExUnit.CaptureLog, only: [capture_log: 1]
+
     # See `Indexer.Fetcher.Arbitrum.Workers.Confirmations.TestCase` for the
     # conventions this suite of files follows.
 
@@ -18,10 +20,12 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
     # the tests of two events hold the events in one parent chain block, in the
     # normal order, and in the inverted order.
     #
-    # No test of this group seeds a batch. The discovery reads the number of a
+    # Most tests of this group seed no batch. The discovery reads the number of a
     # confirmed rollup block from the indexed blocks, and it does not read the
-    # batches. Thus each test also holds the case of an indexed rollup block
-    # without a link to a batch.
+    # batches. Thus each of these tests also holds the case of an indexed rollup
+    # block without a link to a batch. The last tests of the group hold an event
+    # with a block hash which the rollup RPC node does not have. Only for such
+    # an event, the discovery reads the batches.
     describe "check_new/1 with the events of one window" do
       # The database has the rollup blocks 1..12 and no confirmation. The event
       # points to the rollup block 10.
@@ -455,6 +459,515 @@ if Application.get_env(:explorer, :chain_type) == :arbitrum do
                  owned_by(0..10, lower_hash)
                  |> Map.merge(owned_by(11..20, upper_hash))
                  |> Map.merge(owned_by(21..22, nil))
+      end
+
+      # The tests below hold an event with a block hash which the rollup RPC node
+      # does not have. The discovery then reads the state of the rollup which
+      # the Rollup contract confirmed in the transaction of the event: the batch
+      # number and the position in the batch. The rollup block number of this
+      # state is the last block of the batch before plus the position in the
+      # batch. The discovery compares the hash of the canonical rollup block at
+      # this number with the hash of the event.
+      #
+      # These tests seed the batches 7 (rollup blocks 1..8) and 8 (rollup blocks
+      # 9..12), unless a test says otherwise.
+
+      # The Rollup contract confirmed a block hash which is not on the rollup
+      # chain. The state of the event is the start of the batch 8, so its block
+      # number is 8. The canonical block 8 has a different hash. The event is
+      # orphaned: the discovery skips it with a warning and writes no row and
+      # no lifecycle transaction for it. The other event of the window gives
+      # its row.
+      test "skips an orphaned event with a warning", %{json_rpc_named_arguments: json_rpc_named_arguments} do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        orphaned_block_hash = to_string(block_hash())
+        orphaned_transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(orphaned_block_hash, orphaned_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @confirmation_l1_block
+            )
+          ],
+          confirmed_states: [build_confirmed_state(orphaned_transaction_hash, orphaned_block_hash, 8, 0)]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "is skipped"
+        assert log =~ orphaned_block_hash
+        assert log =~ orphaned_transaction_hash
+        assert log =~ rollup_block_hash(blocks, 8)
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+        assert is_nil(lifecycle_transaction(orphaned_transaction_hash))
+        assert owners(0..12) == Map.merge(owned_by(0..10, confirmation_transaction_hash), owned_by(11..12, nil))
+      end
+
+      # The database has two blocks with the number 8: the block of the rollup
+      # chain, and a block that a reorganization of the chain replaced. The
+      # event holds the hash of the replaced block. The discovery does not take
+      # the number from the replaced block. The rollup RPC node does not have
+      # this hash, and the canonical block 8 has a different hash, so the event
+      # is orphaned.
+      test "skips an event with the hash of a replaced rollup block", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        replaced_block = insert(:block, number: 8, consensus: false)
+        replaced_block_hash = to_string(replaced_block.hash)
+        orphaned_transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(replaced_block_hash, orphaned_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @confirmation_l1_block
+            )
+          ],
+          confirmed_states: [build_confirmed_state(orphaned_transaction_hash, replaced_block_hash, 8, 0)]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "is skipped"
+        assert log =~ replaced_block_hash
+        assert log =~ rollup_block_hash(blocks, 8)
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+        assert is_nil(lifecycle_transaction(orphaned_transaction_hash))
+      end
+
+      # Each event of the window is orphaned. The window gives no row, and the
+      # status of no message changes.
+      test "writes no row when all events of the window are orphaned", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        first_block_hash = to_string(block_hash())
+        first_transaction_hash = to_string(transaction_hash())
+        second_block_hash = to_string(block_hash())
+        second_transaction_hash = to_string(transaction_hash())
+        message = insert_sent_message_from_l2(5)
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(first_block_hash, first_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(second_block_hash, second_transaction_hash, @confirmation_l1_block)
+          ],
+          confirmed_states: [
+            build_confirmed_state(first_transaction_hash, first_block_hash, 8, 0),
+            build_confirmed_state(second_transaction_hash, second_block_hash, 8, 2)
+          ]
+        )
+
+        capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert rows() == []
+        assert is_nil(lifecycle_transaction(first_transaction_hash))
+        assert is_nil(lifecycle_transaction(second_transaction_hash))
+        assert message_status(message) == :sent
+      end
+
+      # The rollup RPC node did not find the block by its hash, but it gives the
+      # same hash for the computed block number. For example, the node got the
+      # block between the two requests. The event is not orphaned: the computed
+      # number is its `top`.
+      test "writes the row when the rollup block at the computed number has the hash of the event", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..5)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [build_send_root_updated_log(block_hash, confirmation_transaction_hash, @confirmation_l1_block)],
+          confirmed_states: [build_confirmed_state(confirmation_transaction_hash, block_hash, 8, 0)],
+          rollup_block_hashes: %{8 => block_hash}
+        )
+
+        run_main(state(json_rpc_named_arguments))
+
+        assert rows() == [{8, confirmation_transaction_hash}]
+      end
+
+      # The state of the event is 3 messages after the start of the batch 8. One
+      # message gives one rollup block, so the block number is 8 + 3.
+      test "adds the position in the batch to the computed block number", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..5)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [build_send_root_updated_log(block_hash, confirmation_transaction_hash, @confirmation_l1_block)],
+          confirmed_states: [build_confirmed_state(confirmation_transaction_hash, block_hash, 8, 3)],
+          rollup_block_hashes: %{11 => block_hash}
+        )
+
+        run_main(state(json_rpc_named_arguments))
+
+        assert rows() == [{11, confirmation_transaction_hash}]
+      end
+
+      # The rollup uses the legacy protocol. The Rollup contract confirms a
+      # rollup node with the `NodeConfirmed` event, and the `NodeCreated` event
+      # holds the state. The result is the same as for an assertion of the BoLD
+      # protocol. The batch 8 holds the rollup blocks 9..14 here, so the block
+      # 13 of the second event is in the batch.
+      test "reads the confirmed state of a rollup node of the legacy protocol", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 14)
+
+        orphaned_block_hash = to_string(block_hash())
+        orphaned_transaction_hash = to_string(transaction_hash())
+        block_hash = to_string(block_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(orphaned_block_hash, orphaned_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(block_hash, confirmation_transaction_hash, @confirmation_l1_block)
+          ],
+          confirmed_states: [
+            build_confirmed_state(orphaned_transaction_hash, orphaned_block_hash, 8, 0, protocol: :legacy),
+            build_confirmed_state(confirmation_transaction_hash, block_hash, 8, 5, protocol: :legacy)
+          ],
+          rollup_block_hashes: %{13 => block_hash}
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "is skipped"
+        assert log =~ rollup_block_hash(blocks, 8)
+        assert rows() == [{13, confirmation_transaction_hash}]
+      end
+
+      # The database has the batch 8 of the state, but not the batch 7 before
+      # it. The block before the first block of the batch 8 is the last block of
+      # the batch 7. Thus the block number is 9 - 1 + 2.
+      test "computes the block number from the batch of the state when the batch before is not in the database", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..5)
+        seed_cursors()
+        seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [build_send_root_updated_log(block_hash, confirmation_transaction_hash, @confirmation_l1_block)],
+          confirmed_states: [build_confirmed_state(confirmation_transaction_hash, block_hash, 8, 2)],
+          rollup_block_hashes: %{10 => block_hash}
+        )
+
+        run_main(state(json_rpc_named_arguments))
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+      end
+
+      # The state of the event is 5,000,000 messages after the start of the
+      # batch 8, but the batch holds only 4 rollup blocks. The block number of
+      # the state is above the last block of the batch, so the state is not on
+      # the rollup chain. The rollup chain does not have a block with this
+      # number, and the discovery must not wait for it. The event is orphaned:
+      # the discovery skips it with a warning, and the other event of the
+      # window gives its row.
+      test "skips an event with a position above the end of its batch", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        orphaned_block_hash = to_string(block_hash())
+        orphaned_transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(orphaned_block_hash, orphaned_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @confirmation_l1_block
+            )
+          ],
+          confirmed_states: [build_confirmed_state(orphaned_transaction_hash, orphaned_block_hash, 8, 5_000_000)]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "is skipped"
+        assert log =~ orphaned_transaction_hash
+        assert log =~ "the batch ends at the rollup block #12"
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+        assert is_nil(lifecycle_transaction(orphaned_transaction_hash))
+        assert cursor(:main) > @main_cursor
+      end
+
+      # The database has the batch 7, but not the batch 8 of the state yet. The
+      # discovery cannot compare the block number 8 + 2 with the end of the
+      # batch 8. It continues with the number, and the rollup RPC node gives the
+      # hash of the event for this number.
+      test "writes the row when the batch of the state is not in the database", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..5)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+
+        block_hash = to_string(block_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [build_send_root_updated_log(block_hash, confirmation_transaction_hash, @confirmation_l1_block)],
+          confirmed_states: [build_confirmed_state(confirmation_transaction_hash, block_hash, 8, 2)],
+          rollup_block_hashes: %{10 => block_hash}
+        )
+
+        run_main(state(json_rpc_named_arguments))
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+      end
+
+      # The next four tests give an event with an unresolvable state. The rollup
+      # RPC node does not have the block hash of the event, and the data of the
+      # parent chain does not give the confirmed state. A later run reads the
+      # same data. The discovery skips the event with an error in the log and
+      # writes no row and no lifecycle transaction for it. The other event of
+      # the window gives its row.
+
+      # The log after the `SendRootUpdated` log in the receipt is not the
+      # confirmation event of the Rollup contract.
+      test "skips an event when the receipt has no confirmation event after it", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        skipped_block_hash = to_string(block_hash())
+        skipped_transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(skipped_block_hash, skipped_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @confirmation_l1_block
+            )
+          ],
+          confirmed_states: [
+            build_confirmed_state(skipped_transaction_hash, skipped_block_hash, 8, 0, confirmation_event?: false)
+          ]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "[error]"
+        assert log =~ "is skipped"
+        assert log =~ skipped_transaction_hash
+        assert log =~ "is not an AssertionConfirmed or a NodeConfirmed event"
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+        assert is_nil(lifecycle_transaction(skipped_transaction_hash))
+      end
+
+      # The Rollup contract reverts the call for the block of the creation. A
+      # Rollup contract of the legacy protocol before nitro-contracts v1.1.0
+      # does this, because it does not have the method.
+      test "skips an event when the Rollup contract reverts the call for the block of the creation", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        skipped_block_hash = to_string(block_hash())
+        skipped_transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(skipped_block_hash, skipped_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @confirmation_l1_block
+            )
+          ],
+          confirmed_states: [
+            build_confirmed_state(skipped_transaction_hash, skipped_block_hash, 8, 0,
+              protocol: :legacy,
+              creation_block_call: :reverted
+            )
+          ]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "[error]"
+        assert log =~ "is skipped"
+        assert log =~ skipped_transaction_hash
+        assert log =~ "failed in the contract"
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+        assert is_nil(lifecycle_transaction(skipped_transaction_hash))
+      end
+
+      # The block that the Rollup contract names does not hold the creation
+      # event.
+      test "skips an event when the block of the creation has no creation event", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        skipped_block_hash = to_string(block_hash())
+        skipped_transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(skipped_block_hash, skipped_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @confirmation_l1_block
+            )
+          ],
+          confirmed_states: [
+            build_confirmed_state(skipped_transaction_hash, skipped_block_hash, 8, 0, creation_event?: false)
+          ]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "[error]"
+        assert log =~ "is skipped"
+        assert log =~ skipped_transaction_hash
+        assert log =~ "has no creation event"
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+        assert is_nil(lifecycle_transaction(skipped_transaction_hash))
+      end
+
+      # The creation event holds a rollup block hash that differs from the hash
+      # of the confirmation.
+      test "skips an event when the creation event holds a different block hash", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        blocks = seed_blocks(1..12)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        skipped_block_hash = to_string(block_hash())
+        skipped_transaction_hash = to_string(transaction_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(skipped_block_hash, skipped_transaction_hash, @lower_confirmation_l1_block),
+            build_send_root_updated_log(
+              rollup_block_hash(blocks, 10),
+              confirmation_transaction_hash,
+              @confirmation_l1_block
+            )
+          ],
+          confirmed_states: [
+            build_confirmed_state(skipped_transaction_hash, skipped_block_hash, 8, 0,
+              created_rollup_block_hash: "0x" <> String.duplicate("ab", 32)
+            )
+          ]
+        )
+
+        log = capture_log(fn -> run_main(state(json_rpc_named_arguments)) end)
+
+        assert log =~ "[error]"
+        assert log =~ "is skipped"
+        assert log =~ skipped_transaction_hash
+        assert log =~ "the created state holds the rollup block"
+
+        assert rows() == [{10, confirmation_transaction_hash}]
+        assert is_nil(lifecycle_transaction(skipped_transaction_hash))
+      end
+
+      # A contract that is not the Rollup contract emits a log with the topics
+      # and the data of the confirmation event, and then it calls the Rollup
+      # contract. The receipt holds this log before the `SendRootUpdated` log.
+      # The discovery reads only the log after the `SendRootUpdated` log, so it
+      # sends its requests to the Rollup contract. The mock does not answer a
+      # request to another address.
+      test "reads the confirmation event at the position after the SendRootUpdated event", %{
+        json_rpc_named_arguments: json_rpc_named_arguments
+      } do
+        seed_blocks(1..5)
+        seed_cursors()
+        seed_batch(7, 1, 8)
+        seed_batch(8, 9, 12)
+
+        block_hash = to_string(block_hash())
+        confirmation_transaction_hash = to_string(transaction_hash())
+
+        expect_parent_chain(
+          [
+            build_send_root_updated_log(block_hash, confirmation_transaction_hash, @confirmation_l1_block, log_index: 1)
+          ],
+          confirmed_states: [
+            build_confirmed_state(confirmation_transaction_hash, block_hash, 8, 2,
+              log_index: 1,
+              false_confirmation_event?: true
+            )
+          ],
+          rollup_block_hashes: %{10 => block_hash}
+        )
+
+        run_main(state(json_rpc_named_arguments))
+
+        assert rows() == [{10, confirmation_transaction_hash}]
       end
     end
   end

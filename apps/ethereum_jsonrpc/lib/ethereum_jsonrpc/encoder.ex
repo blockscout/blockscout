@@ -6,6 +6,7 @@ defmodule EthereumJSONRPC.Encoder do
   """
 
   alias ABI.TypeDecoder
+  alias EthereumJSONRPC.Bytes
 
   @doc """
   Given a function selector and a list of arguments, returns their encoded versions.
@@ -59,6 +60,10 @@ defmodule EthereumJSONRPC.Encoder do
 
   @doc """
   Given a result from the blockchain, and the function selector, returns the result decoded.
+
+  Values of `bytes` and `bytesN` types, including the ones nested in arrays and tuples, are returned as
+  `t:EthereumJSONRPC.Bytes.t/0`. A top-level `address` is returned as a `0x`-prefixed hex string, while an address nested
+  in an array or a tuple is returned as raw bytes.
   """
   def decode_result(_, _, leave_error_as_map \\ false)
 
@@ -109,7 +114,7 @@ defmodule EthereumJSONRPC.Encoder do
       |> Enum.map(fn
         {value, :address} -> "0x" <> Base.encode16(value, case: :lower)
         {value, :string} -> unescape(value)
-        {value, _} -> value
+        {value, type} -> wrap_bytes(value, type)
       end)
 
     {id, {:ok, decoded_data}}
@@ -117,6 +122,21 @@ defmodule EthereumJSONRPC.Encoder do
     MatchError ->
       {id, {:error, :invalid_data}}
   end
+
+  # Wraps `bytes` and `bytesN` values at any nesting level into `EthereumJSONRPC.Bytes`.
+  defp wrap_bytes(value, :bytes), do: %Bytes{bytes: value}
+  defp wrap_bytes(value, {:bytes, _size}), do: %Bytes{bytes: value}
+  defp wrap_bytes(values, {:array, type}), do: Enum.map(values, &wrap_bytes(&1, type))
+  defp wrap_bytes(values, {:array, type, _size}), do: Enum.map(values, &wrap_bytes(&1, type))
+
+  defp wrap_bytes(values, {:tuple, types}) do
+    values
+    |> Tuple.to_list()
+    |> Enum.zip_with(types, &wrap_bytes/2)
+    |> List.to_tuple()
+  end
+
+  defp wrap_bytes(value, _type), do: value
 
   def unescape(data) do
     if String.starts_with?(data, "\\x") do

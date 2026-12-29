@@ -24,6 +24,10 @@ defmodule Indexer.BridgedTokens.SetOmniBridgedMetadataForTokens do
   def init(opts) do
     interval = opts[:interval] || @interval
 
+    # a worker restart makes tokens skipped for undecodable metadata
+    # responses eligible for probing again
+    BridgedToken.reset_undecodable_destination_chain_ids()
+
     send(self(), :reveal_unprocessed_tokens)
 
     {:ok, %{interval: interval}}

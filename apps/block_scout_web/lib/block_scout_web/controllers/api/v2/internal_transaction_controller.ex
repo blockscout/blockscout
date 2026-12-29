@@ -12,7 +12,8 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionController do
     only: [
       paginate_list: 3,
       paging_options: 1,
-      fetch_internal_transactions: 1
+      fetch_internal_transactions: 1,
+      internal_transactions_next_page_params_from_block: 2
     ]
 
   action_fallback(BlockScoutWeb.API.V2.FallbackController)
@@ -43,13 +44,15 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionController do
              "block_number" => 22_133_247
            }
          )},
-      unprocessable_entity: JsonErrorResponse.response()
+      unprocessable_entity: JsonErrorResponse.response(),
+      internal_server_error: Schemas.ErrorResponses.InternalServerErrorResponse.response()
     ]
 
   @doc """
     Function to handle GET requests to `/api/v2/internal-transactions` endpoint.
   """
-  @spec internal_transactions(Plug.Conn.t(), map()) :: Plug.Conn.t()
+  @spec internal_transactions(Plug.Conn.t(), map()) ::
+          Plug.Conn.t() | {:error, {:internal_transactions_trace_failed, non_neg_integer()}}
   def internal_transactions(conn, params) do
     transaction_hash = transaction_hash_from_params(params)
 
@@ -64,25 +67,36 @@ defmodule BlockScoutWeb.API.V2.InternalTransactionController do
           include_zero_value: Map.get(params, :include_zero_value, true)
         })
 
-      {internal_transactions, next_page_params} =
-        options
-        |> fetch_internal_transactions()
-        |> paginate_list(params, options[:paging_options])
-
-      pending_status? =
-        pending_status?(internal_transactions, transaction_hash, options[:paging_options])
-
-      conn
-      |> put_status(200)
-      |> render(:internal_transactions, %{
-        internal_transactions: internal_transactions,
-        next_page_params: next_page_params,
-        pending_status?: pending_status?
-      })
+      case fetch_internal_transactions(options) do
+        {:error, _reason} = error -> error
+        result -> render_internal_transactions(conn, result, params, options, transaction_hash)
+      end
     else
       _ ->
         empty_response(conn, if(transaction_hash == :invalid, do: nil, else: transaction_hash))
     end
+  end
+
+  defp render_internal_transactions(conn, result, params, options, transaction_hash) do
+    {internal_transactions, next_page_params} =
+      case result do
+        {:ok, internal_transactions} ->
+          paginate_list(internal_transactions, params, options[:paging_options])
+
+        # fetched from the node, and the request stopped before `next_block_number`: the next page goes on with it
+        {:incomplete, internal_transactions, next_block_number} ->
+          {internal_transactions, internal_transactions_next_page_params_from_block(params, next_block_number)}
+      end
+
+    pending_status? = pending_status?(internal_transactions, transaction_hash, options[:paging_options])
+
+    conn
+    |> put_status(200)
+    |> render(:internal_transactions, %{
+      internal_transactions: internal_transactions,
+      next_page_params: next_page_params,
+      pending_status?: pending_status?
+    })
   end
 
   defp empty_response(conn, transaction_hash) do

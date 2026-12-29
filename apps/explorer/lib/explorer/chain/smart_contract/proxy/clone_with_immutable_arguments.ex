@@ -2,8 +2,9 @@
 defmodule Explorer.Chain.SmartContract.Proxy.CloneWithImmutableArguments do
   @moduledoc """
   Module for fetching proxy implementation from clone contracts with immutable arguments.
-  Supports both wighawag (https://github.com/wighawag/clones-with-immutable-args) and
-  solady (https://github.com/Vectorized/solady/blob/main/src/utils/LibClone.sol) variants.
+  Supports wighawag (https://github.com/wighawag/clones-with-immutable-args),
+  solady (https://github.com/Vectorized/solady/blob/main/src/utils/LibClone.sol) and
+  OpenZeppelin (https://github.com/OpenZeppelin/openzeppelin-contracts/blob/master/contracts/proxy/Clones.sol) variants.
   """
 
   alias Explorer.Chain.Hash
@@ -26,6 +27,15 @@ defmodule Explorer.Chain.SmartContract.Proxy.CloneWithImmutableArguments do
       # solady variant: https://github.com/Vectorized/solady/blob/main/src/utils/LibClone.sol#L620
       <<0x363D3D373D3D3D363D73::10-unit(8), template_address::20-bytes, 0x5AF43D3D93803E602A57FD5BF3::13-unit(8),
         _::binary>> ->
+        {:ok, template_address_hash} = Hash.Address.cast(template_address)
+        {:ok, [template_address_hash]}
+
+      # OpenZeppelin variant: https://github.com/OpenZeppelin/openzeppelin-contracts/blob/v5.1.0/contracts/proxy/Clones.sol
+      # (cloneWithImmutableArgs, cloneDeterministicWithImmutableArgs): the standard EIP-1167 runtime code followed by the
+      # immutable arguments, which come after RETURN/REVERT and are never executed. At least one byte of arguments is
+      # required, so that a plain EIP-1167 clone keeps resolving as :eip1167.
+      <<0x363D3D373D3D3D363D73::10-unit(8), template_address::20-bytes, 0x5AF43D82803E903D91602B57FD5BF3::15-unit(8),
+        _::8, _::binary>> ->
         {:ok, template_address_hash} = Hash.Address.cast(template_address)
         {:ok, [template_address_hash]}
 

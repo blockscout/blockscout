@@ -33,12 +33,6 @@ defmodule Indexer.Fetcher.RollupL1ReorgMonitor do
           Indexer.Fetcher.Optimism.WithdrawalEvent
         ]
 
-      :scroll ->
-        [
-          Indexer.Fetcher.Scroll.Batch,
-          Indexer.Fetcher.Scroll.BridgeL1
-        ]
-
       :shibarium ->
         [
           Indexer.Fetcher.Shibarium.L1

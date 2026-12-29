@@ -29,6 +29,7 @@ defmodule BlockScoutWeb.API.V2.StatsController do
   alias Explorer.Chain.Cache.GasPriceOracle
   alias Explorer.Chain.Supply.RSK
   alias Explorer.Chain.Transaction.History.TransactionStats
+  alias Explorer.Market.Source
   alias Explorer.Stats.{HotSmartContracts, HotSmartContractsCache}
   alias Plug.Conn
   alias Timex.Duration
@@ -61,15 +62,6 @@ defmodule BlockScoutWeb.API.V2.StatsController do
   """
   @spec stats(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def stats(conn, _params) do
-    market_cap_type =
-      case Application.get_env(:explorer, :supply) do
-        RSK ->
-          RSK
-
-        _ ->
-          :standard
-      end
-
     exchange_rate = Market.get_coin_exchange_rate()
     secondary_coin_exchange_rate = Market.get_secondary_coin_exchange_rate()
 
@@ -119,7 +111,7 @@ defmodule BlockScoutWeb.API.V2.StatsController do
         "gas_prices_update_in" => GasPriceOracle.update_in(),
         "gas_price_updated_at" => GasPriceOracle.get_updated_at(),
         "static_gas_price" => gas_price,
-        "market_cap" => Helper.market_cap(market_cap_type, exchange_rate),
+        "market_cap" => market_cap(exchange_rate, secondary_coin_exchange_rate),
         "tvl" => exchange_rate.tvl,
         "network_utilization_percentage" => network_utilization_percentage()
       }
@@ -127,6 +119,15 @@ defmodule BlockScoutWeb.API.V2.StatsController do
       |> add_chain_identity_fields()
       |> backward_compatibility(conn)
     )
+  end
+
+  # Supply modules describe the native coin only, so they are not applied to the secondary one.
+  defp market_cap(exchange_rate, secondary_coin_exchange_rate) do
+    cond do
+      Source.market_cap_use_secondary_coin?() -> Helper.market_cap(:standard, secondary_coin_exchange_rate)
+      Application.get_env(:explorer, :supply) == RSK -> Helper.market_cap(RSK, exchange_rate)
+      true -> Helper.market_cap(:standard, exchange_rate)
+    end
   end
 
   defp network_utilization_percentage do
@@ -185,7 +186,7 @@ defmodule BlockScoutWeb.API.V2.StatsController do
   operation :market_chart,
     summary: "Get daily closing price and market cap for native coin",
     description:
-      "Retrieves time series data of market information (daily closing price, market cap) for rendering charts.",
+      "Retrieves time series data of market information (daily closing price, market cap) for rendering charts. Market cap refers to the secondary coin if the instance is configured so.",
     parameters: base_params(),
     responses: [
       ok:
@@ -229,7 +230,13 @@ defmodule BlockScoutWeb.API.V2.StatsController do
       |> Enum.map(fn day -> Map.take(day, [:closing_price, :market_cap, :tvl, :date]) end)
 
     market_history_data =
-      MarketHistoryChartController.encode_market_history_data(price_history_data, current_total_supply)
+      if Source.market_cap_use_secondary_coin?() do
+        price_history_data
+        |> put_secondary_coin_market_caps()
+        |> MarketHistoryChartController.encode_market_history_data()
+      else
+        MarketHistoryChartController.encode_market_history_data(price_history_data, current_total_supply)
+      end
 
     json(conn, %{
       chart_data: market_history_data,
@@ -237,6 +244,33 @@ defmodule BlockScoutWeb.API.V2.StatsController do
       available_supply: current_total_supply
     })
   end
+
+  # Replaces market caps with the ones of the secondary coin, keeping the native coin price and TVL.
+  # Days without secondary coin data get `nil`, so that native coin values never leak into the chart.
+  defp put_secondary_coin_market_caps(native_coin_history) do
+    %{available_supply: supply} = Market.get_secondary_coin_exchange_rate()
+
+    secondary_coin_history =
+      true
+      |> Market.fetch_recent_history()
+      |> Enum.map(&%{date: &1.date, market_cap: secondary_coin_market_cap(&1, supply)})
+
+    case native_coin_history do
+      [] ->
+        Enum.map(secondary_coin_history, &Map.merge(&1, %{closing_price: nil, tvl: nil}))
+
+      _ ->
+        market_caps = Map.new(secondary_coin_history, &{&1.date, &1.market_cap})
+        Enum.map(native_coin_history, &%{&1 | market_cap: market_caps[&1.date]})
+    end
+  end
+
+  defp secondary_coin_market_cap(%{market_cap: %Decimal{} = market_cap}, _supply), do: market_cap
+
+  defp secondary_coin_market_cap(%{closing_price: %Decimal{} = closing_price}, %Decimal{} = supply),
+    do: Decimal.mult(closing_price, supply)
+
+  defp secondary_coin_market_cap(_day, _supply), do: nil
 
   operation :secondary_coin_market_chart,
     summary: "Secondary coin market history chart data",

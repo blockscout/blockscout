@@ -3,30 +3,13 @@ defmodule Explorer.Account.WatchlistAddress.Schema do
   @moduledoc """
     Models account's addresses watchlist.
   """
-  use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
-
   alias Explorer.Account.Watchlist
   alias Explorer.Chain.Wei
-
-  @chain_type_fields (case @chain_type do
-                        :zilliqa ->
-                          elem(
-                            quote do
-                              field(:watch_zrc_2_input, :boolean, default: true, null: false)
-                              field(:watch_zrc_2_output, :boolean, default: true, null: false)
-                            end,
-                            2
-                          )
-
-                        _ ->
-                          []
-                      end)
 
   @doc """
   Generates the typed schema for watchlist addresses.
 
-  This macro dynamically creates the schema definition including both common fields and chain-type-specific
-  fields (e.g., ZRC-2 fields for Zilliqa). Should be invoked in the module that requires the schema definition.
+  Should be invoked in the module that requires the schema definition.
 
   ## Returns
   - The typed_schema block with all necessary fields.
@@ -62,8 +45,6 @@ defmodule Explorer.Account.WatchlistAddress.Schema do
         field(:tokens_overflow, :boolean, virtual: true)
 
         timestamps()
-
-        unquote_splicing(@chain_type_fields)
       end
     end
   end
@@ -77,7 +58,6 @@ defmodule Explorer.Account.WatchlistAddress do
   require Explorer.Account.WatchlistAddress.Schema
 
   use Explorer.Schema
-  use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
 
   import Ecto.Changeset
 
@@ -94,14 +74,7 @@ defmodule Explorer.Account.WatchlistAddress do
 
   @watchlist_not_found "Watchlist not found"
 
-  @attrs_base ~w(name address_hash watch_coin_input watch_coin_output watch_erc_20_input watch_erc_20_output watch_erc_721_input watch_erc_721_output watch_erc_1155_input watch_erc_1155_output watch_erc_404_input watch_erc_404_output notify_email notify_epns notify_feed notify_inapp watchlist_id)a
-  if @chain_type == :zilliqa do
-    @attrs_chain_type ~w(watch_zrc_2_input watch_zrc_2_output)a
-  else
-    @attrs_chain_type ~w()a
-  end
-
-  @attrs @attrs_base ++ @attrs_chain_type
+  @attrs ~w(name address_hash watch_coin_input watch_coin_output watch_erc_20_input watch_erc_20_output watch_erc_721_input watch_erc_721_output watch_erc_1155_input watch_erc_1155_output watch_erc_404_input watch_erc_404_output notify_email notify_epns notify_feed notify_inapp watchlist_id)a
 
   Explorer.Account.WatchlistAddress.Schema.generate()
 

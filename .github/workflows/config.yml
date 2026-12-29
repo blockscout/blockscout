@@ -49,10 +49,8 @@ jobs:
               "optimism",
               "optimism-celo",
               "rsk",
-              "scroll",
               "stability",
               "zetachain",
-              "zilliqa",
               "zksync"
             ];
 

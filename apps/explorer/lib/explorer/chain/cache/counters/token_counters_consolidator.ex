@@ -2,7 +2,8 @@
 defmodule Explorer.Chain.Cache.Counters.TokenCountersConsolidator do
   @moduledoc """
   The single writer of the per-token counters columns (`tokens.transfer_count`
-  and — on the initialization path only — `tokens.holder_count`).
+  and — on the initialization path and in `recount_holders/1` only —
+  `tokens.holder_count`).
 
   Periodically consolidates the counters of the tokens marked dirty in
   `Explorer.Chain.Cache.Counters.TokenCounters` (a cycle is skipped entirely
@@ -142,6 +143,15 @@ defmodule Explorer.Chain.Cache.Counters.TokenCountersConsolidator do
 
     :ok
   end
+
+  @doc """
+  Recounts the holders of the given tokens synchronously and leaves their
+  transfer counts and watermarks as they are. Tokens without a
+  `counters_updated_at` watermark are skipped: the consolidation recounts their
+  holders along with the transfers.
+  """
+  @spec recount_holders([Hash.Address.t()]) :: :ok
+  def recount_holders(contract_address_hashes), do: Enum.each(contract_address_hashes, &recount_token_holders/1)
 
   defp consolidate_dirty(:"$end_of_table", _safe_block), do: :ok
 
@@ -295,29 +305,7 @@ defmodule Explorer.Chain.Cache.Counters.TokenCountersConsolidator do
   end
 
   defp measure_token(token, safe_block) do
-    # one statement = one snapshot: the pre-recount column value and the
-    # recount are consistent with each other
-    {old_holder_count, holder_recount} =
-      Repo.one!(
-        from(t in Token,
-          where: t.contract_address_hash == ^token.contract_address_hash,
-          select: {
-            coalesce(t.holder_count, 0),
-            fragment(
-              """
-              (SELECT COUNT(DISTINCT ctb.address_hash)
-                 FROM address_current_token_balances ctb
-                WHERE ctb.token_contract_address_hash = ?
-                  AND ctb.address_hash <> ?
-                  AND (ctb.value > 0 OR ctb.token_type = 'ERC-7984'))
-              """,
-              t.contract_address_hash,
-              ^burn_address_bytes()
-            )
-          }
-        ),
-        timeout: query_timeout()
-      )
+    {old_holder_count, holder_recount} = measure_holder_count(token)
 
     transfer_count =
       token.contract_address_hash
@@ -343,6 +331,31 @@ defmodule Explorer.Chain.Cache.Counters.TokenCountersConsolidator do
       end)
 
       nil
+  end
+
+  # one statement = one snapshot: the pre-recount column value and the recount
+  # are consistent with each other
+  defp measure_holder_count(token) do
+    Repo.one!(
+      from(t in Token,
+        where: t.contract_address_hash == ^token.contract_address_hash,
+        select: {
+          coalesce(t.holder_count, 0),
+          fragment(
+            """
+            (SELECT COUNT(DISTINCT ctb.address_hash)
+               FROM address_current_token_balances ctb
+              WHERE ctb.token_contract_address_hash = ?
+                AND ctb.address_hash <> ?
+                AND (ctb.value > 0 OR ctb.token_type = 'ERC-7984'))
+            """,
+            t.contract_address_hash,
+            ^burn_address_bytes()
+          )
+        }
+      ),
+      timeout: query_timeout()
+    )
   end
 
   defp apply_inits([], _safe_block), do: []
@@ -402,6 +415,55 @@ defmodule Explorer.Chain.Cache.Counters.TokenCountersConsolidator do
         transfer_count: Map.fetch!(rows_by_bytes, result.token.contract_address_hash.bytes).transfer_count
       }
     end)
+  end
+
+  ## Holder recount
+
+  # A token without a watermark may be being recalculated from scratch right now,
+  # which would apply the recount twice, so the watermark is checked right before
+  # the measurement and once more in the update.
+  defp recount_token_holders(contract_address_hash) do
+    case load_tokens([contract_address_hash.bytes]) do
+      [%Token{counters_updated_at: watermark} = token] when not is_nil(watermark) ->
+        {old_holder_count, holder_recount} = measure_holder_count(token)
+        apply_holder_recount(token, old_holder_count, holder_recount)
+
+      _ ->
+        :ok
+    end
+  rescue
+    error ->
+      Logger.warning(fn ->
+        [
+          "Failed to recount holders of token #{to_string(contract_address_hash)}: ",
+          Exception.format(:error, error, __STACKTRACE__)
+        ]
+      end)
+  end
+
+  defp apply_holder_recount(token, old_holder_count, holder_recount) do
+    query =
+      from(
+        t in Token,
+        where: t.contract_address_hash == ^token.contract_address_hash,
+        where: not is_nil(t.counters_updated_at),
+        update: [
+          set: [
+            # snapshot-relative: deltas committed since the measurement stay
+            holder_count:
+              fragment(
+                "LEAST(GREATEST(COALESCE(?, 0) - ? + ?, 0), ?)",
+                t.holder_count,
+                type(^old_holder_count, :integer),
+                type(^holder_recount, :integer),
+                @int4_max
+              ),
+            updated_at: ^DateTime.utc_now()
+          ]
+        ]
+      )
+
+    Repo.update_all(query, [], timeout: query_timeout())
   end
 
   ## Covered deltas (block re-fetch corrections)

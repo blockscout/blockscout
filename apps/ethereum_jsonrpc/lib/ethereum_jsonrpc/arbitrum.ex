@@ -37,6 +37,23 @@ defmodule EthereumJSONRPC.Arbitrum do
           :data => binary()
         }
 
+  @typedoc """
+  This type describes the state of the rollup after a rollup node or a BoLD
+  assertion. The events `NodeCreated` and `AssertionCreated` of the Rollup
+  contract hold it.
+
+  * `"rollup_block_hash"` - The hash of the last rollup block of the state
+  * `"send_root"` - The root of the tree of the L2-to-L1 messages sent up to this block
+  * `"batch_number"` - The number of the batch that the next rollup message belongs to
+  * `"position_in_batch"` - The number of the messages of this batch that the state includes
+  """
+  @type rollup_state :: %{
+          :rollup_block_hash => EthereumJSONRPC.hash(),
+          :send_root => EthereumJSONRPC.hash(),
+          :batch_number => non_neg_integer(),
+          :position_in_batch => non_neg_integer()
+        }
+
   @doc """
     Retrieves specific contract addresses associated with Arbitrum rollup contract.
 
@@ -147,38 +164,165 @@ defmodule EthereumJSONRPC.Arbitrum do
   end
 
   @doc """
-    Retrieves the L1 block number in which the rollup node with the provided index was created.
+    Retrieves the parent chain block number in which the rollup node with the provided index was created.
 
-    This function fetches node information by specified node index
-    It invokes Rollup contract method `getNode(nodeNum)` to obtain the required data.
+    The function calls the Rollup contract method `getNodeCreationBlockForLogLookup(nodeNum)`.
+    The result of this method is correct for a search of the `NodeCreated` event,
+    also when the parent chain is an Arbitrum chain.
+
+    Rollup contracts before nitro-contracts v1.1.0 do not have this method, and
+    the function returns an error for them. This is intentional. There is no
+    fallback to the `createdAtBlock` property of `getNode(nodeNum)`, for these reasons:
+    - If the parent chain is an Arbitrum chain, `createdAtBlock` is a block
+      number of L1, not of the parent chain. A search of the `NodeCreated` event
+      by this number reads the wrong block.
+    - No new chain gets a contract older than v1.1.0, and the support of such
+      chains is not planned.
 
     ## Parameters
     - `rollup_address`: The address of the Arbitrum rollup contract from which
                       information is being retrieved.
     - `node_index`: index of the requested rollup node
-    - `json_rpc_named_arguments`: Configuration parameters for the JSON RPC connection (L1).
+    - `json_rpc_named_arguments`: Configuration parameters for the JSON RPC connection (parent chain).
 
     ## Returns
-    - {:ok, number} - where `number` is block number (L1) in which the rollup node was created
-      {:error, _} - in case of any failure
+    - `{:ok, number}` - where `number` is block number (parent chain) in which the rollup node was created
+    - `{:error, :contract_failure}` - the call failed in the contract, see
+      `EthereumJSONRPC.contract_failure?/1`. For example, the contract does not
+      have the method, or it does not have the node. The same call gives the
+      same result later.
+    - `{:error, _}` - in case of any other failure, for example a failed request
   """
   @spec get_node_creation_block_number(
           EthereumJSONRPC.address(),
           non_neg_integer(),
           EthereumJSONRPC.json_rpc_named_arguments()
-        ) :: {:ok, non_neg_integer()} | {:error, any()}
+        ) :: {:ok, non_neg_integer()} | {:error, :contract_failure} | {:error, any()}
   def get_node_creation_block_number(rollup_address, node_index, json_rpc_l1_named_arguments) do
     case read_contract(
            rollup_address,
-           ArbitrumContracts.get_node_selector(),
+           ArbitrumContracts.get_node_creation_block_for_log_lookup_selector(),
            [node_index],
            ArbitrumContracts.rollup_contract_abi(),
            json_rpc_l1_named_arguments
          ) do
-      # `createdAtBlock` property of node tuple
-      {:ok, [fields]} -> {:ok, fields |> Kernel.elem(10)}
-      {:error, err} -> {:error, err}
+      {:ok, [block_number]} -> {:ok, block_number}
+      {:error, err} -> {:error, creation_block_error(err)}
     end
+  end
+
+  @doc """
+    Retrieves the parent chain block number in which the BoLD assertion with the provided hash was created.
+
+    The function calls the Rollup contract method
+    `getAssertionCreationBlockForLogLookup(assertionHash)`. Only the Rollup
+    contracts of the BoLD protocol have this method.
+
+    ## Parameters
+    - `rollup_address`: The address of the Arbitrum rollup contract from which
+                      information is being retrieved.
+    - `assertion_hash`: The hash of the assertion as a hex string starting with "0x"
+    - `json_rpc_named_arguments`: Configuration parameters for the JSON RPC connection (parent chain).
+
+    ## Returns
+    - `{:ok, number}` - where `number` is block number (parent chain) in which the assertion was created
+    - `{:error, :contract_failure}` - the call failed in the contract, see
+      `EthereumJSONRPC.contract_failure?/1`. For example, the contract does not
+      have the method, or it does not have the assertion. The same call gives
+      the same result later.
+    - `{:error, _}` - in case of any other failure, for example a failed request
+  """
+  @spec get_assertion_creation_block_number(
+          EthereumJSONRPC.address(),
+          EthereumJSONRPC.hash(),
+          EthereumJSONRPC.json_rpc_named_arguments()
+        ) :: {:ok, non_neg_integer()} | {:error, :contract_failure} | {:error, any()}
+  def get_assertion_creation_block_number(rollup_address, "0x" <> _ = assertion_hash, json_rpc_l1_named_arguments) do
+    case read_contract(
+           rollup_address,
+           ArbitrumContracts.get_assertion_creation_block_for_log_lookup_selector(),
+           [assertion_hash],
+           ArbitrumContracts.rollup_contract_abi(),
+           json_rpc_l1_named_arguments
+         ) do
+      {:ok, [block_number]} -> {:ok, block_number}
+      {:error, err} -> {:error, creation_block_error(err)}
+    end
+  end
+
+  # Tells a call that failed in the contract from the other failures of a
+  # call, for example a failed request. `EthereumJSONRPC.contract_failure?/1`
+  # knows how the different RPC nodes word such an error.
+  @spec creation_block_error(any()) :: :contract_failure | any()
+  defp creation_block_error(error) do
+    if EthereumJSONRPC.contract_failure?({:error, error}), do: :contract_failure, else: error
+  end
+
+  @doc """
+    Parses a `NodeCreated` event of the Rollup contract and extracts the state of
+    the rollup after the node.
+
+    ## Parameters
+    - `event`: A log entry in the shape of an `eth_getLogs` response, with the
+      `"data"` key.
+
+    ## Returns
+    - A map describing the state of the rollup after the node, see `t:rollup_state/0`
+  """
+  @spec node_created_event_parse(%{String.t() => any()}) :: rollup_state()
+  def node_created_event_parse(event) do
+    [
+      _execution_hash,
+      {_before_state, {global_state, _machine_status}, _blocks_count},
+      _after_inbox_batch_acc,
+      _wasm_module_root,
+      _inbox_max_count
+    ] =
+      event
+      |> Map.get("data")
+      |> decode_data(ArbitrumEvents.node_created_unindexed_params())
+
+    global_state_to_rollup_state(global_state)
+  end
+
+  @doc """
+    Parses an `AssertionCreated` event of the Rollup contract of the BoLD protocol
+    and extracts the state of the rollup after the assertion.
+
+    ## Parameters
+    - `event`: A log entry in the shape of an `eth_getLogs` response, with the
+      `"data"` key.
+
+    ## Returns
+    - A map describing the state of the rollup after the assertion, see `t:rollup_state/0`
+  """
+  @spec assertion_created_event_parse(%{String.t() => any()}) :: rollup_state()
+  def assertion_created_event_parse(event) do
+    [
+      {_before_state_data, _before_state, {global_state, _machine_status, _end_history_root}},
+      _after_inbox_batch_acc,
+      _inbox_max_count,
+      _wasm_module_root,
+      _required_stake,
+      _challenge_manager,
+      _confirm_period_blocks
+    ] =
+      event
+      |> Map.get("data")
+      |> decode_data(ArbitrumEvents.assertion_created_unindexed_params())
+
+    global_state_to_rollup_state(global_state)
+  end
+
+  # Converts the `GlobalState` structure of the Rollup contract to a map.
+  @spec global_state_to_rollup_state({[binary()], [non_neg_integer()]}) :: rollup_state()
+  defp global_state_to_rollup_state({[rollup_block_hash, send_root], [batch_number, position_in_batch]}) do
+    %{
+      rollup_block_hash: "0x" <> Base.encode16(rollup_block_hash, case: :lower),
+      send_root: "0x" <> Base.encode16(send_root, case: :lower),
+      batch_number: batch_number,
+      position_in_batch: position_in_batch
+    }
   end
 
   @doc """

@@ -41,6 +41,36 @@ defmodule ConfigHelperTest do
     end
   end
 
+  describe "parse_integer_or_nil_env_var!/1" do
+    test "returns nil when the env var is unset or blank" do
+      System.delete_env("INDEXER_BLOCK_REWARD_LAST_BLOCK")
+      assert ConfigHelper.parse_integer_or_nil_env_var!("INDEXER_BLOCK_REWARD_LAST_BLOCK") == nil
+
+      System.put_env("INDEXER_BLOCK_REWARD_LAST_BLOCK", " ")
+      assert ConfigHelper.parse_integer_or_nil_env_var!("INDEXER_BLOCK_REWARD_LAST_BLOCK") == nil
+    end
+
+    test "parses a non-negative integer" do
+      System.put_env("INDEXER_BLOCK_REWARD_LAST_BLOCK", " 15537393 ")
+      assert ConfigHelper.parse_integer_or_nil_env_var!("INDEXER_BLOCK_REWARD_LAST_BLOCK") == 15_537_393
+
+      System.put_env("INDEXER_BLOCK_REWARD_LAST_BLOCK", "0")
+      assert ConfigHelper.parse_integer_or_nil_env_var!("INDEXER_BLOCK_REWARD_LAST_BLOCK") == 0
+    end
+
+    test "raises on anything else" do
+      for value <- ["15_537_393", "0xed14f1", "-1", "last"] do
+        System.put_env("INDEXER_BLOCK_REWARD_LAST_BLOCK", value)
+
+        assert_raise RuntimeError,
+                     "INDEXER_BLOCK_REWARD_LAST_BLOCK must be a non-negative integer, got: #{value}",
+                     fn ->
+                       ConfigHelper.parse_integer_or_nil_env_var!("INDEXER_BLOCK_REWARD_LAST_BLOCK")
+                     end
+      end
+    end
+  end
+
   describe "parse_path_env_var/2" do
     test "common case" do
       System.put_env("NFT_MEDIA_HANDLER_BUCKET_FOLDER", "test")

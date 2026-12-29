@@ -81,17 +81,17 @@ defmodule BlockScoutWeb.Mixfile do
       # GraphQL toolkit
       {:absinthe, "~> 1.5"},
       # Integrates Absinthe subscriptions with Phoenix
-      {:absinthe_phoenix, "~> 2.0.0"},
+      {:absinthe_phoenix, "~> 2.1.1"},
       # Plug support for Absinthe
       {:absinthe_plug, git: "https://github.com/blockscout/absinthe_plug.git", tag: "1.5.8", override: true},
       # Absinthe support for the Relay framework
-      {:absinthe_relay, "~> 1.5"},
+      {:absinthe_relay, "~> 2.0"},
       {:benchee, "~> 1.5.0", only: :test},
       {:bypass, "~> 2.1", only: :test},
       # To add (CORS)(https://www.w3.org/TR/cors/)
       {:cors_plug, "~> 3.0"},
       # For Absinthe to load data in batches
-      {:dataloader, "~> 2.0.0"},
+      {:dataloader, "~> 2.1.0"},
       {:dialyxir, "~> 1.1", only: [:dev, :test], runtime: false},
       # Need until https://github.com/absinthe-graphql/absinthe_relay/pull/125 is released, then can be removed
       # The current `absinthe_relay` is compatible though as shown from that PR

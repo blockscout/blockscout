@@ -240,5 +240,42 @@ defmodule Explorer.Chain.CsvExport.Token.TransfersTest do
 
       assert length(rows) == 150
     end
+
+    test "keeps the latest transfers of the period when cut by the export limit", %{
+      from_period: from_period,
+      to_period: to_period
+    } do
+      Application.put_env(:explorer, :csv_export_limit, 2)
+
+      token = insert(:token, type: "ERC-20", decimals: 18, symbol: "TKN")
+
+      [_oldest, middle, newest] =
+        Enum.map(1..3, fn _i ->
+          transaction =
+            :transaction
+            |> insert()
+            |> with_block()
+
+          insert(:token_transfer,
+            transaction: transaction,
+            token_contract_address: token.contract_address,
+            token_type: "ERC-20",
+            block_number: transaction.block_number,
+            amount: Decimal.new(1)
+          )
+        end)
+
+      [_header | rows] =
+        token.contract_address_hash
+        |> TokenTransfersExporter.export(from_period, to_period, [], nil, nil)
+        |> Enum.to_list()
+        |> IO.iodata_to_binary()
+        |> String.split("\r\n", trim: true)
+
+      assert Enum.map(rows, &(&1 |> String.split(",") |> hd())) == [
+               to_string(newest.transaction_hash),
+               to_string(middle.transaction_hash)
+             ]
+    end
   end
 end

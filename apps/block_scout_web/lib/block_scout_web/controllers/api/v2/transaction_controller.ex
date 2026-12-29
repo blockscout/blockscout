@@ -53,7 +53,8 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
     BlobView,
     Ethereum.DepositController,
     Ethereum.DepositView,
-    InternalTransactionsPendingStatusHelper
+    InternalTransactionsPendingStatusHelper,
+    LogsPendingStatusHelper
   }
 
   alias BlockScoutWeb.MicroserviceInterfaces.TransactionInterpretation, as: TransactionInterpretationService
@@ -67,7 +68,6 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   alias Explorer.Chain.Cache.Counters.{NewPendingTransactionsCount, Transactions24hCount}
   alias Explorer.Chain.{FheOperation, Hash, SmartContract, Transaction}
   alias Explorer.Chain.Optimism.TransactionBatch, as: OptimismTransactionBatch
-  alias Explorer.Chain.Scroll.Reader, as: ScrollReader
   alias Explorer.Chain.Token.Instance
   alias Explorer.Chain.ZkSync.Reader, as: ZkSyncReader
   alias Indexer.Fetcher.OnDemand.FirstTrace, as: FirstTraceOnDemand
@@ -196,7 +196,6 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
 
         :suave ->
           @transaction_necessity_by_association
-          |> Map.put(:logs, :optional)
           |> Map.put([execution_node: :names], :optional)
           |> Map.put([wrapped_to_address: :names], :optional)
 
@@ -427,40 +426,6 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
     handle_block_range_transactions(conn, params, l2_block_number_from, l2_block_number_to)
   end
 
-  operation :scroll_batch,
-    summary: "List L2 transactions in a Scroll batch",
-    description: "Retrieves L2 transactions bound to a specific Scroll batch number.",
-    parameters:
-      base_params() ++
-        [batch_number_param()] ++ define_paging_params(["block_number", "index"]),
-    responses: [
-      ok:
-        {"Scroll batch transactions.", "application/json",
-         paginated_response(
-           items: Schemas.Transaction,
-           next_page_params_example: %{
-             "block_number" => 14_127_868,
-             "index" => 0
-           }
-         )},
-      unprocessable_entity: JsonErrorResponse.response()
-    ]
-
-  @doc """
-    Function to handle GET requests to `/api/v2/transactions/scroll-batch/:batch_number` endpoint.
-    It renders the list of L2 transactions bound to the specified batch.
-  """
-  @spec scroll_batch(Plug.Conn.t(), map()) :: Plug.Conn.t()
-  def scroll_batch(conn, %{batch_number_param: batch_number} = params) do
-    {l2_block_number_from, l2_block_number_to} =
-      case ScrollReader.batch(batch_number, @api_true) do
-        {:ok, batch} -> {batch.l2_block_range.from, batch.l2_block_range.to}
-        _ -> {nil, nil}
-      end
-
-    handle_block_range_transactions(conn, params, l2_block_number_from, l2_block_number_to)
-  end
-
   # Processes and renders transactions for a specified L2 block range into an HTTP response.
   #
   # This function retrieves a list of transactions for a given L2 block range and formats
@@ -617,10 +582,11 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   end
 
   defp render_raw_trace_response(conn, transaction) do
-    if is_nil(transaction.block_number) do
+    # post-exec transactions are not executed, so the call returned by the node for them is synthetic
+    if is_nil(transaction.block_number) or Transaction.op_stack_post_exec_transaction?(transaction) do
       conn
       |> put_status(200)
-      |> render(:raw_trace, %{internal_transactions: []})
+      |> render(:raw_trace, %{raw_traces: []})
     else
       FirstTraceOnDemand.maybe_trigger_fetch(transaction, @api_true)
 
@@ -777,6 +743,7 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
         {"Event logs for the specified transaction, with pagination.", "application/json",
          paginated_response(
            items: Schemas.Log,
+           include_pending_status?: true,
            next_page_params_example: %{
              "index" => 124,
              "block_number" => 21_925_703
@@ -803,7 +770,9 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
         |> Keyword.merge(paging_options(params))
         |> Keyword.merge(@api_true)
 
-      logs_plus_one = Chain.transaction_to_logs(transaction_hash, full_options)
+      pending_status? = LogsPendingStatusHelper.transaction_logs_pending?(transaction.block_number)
+
+      logs_plus_one = if pending_status?, do: [], else: Chain.transaction_to_logs(transaction_hash, full_options)
 
       {logs, next_page_params} = paginate_list(logs_plus_one, params, full_options[:paging_options])
 
@@ -813,7 +782,8 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
         transaction: transaction,
         transaction_hash: transaction_hash,
         logs: logs |> maybe_preload_ens_and_metadata(),
-        next_page_params: next_page_params
+        next_page_params: next_page_params,
+        pending_status?: pending_status?
       })
     end
   end
@@ -834,7 +804,8 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
         )
       },
       not_found: NotFoundResponse.response(),
-      unprocessable_entity: JsonErrorResponse.response()
+      unprocessable_entity: JsonErrorResponse.response(),
+      internal_server_error: Schemas.ErrorResponses.InternalServerErrorResponse.response()
     ]
 
   operation :fhe_operations,
@@ -888,17 +859,15 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   """
   @spec state_changes(Plug.Conn.t(), map()) :: Plug.Conn.t() | {atom(), any()}
   def state_changes(conn, %{transaction_hash_param: transaction_hash_string} = params) do
-    with {:ok, transaction, _transaction_hash} <- validate_transaction(transaction_hash_string, params) do
-      paging_opts = paging_options(params)
-
-      state_changes_plus_next_page =
-        transaction
-        |> TransactionStateHelper.state_changes(
-          paging_opts
-          |> Keyword.merge(@api_true)
-          |> Keyword.put(:ip, AccessHelper.conn_to_ip_string(conn))
-        )
-
+    with {:ok, transaction, _transaction_hash} <- validate_transaction(transaction_hash_string, params),
+         paging_opts = paging_options(params),
+         {:ok, state_changes_plus_next_page} <-
+           TransactionStateHelper.state_changes(
+             transaction,
+             paging_opts
+             |> Keyword.merge(@api_true)
+             |> Keyword.put(:ip, AccessHelper.conn_to_ip_string(conn))
+           ) do
       {state_changes, next_page_params} =
         next_page_params_for_state_changes(state_changes_plus_next_page, params, paging_opts[:paging_options])
 

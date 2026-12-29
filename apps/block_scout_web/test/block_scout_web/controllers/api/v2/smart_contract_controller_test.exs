@@ -1914,26 +1914,6 @@ defmodule BlockScoutWeb.API.V2.SmartContractControllerTest do
       assert sc["address"]["is_contract"] == true
     end
 
-    if Application.compile_env(:explorer, :chain_type) == :zilliqa do
-      test "get filtered scilla smart contracts when language is set", %{conn: conn} do
-        smart_contract = insert(:smart_contract, language: :scilla, abi: nil)
-        insert(:smart_contract)
-        request = get(conn, "/api/v2/smart-contracts", %{"filter" => "scilla"})
-
-        assert %{"items" => [sc], "next_page_params" => nil} = json_response(request, 200)
-        compare_item(smart_contract, sc)
-        assert sc["address"]["is_verified"] == true
-        assert sc["address"]["is_contract"] == true
-      end
-
-      test "scilla contracts are not returned when yul filter is applied", %{conn: conn} do
-        insert(:smart_contract, language: :scilla, abi: nil)
-        request = get(conn, "/api/v2/smart-contracts", %{"filter" => "yul"})
-
-        assert %{"items" => [], "next_page_params" => nil} = json_response(request, 200)
-      end
-    end
-
     test "check pagination", %{conn: conn} do
       smart_contracts =
         for _ <- 0..50 do

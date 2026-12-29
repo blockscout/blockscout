@@ -42,6 +42,19 @@ defmodule BlockScoutWeb.API.V2.TransactionViewTest do
       refute :op_stack_l1_attributes_transaction in TransactionView.transaction_types(%{l1_attributes | index: 1})
       refute :op_stack_l1_attributes_transaction in TransactionView.transaction_types(%{l1_attributes | index: nil})
     end
+
+    test "does not label PostExec transactions as contract creations on OP Stack chains" do
+      value = %Wei{value: Decimal.new(0)}
+      post_exec = build(:transaction, type: 0x7D, index: 1, value: value, to_address: nil, to_address_hash: nil)
+
+      if Application.get_env(:explorer, :chain_type) == :optimism do
+        assert TransactionView.transaction_types(post_exec) == [:op_stack_post_exec_transaction]
+      else
+        assert TransactionView.transaction_types(post_exec) == [:contract_creation]
+      end
+
+      assert TransactionView.transaction_types(%{post_exec | type: 2}) == [:contract_creation]
+    end
   end
 
   test "loads historic exchange rates once for a transaction list", %{conn: conn} do

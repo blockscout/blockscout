@@ -13,6 +13,37 @@ defmodule EthereumJSONRPCTest do
 
   @moduletag :capture_log
 
+  describe "quantity_to_integer/1" do
+    test "converts a hex quantity" do
+      assert quantity_to_integer("0x1b4") == 436
+    end
+
+    test "passes an integer through" do
+      assert quantity_to_integer(436) == 436
+    end
+
+    test "converts a decimal string" do
+      assert quantity_to_integer("436") == 436
+    end
+
+    # import paths rely on the raise to requeue instead of importing nil values
+    test "raises on an empty 0x quantity" do
+      assert_raise ArgumentError, fn -> quantity_to_integer("0x") end
+    end
+
+    test "raises on a non-hex payload" do
+      assert_raise ArgumentError, fn -> quantity_to_integer("0xzz") end
+    end
+
+    test "raises on a partially-hex payload" do
+      assert_raise ArgumentError, fn -> quantity_to_integer("0x1b4zz") end
+    end
+
+    test "returns nil for a non-quantity term" do
+      assert quantity_to_integer(nil) == nil
+    end
+  end
+
   describe "fetch_balances/1" do
     test "with all valid hash_data returns {:ok, addresses_params}", %{
       json_rpc_named_arguments: json_rpc_named_arguments
@@ -260,12 +291,30 @@ defmodule EthereumJSONRPCTest do
     @tag :no_geth
     test "fetches beneficiaries from variant API", %{json_rpc_named_arguments: json_rpc_named_arguments} do
       if json_rpc_named_arguments[:transport] == EthereumJSONRPC.Mox do
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id}], _ ->
+          {:ok, [%{id: id, result: []}]}
+        end)
+
+        assert EthereumJSONRPC.fetch_beneficiaries([1], json_rpc_named_arguments) ==
+                 {:ok, %FetchedBeneficiaries{params_set: MapSet.new(), errors: []}}
+      end
+    end
+
+    @tag :no_geth
+    test "reports an error for a block the node sends no response for", %{
+      json_rpc_named_arguments: json_rpc_named_arguments
+    } do
+      if json_rpc_named_arguments[:transport] == EthereumJSONRPC.Mox do
         expect(EthereumJSONRPC.Mox, :json_rpc, fn _, _ ->
           {:ok, []}
         end)
 
         assert EthereumJSONRPC.fetch_beneficiaries([1], json_rpc_named_arguments) ==
-                 {:ok, %FetchedBeneficiaries{params_set: MapSet.new(), errors: []}}
+                 {:ok,
+                  %FetchedBeneficiaries{
+                    params_set: MapSet.new(),
+                    errors: [%{code: 404, message: "No response", data: %{block_quantity: "0x1"}}]
+                  }}
       end
     end
   end

@@ -23,6 +23,8 @@ defmodule Explorer.Chain.Celo.Epoch do
     TokenTransfer
   }
 
+  alias Explorer.Utility.DeferredImportQueue
+
   @required_attrs ~w(number)a
   @optional_attrs ~w(fetched? start_block_number end_block_number start_processing_block_hash end_processing_block_hash)a
 
@@ -90,6 +92,10 @@ defmodule Explorer.Chain.Celo.Epoch do
 
   @doc """
   Returns a stream of epochs with unfetched rewards.
+
+  The rewards are derived from the logs of the processing blocks, so an epoch is
+  skipped while the logs of any block from the first to the last of them are
+  deferred, see `Explorer.Utility.DeferredImportQueue`.
   """
   @spec stream_unfetched_epochs(
           initial :: accumulator,
@@ -99,15 +105,27 @@ defmodule Explorer.Chain.Celo.Epoch do
         when accumulator: term()
   def stream_unfetched_epochs(initial, reducer, limited? \\ false)
       when is_function(reducer, 2) do
+    deferred_logs_query =
+      from(
+        queue in DeferredImportQueue,
+        where:
+          queue.kind == :logs and
+            queue.block_number >= parent_as(:start_processing_block).number and
+            queue.block_number <= parent_as(:end_processing_block).number
+      )
+
     query =
       from(
         epoch in __MODULE__,
         join: start_processing_block in assoc(epoch, :start_processing_block),
+        as: :start_processing_block,
         join: end_processing_block in assoc(epoch, :end_processing_block),
+        as: :end_processing_block,
         where:
           epoch.fetched? == false and
             start_processing_block.consensus == true and
-            end_processing_block.consensus == true,
+            end_processing_block.consensus == true and
+            not exists(deferred_logs_query),
         order_by: [desc: epoch.number]
       )
 

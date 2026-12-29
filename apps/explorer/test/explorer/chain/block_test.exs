@@ -348,25 +348,40 @@ defmodule Explorer.Chain.BlockTest do
     end
   end
 
-  describe "stream_blocks_without_rewards/2" do
+  describe "block_numbers_without_rewards_page/3" do
     test "includes consensus blocks" do
-      %Block{hash: consensus_hash} = insert(:block, consensus: true)
+      %Block{number: consensus_number} = insert(:block, consensus: true)
 
-      assert {:ok, [%Block{hash: ^consensus_hash}]} = Block.stream_blocks_without_rewards([], &[&1 | &2])
+      assert [^consensus_number] = Block.block_numbers_without_rewards_page(nil, 10)
     end
 
     test "does not include consensus block that has a reward" do
       %Block{hash: consensus_hash, miner_hash: miner_hash} = insert(:block, consensus: true)
       insert(:reward, address_hash: miner_hash, block_hash: consensus_hash)
 
-      assert {:ok, []} = Block.stream_blocks_without_rewards([], &[&1 | &2])
+      assert [] = Block.block_numbers_without_rewards_page(nil, 10)
     end
 
     # https://github.com/poanetwork/blockscout/issues/1310 regression test
     test "does not include non-consensus blocks" do
       insert(:block, consensus: false)
 
-      assert {:ok, []} = Block.stream_blocks_without_rewards([], &[&1 | &2])
+      assert [] = Block.block_numbers_without_rewards_page(nil, 10)
+    end
+
+    test "does not include blocks after last_block_number" do
+      insert(:block, number: 10, consensus: true)
+      insert(:block, number: 11, consensus: true)
+
+      assert [10] = Block.block_numbers_without_rewards_page(nil, 10, 10)
+    end
+
+    test "returns the page following the given number" do
+      Enum.each(1..5, &insert(:block, number: &1, consensus: true))
+
+      assert [5, 4] = Block.block_numbers_without_rewards_page(nil, 2)
+      assert [3, 2] = Block.block_numbers_without_rewards_page(4, 2)
+      assert [1] = Block.block_numbers_without_rewards_page(2, 2)
     end
   end
 

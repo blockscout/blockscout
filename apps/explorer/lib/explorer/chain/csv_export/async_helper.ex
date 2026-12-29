@@ -181,6 +181,16 @@ defmodule Explorer.Chain.CsvExport.AsyncHelper do
     csv_export_config()[:db_timeout]
   end
 
+  @doc """
+  Returns the database query timeout for CSV exports run in background jobs.
+
+  Falls back to `db_timeout/0` when not configured.
+  """
+  @spec async_db_timeout() :: non_neg_integer()
+  def async_db_timeout do
+    csv_export_config()[:async_db_timeout] || db_timeout()
+  end
+
   @spec csv_export_config() :: list()
   defp csv_export_config do
     Application.get_env(:explorer, Explorer.Chain.CsvExport)

@@ -27,25 +27,17 @@ defmodule Explorer.Chain.Optimism.WithdrawalTest do
 
     @l2_block_number 123_456_789
 
-    setup do
-      # logs without `first_topic` are joined by `first_topic_id` only once the migration is started
-      set_fill_logs_optimized_fields_migration_started()
-      :ok
-    end
-
     describe "list/1" do
       test "fills `msg_log_data` of `MessagePassed` logs stored with `compressed_data` only" do
-        compressed_log_data = %Data{bytes: <<1, 2, 3>>}
-        legacy_log_data = %Data{bytes: <<4, 5, 6>>}
+        first_log_data = %Data{bytes: <<1, 2, 3>>}
+        second_log_data = %Data{bytes: <<4, 5, 6>>}
 
-        # imported by v12+: the payload is stored in `compressed_data` only
-        insert_withdrawal_with_message_passed_log(1, data: nil, compressed_data: compressed_log_data)
-        # not processed by the `fill_logs_compressed_data` migration yet
-        insert_withdrawal_with_message_passed_log(2, data: legacy_log_data, compressed_data: nil)
+        insert_withdrawal_with_message_passed_log(1, data: nil, compressed_data: first_log_data)
+        insert_withdrawal_with_message_passed_log(2, data: nil, compressed_data: second_log_data)
 
         withdrawals = Withdrawal.list()
 
-        assert [{2, legacy_log_data}, {1, compressed_log_data}] ==
+        assert [{2, second_log_data}, {1, first_log_data}] ==
                  Enum.map(withdrawals, &{Decimal.to_integer(&1.msg_nonce), &1.msg_log_data})
 
         refute Enum.any?(withdrawals, &Map.has_key?(&1, :msg_log_compressed_data))
@@ -233,6 +225,107 @@ defmodule Explorer.Chain.Optimism.WithdrawalTest do
         assert {"In challenge period", challenge_period_end} = Withdrawal.status(withdrawal)
         assert_in_delta DateTime.to_unix(challenge_period_end), DateTime.to_unix(days_ago(-5)), 5
       end
+    end
+
+    describe "status/3 for legacy CELO withdrawals" do
+      @kulfi_activation_block @l2_block_number + 1
+
+      setup do
+        initial_chain_identity = Application.get_env(:explorer, :chain_identity)
+        initial_celo_config = Application.get_env(:explorer, :celo)
+
+        Application.put_env(:explorer, :chain_identity, {:optimism, :celo})
+
+        Application.put_env(
+          :explorer,
+          :celo,
+          Keyword.put(initial_celo_config || [], :kulfi_activation_block, @kulfi_activation_block)
+        )
+
+        # the cache is shared between tests, so the current value is read
+        # (without triggering the fallback) and restored after each test
+        %{id: initial_chain_id} = ChainId.current_values([:id])
+        ChainId.set_id(42_220)
+
+        on_exit(fn ->
+          ChainId.set_id(initial_chain_id)
+          Application.put_env(:explorer, :chain_identity, initial_chain_identity)
+          Application.put_env(:explorer, :celo, initial_celo_config)
+        end)
+
+        enable_fault_proofs()
+
+        :ok
+      end
+
+      test "returns `Void` for an unfinalized pre-Kulfi withdrawal carrying CELO" do
+        withdrawal = Map.put(withdrawal(), :msg_log_data, message_passed_data(1))
+
+        # the withdrawal could be proven, and the proof could be mature
+        insert_game(20, created_days_ago: 30, resolved_days_ago: 26)
+        insert_proven_event(withdrawal, 20, game_index: 20)
+
+        assert {"Void", nil} == Withdrawal.status(withdrawal)
+      end
+
+      test "returns `Relayed` for a finalized pre-Kulfi withdrawal carrying CELO" do
+        withdrawal =
+          withdrawal()
+          |> Map.put(:msg_log_data, message_passed_data(1))
+          |> Map.put(:l1_transaction_hash, transaction_hash())
+
+        assert {"Relayed", nil} == Withdrawal.status(withdrawal)
+      end
+
+      test "keeps the regular status for a pre-Kulfi withdrawal without value" do
+        withdrawal = Map.put(withdrawal(), :msg_log_data, message_passed_data(0))
+
+        insert_game(20, created_days_ago: 10, resolved_days_ago: 6)
+
+        assert {"Ready to prove", nil} == Withdrawal.status(withdrawal)
+      end
+
+      test "keeps the regular status when the `MessagePassed` event data is unknown" do
+        insert_game(20, created_days_ago: 10, resolved_days_ago: 6)
+
+        assert {"Ready to prove", nil} == Withdrawal.status(withdrawal())
+        assert {"Ready to prove", nil} == Withdrawal.status(Map.put(withdrawal(), :msg_log_data, nil))
+      end
+
+      test "keeps the regular status for a withdrawal initiated since the Kulfi activation block" do
+        withdrawal =
+          withdrawal()
+          |> Map.put(:msg_log_data, message_passed_data(1))
+          |> Map.put(:l2_block_number, @kulfi_activation_block)
+
+        insert_game(20, created_days_ago: 10, resolved_days_ago: 6, l2_block_number: @kulfi_activation_block)
+
+        assert {"Ready to prove", nil} == Withdrawal.status(withdrawal)
+      end
+
+      test "keeps the regular status when the Kulfi activation block is not configured" do
+        Application.put_env(:explorer, :celo, kulfi_activation_block: nil)
+
+        withdrawal = Map.put(withdrawal(), :msg_log_data, message_passed_data(1))
+        insert_game(20, created_days_ago: 10, resolved_days_ago: 6)
+
+        assert {"Ready to prove", nil} == Withdrawal.status(withdrawal)
+      end
+
+      test "keeps the regular status on other OP Stack chains" do
+        Application.put_env(:explorer, :chain_identity, {:optimism, nil})
+
+        withdrawal = Map.put(withdrawal(), :msg_log_data, message_passed_data(1))
+        insert_game(20, created_days_ago: 10, resolved_days_ago: 6)
+
+        assert {"Ready to prove", nil} == Withdrawal.status(withdrawal)
+      end
+    end
+
+    # Builds the data of a `MessagePassed` event with the given message value:
+    # `value`, `gasLimit`, the offset of empty `data`, `withdrawalHash`, and the `data` length.
+    defp message_passed_data(value) do
+      %Data{bytes: <<value::size(256), 100_000::size(256), 0x80::size(256), 0::size(256), 0::size(256)>>}
     end
 
     # Makes the chain look like the one with active Fault Proofs: stores the constants

@@ -16,6 +16,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
     Address,
     Address.CoinBalance,
     Block,
+    Import,
     InternalTransaction,
     Log,
     PendingOperationsHelper,
@@ -30,6 +31,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
   alias Explorer.Account.{Identity, WatchlistAddress}
   alias Explorer.Chain.Address.CurrentTokenBalance
   alias Explorer.Chain.Beacon.Deposit, as: BeaconDeposit
+  alias Explorer.Utility.DeferredImportQueue
   alias Indexer.Fetcher.OnDemand.ContractCode, as: ContractCodeOnDemand
   alias Plug.Conn
 
@@ -2631,6 +2633,115 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       assert response_default = json_response(request_default, 200)
       assert Enum.count(response_default["items"]) == 2
     end
+
+    # `EthereumJSONRPC.RSK` and `EthereumJSONRPC.Filecoin` variants trace blocks with `trace_block`
+    if @chain_type not in [:rsk, :filecoin] do
+      test "goes on with the block that fails to be traced on the next page when the storage is disabled", %{
+        conn: conn
+      } do
+        put_internal_transactions_storage_disabled()
+
+        address = insert(:address)
+        address_hash_str = to_string(address.hash)
+        %{address_id: address_id} = insert(:address_id_to_address_hash, address: address)
+
+        for block_number <- 1..3 do
+          insert(:block, number: block_number)
+
+          insert(:deleted_internal_transactions_address_placeholder,
+            address_id: address_id,
+            block_number: block_number,
+            count_tos: 1,
+            count_froms: 0
+          )
+        end
+
+        # `debug_traceBlockByNumber` result with a transaction that transfers value to the address in a nested call
+        block_traces = fn block_quantity ->
+          [
+            %{
+              "result" => %{
+                "calls" => [
+                  %{
+                    "from" => "0x4200000000000000000000000000000000000015",
+                    "gas" => "0xe9a3c",
+                    "gasUsed" => "0x4a28",
+                    "input" => "0x",
+                    "output" => "0x",
+                    "to" => address_hash_str,
+                    "type" => "CALL",
+                    "value" => "0x1"
+                  }
+                ],
+                "from" => "0xdeaddeaddeaddeaddeaddeaddeaddeaddead0001",
+                "gas" => "0xf4240",
+                "gasUsed" => "0xb6f9",
+                "input" => "0x",
+                "output" => "0x",
+                "to" => "0x4200000000000000000000000000000000000015",
+                "type" => "CALL",
+                "value" => "0x0"
+              },
+              "txHash" => "0x" <> String.pad_leading(String.trim_leading(block_quantity, "0x"), 64, "0")
+            }
+          ]
+        end
+
+        # blocks 3 and 2 are traced in one batch, and block 1 fails in another one
+        expect(EthereumJSONRPC.Mox, :json_rpc, 2, fn requests, _ ->
+          {:ok,
+           Enum.map(requests, fn
+             %{id: id, params: ["0x1", _]} -> %{id: id, error: %{code: -32_000, message: "tracing failed"}}
+             %{id: id, params: [block_quantity, _]} -> %{id: id, result: block_traces.(block_quantity)}
+           end)}
+        end)
+
+        request = get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions")
+
+        assert %{
+                 "items" => [%{"block_number" => 3}, %{"block_number" => 2}],
+                 "next_page_params" => next_page_params
+               } = json_response(request, 200)
+
+        assert %{"block_number" => 2, "transaction_index" => 0, "index" => 0} = next_page_params
+
+        # block 1 is traced on the next page
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn requests, _ ->
+          {:ok,
+           Enum.map(requests, fn %{id: id, params: [block_quantity, _]} ->
+             %{id: id, result: block_traces.(block_quantity)}
+           end)}
+        end)
+
+        request = get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions", next_page_params)
+
+        assert %{"items" => [%{"block_number" => 1}], "next_page_params" => nil} = json_response(request, 200)
+      end
+
+      test "returns an error when no block is traced when the storage is disabled", %{conn: conn} do
+        put_internal_transactions_storage_disabled()
+
+        address = insert(:address)
+        %{address_id: address_id} = insert(:address_id_to_address_hash, address: address)
+        insert(:block, number: 1)
+
+        insert(:deleted_internal_transactions_address_placeholder,
+          address_id: address_id,
+          block_number: 1,
+          count_tos: 1,
+          count_froms: 0
+        )
+
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, params: ["0x1", _]}], _ ->
+          {:ok, [%{id: id, error: %{code: -32_000, message: "tracing failed"}}]}
+        end)
+
+        request = get(conn, "/api/v2/addresses/#{address.hash}/internal-transactions")
+
+        assert %{"message" => "Failed to fetch internal transactions of block 1 from the node"} =
+                 json_response(request, 500)
+      end
+    end
   end
 
   describe "/addresses/{address_hash}/blocks-validated" do
@@ -3020,8 +3131,178 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       assert response = json_response(request, 200)
       assert Enum.count(response["items"]) == 1
       assert response["next_page_params"] == nil
+      assert response["meta"] == %{"status" => 1, "message" => nil}
 
       compare_item(log, Enum.at(response["items"], 0))
+    end
+
+    test "reports not processed logs when the scope of the page has deferred logs", %{conn: conn} do
+      address = insert(:address)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      insert(:log,
+        transaction: transaction,
+        transaction_index: transaction.index,
+        index: 1,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        address: address
+      )
+
+      # the first page reaches the chain head
+      DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number + 1], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs")
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 1
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
+    end
+
+    test "doesn't return the logs stored at the heights with not processed logs", %{conn: conn} do
+      address = insert(:address)
+
+      [log, stale_log] =
+        Enum.map(1..2, fn _ ->
+          transaction = :transaction |> insert() |> with_block()
+
+          insert(:log,
+            transaction: transaction,
+            block: transaction.block,
+            block_number: transaction.block_number,
+            address: address
+          )
+        end)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [stale_log.block_number], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs")
+
+      assert %{"items" => [%{"block_number" => block_number}], "meta" => %{"status" => 2}} = json_response(request, 200)
+      assert block_number == log.block_number
+    end
+
+    test "reports not processed logs below the last page", %{conn: conn} do
+      address = insert(:address)
+
+      transaction =
+        :transaction
+        |> insert()
+        |> with_block()
+
+      insert(:log,
+        transaction: transaction,
+        transaction_index: transaction.index,
+        index: 1,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        address: address
+      )
+
+      # the deferred logs below the last page would belong to it
+      DeferredImportQueue.enqueue(Repo, :logs, [transaction.block_number - 1], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs")
+
+      assert response = json_response(request, 200)
+      assert response["next_page_params"] == nil
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
+    end
+
+    test "doesn't report not processed logs below a page followed by another page", %{conn: conn} do
+      address = insert(:address)
+      block = insert_logs_of_two_pages(address)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [block.number - 1], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs")
+
+      assert response = json_response(request, 200)
+      assert response["next_page_params"]
+      assert response["meta"] == %{"status" => 1, "message" => nil}
+
+      # the deferred logs belong to the last page
+      request_2nd_page = get(conn, "/api/v2/addresses/#{address.hash}/logs", response["next_page_params"])
+
+      assert response_2nd_page = json_response(request_2nd_page, 200)
+      assert response_2nd_page["next_page_params"] == nil
+      assert response_2nd_page["meta"]["status"] == 2
+    end
+
+    test "reports not processed logs between the cursor and the page", %{conn: conn} do
+      address = insert(:address)
+      block = insert_logs_of_two_pages(address)
+
+      # the previous page ends above the logs of the address
+      cursor_block_number = block.number + 10
+      paging_params = %{"block_number" => cursor_block_number, "index" => 0}
+
+      # the deferred logs above the cursor belong to the previous pages
+      DeferredImportQueue.enqueue(Repo, :logs, [cursor_block_number + 1], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs", paging_params)
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 50
+      assert response["next_page_params"]
+      assert response["meta"] == %{"status" => 1, "message" => nil}
+
+      DeferredImportQueue.enqueue(Repo, :logs, [block.number + 5], Import.timestamps())
+
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs", paging_params)
+
+      assert response = json_response(request, 200)
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
+    end
+
+    test "doesn't report not processed logs of the cursor block when the cursor index is zero", %{conn: conn} do
+      address = insert(:address)
+      block = insert_logs_of_two_pages(address)
+
+      # the previous page ends with the first log of a block above the logs of the address
+      cursor_block_number = block.number + 10
+      DeferredImportQueue.enqueue(Repo, :logs, [0, cursor_block_number], Import.timestamps())
+
+      request =
+        get(conn, "/api/v2/addresses/#{address.hash}/logs", %{"block_number" => cursor_block_number, "index" => 0})
+
+      assert response = json_response(request, 200)
+      assert Enum.count(response["items"]) == 50
+      assert response["meta"] == %{"status" => 1, "message" => nil}
+
+      # the page after a log with a positive index contains the logs of its block with lower indices
+      request =
+        get(conn, "/api/v2/addresses/#{address.hash}/logs", %{"block_number" => cursor_block_number, "index" => 1})
+
+      assert response = json_response(request, 200)
+
+      assert response["meta"] == %{
+               "status" => 2,
+               "message" => "Some logs within this block range have not yet been processed"
+             }
+
+      # the page after the first log of the genesis is empty
+      request = get(conn, "/api/v2/addresses/#{address.hash}/logs", %{"block_number" => 0, "index" => 0})
+
+      assert response = json_response(request, 200)
+      assert response["items"] == []
+      assert response["meta"] == %{"status" => 1, "message" => nil}
     end
 
     # for some reasons test does not work if run as single test
@@ -6210,7 +6491,7 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
   end
 
   if @chain_identity == {:optimism, :celo} do
-    describe "/addresses/{address_hash}/election-rewards" do
+    describe "/addresses/{address_hash}/celo/election-rewards" do
       setup do
         celo_token = insert(:token)
         usd_token = insert(:token)
@@ -6410,6 +6691,25 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
     Application.get_env(:explorer, PendingOperationsHelper)[:internal_transactions_pending_head_tolerance]
   end
 
+  # The internal transactions are traced on the node by blocks
+  defp put_internal_transactions_storage_disabled do
+    initial_config = Application.get_env(:explorer, InternalTransaction)
+    initial_geth_config = Application.get_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth)
+
+    Application.put_env(:explorer, InternalTransaction, Keyword.merge(initial_config || [], storage_disabled?: true))
+
+    Application.put_env(
+      :ethereum_jsonrpc,
+      EthereumJSONRPC.Geth,
+      Keyword.merge(initial_geth_config || [], tracer: "call_tracer", block_traceable?: true)
+    )
+
+    on_exit(fn ->
+      Application.put_env(:explorer, InternalTransaction, initial_config)
+      Application.put_env(:ethereum_jsonrpc, EthereumJSONRPC.Geth, initial_geth_config)
+    end)
+  end
+
   defp insert_address_internal_transaction(address, block) do
     transaction =
       :transaction
@@ -6423,6 +6723,27 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
       transaction_index: transaction.index,
       from_address: address
     )
+  end
+
+  # Inserts one log more than fits a page, all within one block, and returns the block
+  defp insert_logs_of_two_pages(address) do
+    transaction =
+      :transaction
+      |> insert()
+      |> with_block()
+
+    Enum.each(0..50, fn index ->
+      insert(:log,
+        transaction: transaction,
+        transaction_index: transaction.index,
+        index: index,
+        block: transaction.block,
+        block_number: transaction.block_number,
+        address: address
+      )
+    end)
+
+    transaction.block
   end
 
   defp compare_item(%Address{} = address, json) do

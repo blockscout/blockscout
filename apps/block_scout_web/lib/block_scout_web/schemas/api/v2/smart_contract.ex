@@ -81,7 +81,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.SmartContract do
         has_constructor_args: %Schema{type: :boolean, nullable: true},
         language: %Schema{
           type: :string,
-          enum: ["solidity", "vyper", "yul", "scilla", "stylus_rust", "geas"],
+          enum: ["solidity", "vyper", "yul", "stylus_rust", "geas"],
           nullable: true
         },
         license_type: %Schema{

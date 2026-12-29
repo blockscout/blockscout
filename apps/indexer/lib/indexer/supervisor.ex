@@ -49,6 +49,7 @@ defmodule Indexer.Supervisor do
     BlockReward,
     ContractCode,
     CurrentTokenBalanceImporter,
+    DeferredImportQueue,
     EmptyBlocksSanitizer,
     InternalTransaction,
     PendingBlockOperationsSanitizer,
@@ -196,22 +197,6 @@ defmodule Indexer.Supervisor do
           [json_rpc_named_arguments: json_rpc_named_arguments, memory_monitor: memory_monitor]
         ]),
         configure(Indexer.Fetcher.Shibarium.L1.Supervisor, [[memory_monitor: memory_monitor]]),
-        {Indexer.Fetcher.Scroll.BridgeL1.Supervisor,
-         [
-           [memory_monitor: memory_monitor]
-         ]},
-        {Indexer.Fetcher.Scroll.BridgeL2.Supervisor,
-         [
-           [json_rpc_named_arguments: json_rpc_named_arguments, memory_monitor: memory_monitor]
-         ]},
-        {Indexer.Fetcher.Scroll.L1FeeParam.Supervisor,
-         [
-           [json_rpc_named_arguments: json_rpc_named_arguments, memory_monitor: memory_monitor]
-         ]},
-        {Indexer.Fetcher.Scroll.Batch.Supervisor,
-         [
-           [memory_monitor: memory_monitor]
-         ]},
         configure(ZkSyncTransactionBatch.Supervisor, [
           [json_rpc_named_arguments: json_rpc_named_arguments, memory_monitor: memory_monitor]
         ]),
@@ -246,8 +231,6 @@ defmodule Indexer.Supervisor do
              memory_monitor: memory_monitor
            ]
          ]},
-        {Indexer.Fetcher.Zilliqa.ScillaSmartContracts.Supervisor, [[memory_monitor: memory_monitor]]},
-        {Indexer.Fetcher.Zilliqa.Zrc2Tokens.Supervisor, [[memory_monitor: memory_monitor]]},
         {Indexer.Fetcher.Beacon.Blob.Supervisor, [[memory_monitor: memory_monitor]]},
         {Indexer.Fetcher.Beacon.Deposit.Supervisor, [[json_rpc_named_arguments: json_rpc_named_arguments]]},
         {Indexer.Fetcher.Beacon.Deposit.Status.Supervisor, []},
@@ -256,6 +239,7 @@ defmodule Indexer.Supervisor do
 
         # Out-of-band fetchers
         {EmptyBlocksSanitizer.Supervisor, [[json_rpc_named_arguments: json_rpc_named_arguments]]},
+        {DeferredImportQueue.Supervisor, [[block_fetcher: block_fetcher]]},
         {PendingTransactionsSanitizer, [[json_rpc_named_arguments: json_rpc_named_arguments]]},
         {TokenTotalSupplyUpdater, [[]]},
         {TokenUIMultiplierUpdater, [[]]},

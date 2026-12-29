@@ -17,7 +17,7 @@ JSON-RPC. The `:explorer` and `:indexer` apps use it for every node call. It han
   nonces, block reward beneficiaries, internal transactions and raw traces.
 - **Contract calls.** It encodes and decodes ABI calls (`EthereumJSONRPC.Contract`, `EthereumJSONRPC.Encoder`,
   `EthereumJSONRPC.ERC20`, `EthereumJSONRPC.NFT`).
-- **Chain-specific helpers.** It includes helpers for Arbitrum, ZkSync and Zilliqa (quorum certificates).
+- **Chain-specific helpers.** It includes helpers for Arbitrum and ZkSync.
 - **Resilience.** It provides:
   - separate endpoint pools for regular, trace and `eth_call` requests, each with optional fallbacks
   - `EthereumJSONRPC.Utility.EndpointAvailabilityObserver`, which counts endpoint errors and switches to fallback

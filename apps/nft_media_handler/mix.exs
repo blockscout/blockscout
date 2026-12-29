@@ -29,7 +29,7 @@ defmodule NFTMediaHandler.MixProject do
       {:ex_aws_s3, "~> 2.0"},
       {:hackney, "~> 4.0"},
       {:sweet_xml, "~> 0.7"},
-      {:image, "~> 0.54"},
+      {:image, "~> 1.0"},
       {:httpoison, "~> 3.0"},
       {:xav, "~> 0.10"},
       {:mime, "~> 2.0"},

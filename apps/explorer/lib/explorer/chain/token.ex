@@ -74,7 +74,6 @@ defmodule Explorer.Chain.Token do
   * ERC-721
   * ERC-1155
   * ERC-404
-  * ZRC-2 (for Zilliqa chain type)
   * ERC-7984
   * ERC-8056
 
@@ -85,7 +84,6 @@ defmodule Explorer.Chain.Token do
   * [ERC-777](https://github.com/ethereum/EIPs/blob/master/EIPS/eip-777.md)
   * [ERC-1155](https://github.com/ethereum/EIPs/blob/master/EIPS/eip-1155.md)
   * [ERC-404](https://github.com/Pandora-Labs-Org/erc404)
-  * [ZRC-2](https://github.com/Zilliqa/ZRC/blob/main/zrcs/zrc-2.md)
   * [ERC-7984](https://github.com/ethereum/ERCs/blob/39197cde3e32d8fc7fde74c7d0ce5e67ad4de409/ERCS/erc-7984.md)
   * [ERC-8056](https://eips.ethereum.org/EIPS/eip-8056)
   """
@@ -812,23 +810,6 @@ defmodule Explorer.Chain.Token do
       )
 
     Chain.select_repo(options).exists?(query)
-  end
-
-  @doc """
-  Checks if the given token is ZRC-2 token.
-
-  ## Parameters
-  - `token`: The token to check the type of.
-
-  ## Returns
-  - `true` if this is ZRC-2 token, `false` otherwise.
-  """
-  @spec zrc_2_token?(__MODULE__.t()) :: bool
-  def zrc_2_token?(token) do
-    case Map.get(token, :type) do
-      "ZRC-2" -> true
-      _ -> false
-    end
   end
 
   @doc """

@@ -6,13 +6,12 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.CreateUnfetchedAddressTokenBal
 
   A partial index is only usable when the query's predicate implies the index's,
   so the predicate has to list every token type that query accepts. The `v2`
-  index this one replaces predates ERC-8056 — and ZRC-2, which the Zilliqa
-  variant of the query has always asked for — which would make the planner drop
+  index this one replaces predates ERC-8056, which would make the planner drop
   the index and fall back to a sequential scan of the table.
 
   Listing a type the query does not ask for is harmless the other way round: the
-  index simply holds a few rows that get filtered out afterwards. That is why one
-  predicate covers both the Zilliqa and the ordinary shape of the query.
+  index simply holds a few rows that get filtered out afterwards. That is why the
+  predicate may keep `ZRC-2`, a type the query no longer lists.
 
   `refetch_after < now()` stays out of the predicate: it is not immutable and
   cannot appear in one. Filtering it out of the far smaller set of rows the index

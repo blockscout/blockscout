@@ -464,15 +464,18 @@ defmodule Explorer.Market.Source.CoinGeckoTest do
               [
                 %{
                   date: ~D[2025-02-12],
-                  market_cap: Decimal.new("2.2")
+                  market_cap: Decimal.new("2.2"),
+                  secondary_coin: false
                 },
                 %{
                   date: ~D[2025-02-13],
-                  market_cap: Decimal.new("3.3")
+                  market_cap: Decimal.new("3.3"),
+                  secondary_coin: false
                 },
                 %{
                   date: ~D[2025-02-14],
-                  market_cap: Decimal.new("4.4")
+                  market_cap: Decimal.new("4.4"),
+                  secondary_coin: false
                 }
               ]} == CoinGecko.fetch_market_cap_history(3)
     end
@@ -486,10 +489,41 @@ defmodule Explorer.Market.Source.CoinGeckoTest do
 
       assert {:ok,
               [
-                %{date: ~D[2025-02-13], market_cap: Decimal.new("120.5")},
-                %{date: ~D[2025-02-14], market_cap: Decimal.new("130.5")}
+                %{date: ~D[2025-02-13], market_cap: Decimal.new("120.5"), secondary_coin: false},
+                %{date: ~D[2025-02-14], market_cap: Decimal.new("130.5"), secondary_coin: false}
               ]} == CoinGecko.fetch_market_cap_history(1)
     end
+
+    test "fetches secondary coin market cap history if configured", %{bypass: bypass} do
+      use_secondary_coin_market_cap()
+
+      Bypass.expect_once(bypass, "GET", "/coins/secondary_coin_id/market_chart", fn conn ->
+        assert conn.query_string == "vs_currency=aed&days=3"
+        Conn.resp(conn, 200, json_coin_market_chart())
+      end)
+
+      assert {:ok,
+              [
+                %{date: ~D[2025-02-12], market_cap: Decimal.new("2.2"), secondary_coin: true},
+                %{date: ~D[2025-02-13], market_cap: Decimal.new("3.3"), secondary_coin: true},
+                %{date: ~D[2025-02-14], market_cap: Decimal.new("4.4"), secondary_coin: true}
+              ]} == CoinGecko.fetch_market_cap_history(3)
+    end
+
+    test "returns error if secondary coin is configured for market cap but its id is missing" do
+      use_secondary_coin_market_cap()
+      config = Application.get_env(:explorer, CoinGecko)
+      Application.put_env(:explorer, CoinGecko, Keyword.put(config, :secondary_coin_id, nil))
+
+      refute CoinGecko.market_cap_history_fetching_enabled?()
+      assert {:error, "Secondary coin ID not specified"} == CoinGecko.fetch_market_cap_history(3)
+    end
+  end
+
+  # The configuration is restored by the `on_exit/1` callback of the common `setup`
+  defp use_secondary_coin_market_cap do
+    config = Application.get_env(:explorer, Explorer.Market.Source)
+    Application.put_env(:explorer, Explorer.Market.Source, Keyword.put(config, :market_cap_use_secondary_coin?, true))
   end
 
   defp json_coin(coin_id, fiat_value) do

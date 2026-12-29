@@ -2,8 +2,9 @@
 defmodule Explorer.Chain.Address.LogsTest do
   use Explorer.DataCase
 
-  alias Explorer.Chain.Address
+  alias Explorer.Chain.{Address, Import}
   alias Explorer.Chain.CsvExport.Address.Logs, as: AddressLogsCsvExporter
+  alias Explorer.Utility.DeferredImportQueue
 
   @first_topic_hex_string_1 "0x7fcf532c15f0a6db0bd6d0e038bea71d30d808c7d98cb3bf7268a95bf5081b65"
   @second_topic_hex_string_1 "0x00000000000000000000000098a9dc37d3650b5b30d6c12789b3881ee0b70c16"
@@ -16,6 +17,28 @@ defmodule Explorer.Chain.Address.LogsTest do
   end
 
   describe "export/3" do
+    test "doesn't export the logs stored at the heights with not processed logs" do
+      address = insert(:address)
+
+      Enum.each([10, 11], fn block_number ->
+        transaction = :transaction |> insert() |> with_block(insert(:block, number: block_number))
+        insert(:log, address: address, transaction: transaction, block: transaction.block, block_number: block_number)
+      end)
+
+      DeferredImportQueue.enqueue(Repo, :logs, [11], Import.timestamps())
+
+      now = DateTime.utc_now()
+      period = Enum.map([DateTime.add(now, -1, :minute), now], &DateTime.to_iso8601/1)
+
+      rows =
+        address.hash
+        |> AddressLogsCsvExporter.export(hd(period), List.last(period), [], nil, nil)
+        |> Enum.map(&IO.iodata_to_binary/1)
+
+      assert [_header, row] = rows
+      assert [_transaction_hash, _index, "10" | _] = String.split(row, ",")
+    end
+
     test "exports address logs to csv" do
       address = insert(:address)
 

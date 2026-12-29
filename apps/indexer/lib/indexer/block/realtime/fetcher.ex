@@ -395,14 +395,6 @@ defmodule Indexer.Block.Realtime.Fetcher do
     Indexer.Fetcher.Shibarium.L2.reorg_handle(reorg_block)
   end
 
-  # Removes all rows from `scroll_bridge` and `scroll_l1_fee_params` tables
-  # previously written starting from the reorg block number
-  defp do_remove_assets_by_number(:scroll, reorg_block) do
-    # credo:disable-for-lines:2 Credo.Check.Design.AliasUsage
-    Indexer.Fetcher.Scroll.BridgeL2.reorg_handle(reorg_block)
-    Indexer.Fetcher.Scroll.L1FeeParam.handle_l2_reorg(reorg_block)
-  end
-
   defp do_remove_assets_by_number(_, _), do: :ok
 
   @decorate span(tracer: Tracer)

@@ -221,6 +221,7 @@ config :block_scout_web, Api.GraphQL,
       "0x69e3923eef50eada197c3336d546936d0c994211492c9f947a24c02827568f9f"
     ),
   enabled: ConfigHelper.parse_bool_env_var("API_GRAPHQL_ENABLED", "true"),
+  max_offset: ConfigHelper.parse_integer_env_var("API_GRAPHQL_MAX_OFFSET", 10_000),
   rate_limit_disabled?: ConfigHelper.parse_bool_env_var("API_GRAPHQL_RATE_LIMIT_DISABLED"),
   global_limit: ConfigHelper.parse_integer_env_var("API_GRAPHQL_RATE_LIMIT", default_graphql_rate_limit),
   limit_by_key: ConfigHelper.parse_integer_env_var("API_GRAPHQL_RATE_LIMIT_BY_KEY", default_graphql_rate_limit),
@@ -450,6 +451,9 @@ config :explorer, Explorer.Chain.Cache.OptimismFinalizationPeriod, enabled: Conf
 config :explorer, Explorer.Repo.LockTimeout,
   timeout: ConfigHelper.parse_time_env_var("API_OPTIONAL_QUERIES_LOCK_TIMEOUT", "100ms")
 
+config :explorer, Explorer.Chain.Import.WriteLock,
+  lock_timeout: ConfigHelper.parse_time_env_var("INDEXER_TABLE_WRITE_LOCK_TIMEOUT", "1s")
+
 config :explorer, Explorer.Chain.Cache.Counters.AddressCounters,
   ttl: ConfigHelper.parse_time_env_var("CACHE_ADDRESS_COUNTERS_TTL", "2h"),
   max_dirty_markers: ConfigHelper.parse_integer_env_var("CACHE_ADDRESS_COUNTERS_MAX_DIRTY_MARKERS", 1_000_000, min: 1)
@@ -530,6 +534,7 @@ config :explorer, Explorer.Market.Source,
   market_cap_history_source:
     ConfigHelper.market_source("MARKET_CAP_HISTORY_SOURCE") ||
       ConfigHelper.market_source("EXCHANGE_RATES_MARKET_CAP_SOURCE"),
+  market_cap_use_secondary_coin?: ConfigHelper.parse_bool_env_var("MARKET_CAP_USE_SECONDARY_COIN"),
   tvl_history_source:
     ConfigHelper.market_source("MARKET_TVL_HISTORY_SOURCE") || ConfigHelper.market_source("EXCHANGE_RATES_TVL_SOURCE")
 
@@ -655,6 +660,9 @@ config :explorer, Explorer.Chain.PendingOperationsHelper,
   internal_transactions_pending_head_tolerance:
     ConfigHelper.parse_integer_env_var("API_INTERNAL_TRANSACTIONS_PENDING_HEAD_TOLERANCE", 200, min: 0)
 
+config :explorer, Explorer.Chain.InternalTransaction,
+  storage_disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_INTERNAL_TRANSACTIONS_STORAGE")
+
 config :explorer, Explorer.Chain.Transaction,
   block_miner_gets_burnt_fees?: ConfigHelper.parse_bool_env_var("BLOCK_MINER_GETS_BURNT_FEES"),
   suave_bid_contracts: System.get_env("SUAVE_BID_CONTRACTS", ""),
@@ -731,6 +739,7 @@ celo_epoch_manager_contract_address = System.get_env("CELO_EPOCH_MANAGER_CONTRAC
 
 config :explorer, :celo,
   l2_migration_block: celo_l2_migration_block,
+  kulfi_activation_block: ConfigHelper.parse_integer_or_nil_env_var("CELO_KULFI_ACTIVATION_BLOCK"),
   epoch_manager_contract_address: celo_epoch_manager_contract_address,
   unreleased_treasury_contract_address: System.get_env("CELO_UNRELEASED_TREASURY_CONTRACT"),
   validators_contract_address: System.get_env("CELO_VALIDATORS_CONTRACT"),
@@ -930,10 +939,24 @@ config :explorer, Explorer.Migrator.SanitizeErc404Tokens,
     ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_ROWS_BATCH_SIZE", 1_000, min: 1),
   from_block: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC404_TOKENS_FROM_BLOCK", 0, min: 0)
 
+config :explorer, Explorer.Migrator.BackfillERC8167ProxyImplementations,
+  batch_size:
+    ConfigHelper.parse_integer_env_var("MIGRATION_BACKFILL_ERC8167_PROXY_IMPLEMENTATIONS_BATCH_SIZE", 10, min: 1),
+  concurrency:
+    ConfigHelper.parse_integer_env_var("MIGRATION_BACKFILL_ERC8167_PROXY_IMPLEMENTATIONS_CONCURRENCY", 1, min: 1),
+  timeout: ConfigHelper.parse_time_env_var("MIGRATION_BACKFILL_ERC8167_PROXY_IMPLEMENTATIONS_TIMEOUT", "0s")
+
 config :explorer, Explorer.Migrator.SanitizeEip7708TokenTransfers,
   batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_BATCH_SIZE", 500, min: 1),
   concurrency: ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_CONCURRENCY", 1, min: 1),
   timeout: ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_EIP7708_TOKEN_TRANSFERS_TIMEOUT", "0s")
+
+config :explorer, Explorer.Migrator.SanitizeSourcifyConstructorArguments,
+  batch_size:
+    ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_SOURCIFY_CONSTRUCTOR_ARGUMENTS_BATCH_SIZE", 100, min: 1),
+  concurrency:
+    ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_SOURCIFY_CONSTRUCTOR_ARGUMENTS_CONCURRENCY", 1, min: 1),
+  timeout: ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_SOURCIFY_CONSTRUCTOR_ARGUMENTS_TIMEOUT", "0s")
 
 config :explorer, Explorer.Migrator.ReindexInternalTransactionsWithIncompatibleStatus,
   batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_REINDEX_INTERNAL_TRANSACTIONS_STATUS_BATCH_SIZE", 100),
@@ -1055,6 +1078,27 @@ config :explorer, Explorer.Migrator.BackfillMetadataURL,
   enabled: !ConfigHelper.parse_bool_env_var("MIGRATION_BACKFILL_METADATA_URL_DISABLED"),
   batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_BACKFILL_METADATA_URL_BATCH_SIZE", 100),
   concurrency: ConfigHelper.parse_integer_env_var("MIGRATION_BACKFILL_METADATA_URL_CONCURRENCY", 5)
+
+config :explorer, Explorer.Migrator.SanitizeErc721TokenInstanceOwners,
+  enabled: !ConfigHelper.parse_bool_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_DISABLED"),
+  batch_size:
+    ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_BATCH_SIZE", 100, min: 1),
+  concurrency:
+    ConfigHelper.parse_integer_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_CONCURRENCY", 5, min: 1),
+  timeout: ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_ERC721_TOKEN_INSTANCE_OWNERS_TIMEOUT", "0s")
+
+config :explorer, Explorer.Migrator.SanitizeErc1155CurrentTokenBalancesWithoutTokenIds,
+  enabled:
+    !ConfigHelper.parse_bool_env_var("MIGRATION_SANITIZE_ERC1155_CURRENT_TOKEN_BALANCES_WITHOUT_TOKEN_IDS_DISABLED"),
+  # the number of table pages scanned per batch
+  batch_size:
+    ConfigHelper.parse_integer_env_var(
+      "MIGRATION_SANITIZE_ERC1155_CURRENT_TOKEN_BALANCES_WITHOUT_TOKEN_IDS_BATCH_SIZE",
+      10_000,
+      min: 1
+    ),
+  timeout:
+    ConfigHelper.parse_time_env_var("MIGRATION_SANITIZE_ERC1155_CURRENT_TOKEN_BALANCES_WITHOUT_TOKEN_IDS_TIMEOUT", "0s")
 
 config :explorer, Explorer.Migrator.MergeAdjacentMissingBlockRanges,
   batch_size: ConfigHelper.parse_integer_env_var("MIGRATION_MERGE_ADJACENT_MISSING_BLOCK_RANGES_BATCH_SIZE", 100)
@@ -1189,34 +1233,36 @@ config :explorer, Explorer.ThirdPartyIntegrations.UniversalProxy,
   config_url: universal_proxy_config_url,
   config_json: universal_proxy_config
 
-config :explorer, Explorer.Chain.Scroll.L1FeeParam,
-  curie_upgrade_block: ConfigHelper.parse_integer_env_var("SCROLL_L2_CURIE_UPGRADE_BLOCK", 0),
-  scalar_init: ConfigHelper.parse_integer_env_var("SCROLL_L1_SCALAR_INIT", 0),
-  overhead_init: ConfigHelper.parse_integer_env_var("SCROLL_L1_OVERHEAD_INIT", 0),
-  commit_scalar_init: ConfigHelper.parse_integer_env_var("SCROLL_L1_COMMIT_SCALAR_INIT", 0),
-  blob_scalar_init: ConfigHelper.parse_integer_env_var("SCROLL_L1_BLOB_SCALAR_INIT", 0),
-  l1_base_fee_init: ConfigHelper.parse_integer_env_var("SCROLL_L1_BASE_FEE_INIT", 0),
-  l1_blob_base_fee_init: ConfigHelper.parse_integer_env_var("SCROLL_L1_BLOB_BASE_FEE_INIT", 0)
-
 async_csv_export_enabled? = ConfigHelper.parse_bool_env_var("CSV_EXPORT_ASYNC_ENABLED")
 csv_export_oban_concurrency = ConfigHelper.parse_integer_env_var("CSV_EXPORT_ASYNC_OBAN_CONCURRENCY", 10)
 
+gokapi_url = ConfigHelper.parse_url_env_var("CSV_EXPORT_ASYNC_GOKAPI_URL")
+gokapi_api_key = System.get_env("CSV_EXPORT_ASYNC_GOKAPI_API_KEY")
+gokapi_configured? = gokapi_url not in [nil, ""] and gokapi_api_key not in [nil, ""]
+
+# Advanced-filter CSV export is async by default whenever the export storage
+# (Gokapi) is configured, regardless of CSV_EXPORT_ASYNC_ENABLED, which governs
+# the other CSV exports.
+advanced_filters_async_csv_export_enabled? =
+  gokapi_configured? and ConfigHelper.parse_bool_env_var("CSV_EXPORT_ASYNC_ADVANCED_FILTERS_ENABLED", "true")
+
+any_async_csv_export_enabled? = async_csv_export_enabled? or advanced_filters_async_csv_export_enabled?
+
 csv_export_queues =
-  if async_csv_export_enabled? do
+  if any_async_csv_export_enabled? do
     [csv_export: csv_export_oban_concurrency, csv_export_sanitize: 1]
   else
     []
   end
 
-config :explorer, Oban, enabled: async_csv_export_enabled?, queues: csv_export_queues
-
-gokapi_url = ConfigHelper.parse_url_env_var("CSV_EXPORT_ASYNC_GOKAPI_URL")
-gokapi_api_key = System.get_env("CSV_EXPORT_ASYNC_GOKAPI_API_KEY")
+config :explorer, Oban, enabled: any_async_csv_export_enabled?, queues: csv_export_queues
 
 default_db_timeout = if async_csv_export_enabled?, do: "1h", else: "5m"
 
 config :explorer, Explorer.Chain.CsvExport,
   async?: async_csv_export_enabled?,
+  advanced_filters_async?: advanced_filters_async_csv_export_enabled?,
+  async_db_timeout: ConfigHelper.parse_time_env_var("CSV_EXPORT_ASYNC_DB_TIMEOUT", "1h"),
   max_pending_tasks_per_ip: ConfigHelper.parse_integer_env_var("CSV_EXPORT_ASYNC_MAX_PENDING_TASKS_PER_IP", 3),
   chunk_size: ConfigHelper.parse_integer_env_var("CSV_EXPORT_ASYNC_UPLOAD_CHUNK_SIZE", 47_185_920),
   db_timeout: ConfigHelper.parse_time_env_var("CSV_EXPORT_DB_TIMEOUT", default_db_timeout),
@@ -1293,6 +1339,7 @@ config :indexer,
   receipts_concurrency: ConfigHelper.parse_integer_env_var("INDEXER_RECEIPTS_CONCURRENCY", 10),
   hide_indexing_progress_alert: ConfigHelper.parse_bool_env_var("INDEXER_HIDE_INDEXING_PROGRESS_ALERT"),
   fetcher_init_limit: ConfigHelper.parse_integer_env_var("INDEXER_FETCHER_INIT_QUERY_LIMIT", 100),
+  fetcher_init_page_size: ConfigHelper.parse_integer_env_var("INDEXER_FETCHER_INIT_PAGE_SIZE", 100_000, min: 1),
   fetcher_init_delay: ConfigHelper.parse_time_env_var("INDEXER_FETCHER_INIT_DELAY", "10m"),
   massive_block_threshold: ConfigHelper.parse_integer_env_var("INDEXER_MASSIVE_BLOCK_THRESHOLD", 1000),
   token_balances_fetcher_init_limit:
@@ -1425,7 +1472,9 @@ config :indexer, Indexer.Fetcher.OnDemand.InternalTransaction,
   blocks_batch_size:
     ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_BLOCKS_BATCH_SIZE", 2, min: 1),
   transactions_batch_size:
-    ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_TRANSACTIONS_BATCH_SIZE", 20, min: 1)
+    ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_TRANSACTIONS_BATCH_SIZE", 20, min: 1),
+  latest_blocks_limit:
+    ConfigHelper.parse_integer_env_var("INDEXER_ON_DEMAND_INTERNAL_TRANSACTIONS_LATEST_BLOCKS_LIMIT", 100, min: 1)
 
 disable_coin_balances_fetcher? = ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_ADDRESS_COIN_BALANCE_FETCHER")
 
@@ -1454,6 +1503,9 @@ config :indexer, Indexer.Fetcher.CoinBalance.Compactor.Supervisor,
 
 config :indexer, Indexer.Fetcher.EmptyBlocksSanitizer.Supervisor,
   disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_EMPTY_BLOCKS_SANITIZER")
+
+config :indexer, Indexer.Fetcher.DeferredImportQueue.Supervisor,
+  disabled?: ConfigHelper.parse_bool_env_var("INDEXER_DISABLE_DEFERRED_IMPORT_QUEUE_FETCHER")
 
 config :indexer, Indexer.Block.Realtime.Supervisor,
   enabled: !ConfigHelper.parse_bool_env_var("DISABLE_REALTIME_INDEXER")
@@ -1531,6 +1583,10 @@ config :indexer, Indexer.Fetcher.CoinBalance.Compactor,
   # ranges collector, a minute later. 1000 blocks cover that minute down to a block time of about 60 ms.
   head_offset: ConfigHelper.parse_integer_env_var("INDEXER_COIN_BALANCES_COMPACTOR_HEAD_OFFSET", 1000, min: 1000)
 
+config :indexer, Indexer.Fetcher.DeferredImportQueue,
+  batch_size: ConfigHelper.parse_integer_env_var("INDEXER_DEFERRED_IMPORT_QUEUE_BATCH_SIZE", 20, min: 1),
+  interval: ConfigHelper.parse_time_env_var("INDEXER_DEFERRED_IMPORT_QUEUE_INTERVAL", "10s")
+
 config :indexer, Indexer.Block.Realtime.Fetcher,
   max_gap: ConfigHelper.parse_integer_env_var("INDEXER_REALTIME_FETCHER_MAX_GAP", 1_000),
   polling_period: ConfigHelper.parse_time_env_var("INDEXER_REALTIME_FETCHER_POLLING_PERIOD")
@@ -1544,7 +1600,8 @@ config :indexer, Indexer.Block.Catchup.Fetcher,
 
 config :indexer, Indexer.Fetcher.BlockReward,
   batch_size: ConfigHelper.parse_integer_env_var("INDEXER_BLOCK_REWARD_BATCH_SIZE", 10),
-  concurrency: ConfigHelper.parse_integer_env_var("INDEXER_BLOCK_REWARD_CONCURRENCY", 4)
+  concurrency: ConfigHelper.parse_integer_env_var("INDEXER_BLOCK_REWARD_CONCURRENCY", 4),
+  last_block: ConfigHelper.parse_integer_or_nil_env_var!("INDEXER_BLOCK_REWARD_LAST_BLOCK")
 
 config :indexer, Indexer.Fetcher.TokenInstance.Helper,
   base_uri_retry?: ConfigHelper.parse_bool_env_var("INDEXER_TOKEN_INSTANCE_USE_BASE_URI_RETRY"),
@@ -1934,34 +1991,6 @@ config :indexer, Indexer.Fetcher.Filecoin.AddressInfo.Supervisor,
 config :indexer, Indexer.Fetcher.Filecoin.AddressInfo,
   concurrency: ConfigHelper.parse_integer_env_var("INDEXER_FILECOIN_ADDRESS_INFO_CONCURRENCY", 1)
 
-config :indexer, Indexer.Fetcher.Scroll,
-  l1_eth_get_logs_range_size: ConfigHelper.parse_integer_env_var("INDEXER_SCROLL_L1_ETH_GET_LOGS_RANGE_SIZE", 250),
-  l2_eth_get_logs_range_size: ConfigHelper.parse_integer_env_var("INDEXER_SCROLL_L2_ETH_GET_LOGS_RANGE_SIZE", 1_000),
-  rpc: System.get_env("INDEXER_SCROLL_L1_RPC")
-
-config :indexer, Indexer.Fetcher.Scroll.L1FeeParam, gas_oracle: System.get_env("INDEXER_SCROLL_L2_GAS_ORACLE_CONTRACT")
-
-config :indexer, Indexer.Fetcher.Scroll.L1FeeParam.Supervisor, disabled?: ConfigHelper.chain_type() != :scroll
-
-config :indexer, Indexer.Fetcher.Scroll.BridgeL1,
-  messenger_contract: System.get_env("INDEXER_SCROLL_L1_MESSENGER_CONTRACT"),
-  start_block: ConfigHelper.parse_integer_or_nil_env_var("INDEXER_SCROLL_L1_MESSENGER_START_BLOCK")
-
-config :indexer, Indexer.Fetcher.Scroll.BridgeL2,
-  messenger_contract: System.get_env("INDEXER_SCROLL_L2_MESSENGER_CONTRACT"),
-  start_block: ConfigHelper.parse_integer_env_var("INDEXER_SCROLL_L2_MESSENGER_START_BLOCK", first_block)
-
-config :indexer, Indexer.Fetcher.Scroll.Batch,
-  scroll_chain_contract: System.get_env("INDEXER_SCROLL_L1_CHAIN_CONTRACT"),
-  start_block: ConfigHelper.parse_integer_or_nil_env_var("INDEXER_SCROLL_L1_BATCH_START_BLOCK"),
-  eip4844_blobs_api_url: System.get_env("INDEXER_SCROLL_L1_BATCH_BLOCKSCOUT_BLOBS_API_URL", "")
-
-config :indexer, Indexer.Fetcher.Scroll.BridgeL1.Supervisor, disabled?: ConfigHelper.chain_type() != :scroll
-
-config :indexer, Indexer.Fetcher.Scroll.BridgeL2.Supervisor, disabled?: ConfigHelper.chain_type() != :scroll
-
-config :indexer, Indexer.Fetcher.Scroll.Batch.Supervisor, disabled?: ConfigHelper.chain_type() != :scroll
-
 config :indexer, Indexer.Utils.EventNotificationsCleaner,
   interval: ConfigHelper.parse_time_env_var("INDEXER_DB_EVENT_NOTIFICATIONS_CLEANUP_INTERVAL", "2m"),
   enabled:
@@ -2024,11 +2053,6 @@ config :nft_media_handler, Indexer.NFTMediaHandler.Backfiller,
   queue_size: ConfigHelper.parse_integer_env_var("NFT_MEDIA_HANDLER_BACKFILL_QUEUE_SIZE", 1_000),
   enqueue_busy_waiting_timeout:
     ConfigHelper.parse_time_env_var("NFT_MEDIA_HANDLER_BACKFILL_ENQUEUE_BUSY_WAITING_TIMEOUT", "1s")
-
-config :indexer, Indexer.Fetcher.Zilliqa.ScillaSmartContracts.Supervisor,
-  disabled?: ConfigHelper.chain_type() != :zilliqa
-
-config :indexer, Indexer.Fetcher.Zilliqa.Zrc2Tokens.Supervisor, disabled?: ConfigHelper.chain_type() != :zilliqa
 
 config :libcluster,
   topologies: [

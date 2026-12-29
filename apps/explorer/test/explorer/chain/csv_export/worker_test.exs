@@ -4,6 +4,7 @@ defmodule Explorer.Chain.CsvExport.WorkerTest do
   use Oban.Testing, repo: Explorer.Repo
 
   alias Explorer.Chain.CsvExport.{Request, Worker}
+  alias Explorer.PagingOptions
   alias Plug.Conn
 
   setup do
@@ -98,6 +99,53 @@ defmodule Explorer.Chain.CsvExport.WorkerTest do
       assert updated.status == :completed
       assert updated.file_id == "test-file-id"
       assert updated.expires_at == date_time_to_expect
+    end
+  end
+
+  describe "perform/1 advanced filters export" do
+    test "processes advanced filters export and updates request on success", %{bypass: bypass} do
+      transaction = insert(:transaction) |> with_block()
+
+      params =
+        [paging_options: %PagingOptions{page_size: 10}]
+        |> :erlang.term_to_binary()
+        |> Base.encode64()
+
+      {:ok, request} = Request.create("127.0.0.1", %{advanced_filters_params: params})
+      date_time_to_expect = DateTime.utc_now() |> DateTime.truncate(:second)
+      test_pid = self()
+
+      Bypass.expect(bypass, fn conn ->
+        [path | _] = conn.request_path |> String.split("?")
+
+        cond do
+          path == "/api/chunk/add" ->
+            {:ok, body, conn} = Conn.read_body(conn)
+            send(test_pid, {:chunk, body})
+            Conn.resp(conn, 200, "")
+
+          path == "/api/chunk/complete" ->
+            Conn.resp(
+              conn,
+              200,
+              Utils.JSON.encode!(%{
+                "FileInfo" => %{"Id" => "test-file-id", "ExpireAt" => date_time_to_expect |> DateTime.to_unix()}
+              })
+            )
+
+          true ->
+            Conn.resp(conn, 404, "Not found")
+        end
+      end)
+
+      assert :ok = perform_job(Worker, %{"request_id" => request.id, "advanced_filters_params" => params})
+
+      assert_received {:chunk, body}
+      assert body =~ to_string(transaction.hash)
+
+      updated = Request.get_by_uuid(request.id)
+      assert updated.status == :completed
+      assert updated.file_id == "test-file-id"
     end
   end
 

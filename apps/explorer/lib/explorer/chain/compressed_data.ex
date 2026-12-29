@@ -51,4 +51,6 @@ defmodule Explorer.Chain.CompressedData do
       _ -> :error
     end
   end
+
+  defp decompress(_), do: :error
 end

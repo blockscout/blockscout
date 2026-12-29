@@ -125,10 +125,16 @@ defmodule EthereumJSONRPC.Arbitrum.Constants.Contracts do
   def latest_confirmed_selector, do: "65f7f80d"
 
   @doc """
-    Returns selector of the `getNode(uint64 nodeNum)` function
+    Returns selector of the `getNodeCreationBlockForLogLookup(uint64 nodeNum)` function
   """
-  @spec get_node_selector() :: <<_::64>>
-  def get_node_selector, do: "92c8134c"
+  @spec get_node_creation_block_for_log_lookup_selector() :: <<_::64>>
+  def get_node_creation_block_for_log_lookup_selector, do: "f63a434a"
+
+  @doc """
+    Returns selector of the `getAssertionCreationBlockForLogLookup(bytes32 assertionHash)` function
+  """
+  @spec get_assertion_creation_block_for_log_lookup_selector() :: <<_::64>>
+  def get_assertion_creation_block_for_log_lookup_selector, do: "13c56ca7"
 
   @doc """
     Returns ABI of the rollup contract
@@ -192,30 +198,35 @@ defmodule EthereumJSONRPC.Arbitrum.Constants.Contracts do
         "inputs" => [
           %{
             "internalType" => "uint64",
-            "name" => "",
+            "name" => "nodeNum",
             "type" => "uint64"
           }
         ],
-        "name" => "getNode",
+        "name" => "getNodeCreationBlockForLogLookup",
         "outputs" => [
           %{
-            "type" => "tuple",
+            "internalType" => "uint256",
             "name" => "",
-            "internalType" => "struct Node",
-            "components" => [
-              %{"type" => "bytes32", "name" => "stateHash", "internalType" => "bytes32"},
-              %{"type" => "bytes32", "name" => "challengeHash", "internalType" => "bytes32"},
-              %{"type" => "bytes32", "name" => "confirmData", "internalType" => "bytes32"},
-              %{"type" => "uint64", "name" => "prevNum", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "deadlineBlock", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "noChildConfirmedBeforeBlock", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "stakerCount", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "childStakerCount", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "firstChildBlock", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "latestChildNumber", "internalType" => "uint64"},
-              %{"type" => "uint64", "name" => "createdAtBlock", "internalType" => "uint64"},
-              %{"type" => "bytes32", "name" => "nodeHash", "internalType" => "bytes32"}
-            ]
+            "type" => "uint256"
+          }
+        ],
+        "stateMutability" => "view",
+        "type" => "function"
+      },
+      %{
+        "inputs" => [
+          %{
+            "internalType" => "bytes32",
+            "name" => "assertionHash",
+            "type" => "bytes32"
+          }
+        ],
+        "name" => "getAssertionCreationBlockForLogLookup",
+        "outputs" => [
+          %{
+            "internalType" => "uint256",
+            "name" => "",
+            "type" => "uint256"
           }
         ],
         "stateMutability" => "view",

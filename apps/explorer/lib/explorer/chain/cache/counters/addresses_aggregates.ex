@@ -5,7 +5,9 @@ defmodule Explorer.Chain.Cache.Counters.AddressesAggregates do
 
   - `:count` - the number of all addresses;
   - `:sum` - the sum of all positive `fetched_coin_balance`s;
-  - `:sum_minus_burnt` - the same sum excluding the burn address.
+  - `:sum_minus_burnt` - the same sum excluding the burn address and, on Celo,
+    the predeploys holding non-circulating native CELO (see
+    `Explorer.Chain.Celo.Helper.non_circulating_supply_address_hashes/0`).
 
   All three values are produced by a single scan of the `addresses` table. On
   large chains that scan takes a long time, so computing the count and the sums
@@ -25,14 +27,18 @@ defmodule Explorer.Chain.Cache.Counters.AddressesAggregates do
     ttl_check_interval: :timer.seconds(1),
     callback: &async_task_on_deletion(&1)
 
+  use Utils.RuntimeEnvHelper,
+    chain_identity: [:explorer, :chain_identity]
+
   require Logger
 
   import Ecto.Query, only: [from: 2]
 
   alias Explorer.Chain
-  alias Explorer.Chain.{Address, SmartContract}
+  alias Explorer.Chain.{Address, Hash, SmartContract}
   alias Explorer.Chain.Cache.Counters.Helper, as: CacheCountersHelper
   alias Explorer.Chain.Cache.Counters.LastFetchedCounter
+  alias Explorer.Chain.Celo.Helper, as: CeloHelper
   alias Explorer.Repo
 
   @count_cache_key "addresses_count"
@@ -89,7 +95,7 @@ defmodule Explorer.Chain.Cache.Counters.AddressesAggregates do
   """
   @spec fetch_aggregates() :: aggregates()
   def fetch_aggregates do
-    {:ok, burn_address_hash} = Chain.string_to_address_hash(SmartContract.burn_address_hash_string())
+    non_circulating_address_hashes = non_circulating_address_hashes()
 
     query =
       from(
@@ -107,7 +113,7 @@ defmodule Explorer.Chain.Cache.Counters.AddressesAggregates do
               "COALESCE(SUM(?) FILTER (WHERE ? AND ?), 0)",
               address.fetched_coin_balance,
               address.fetched_coin_balance > ^0,
-              address.hash != ^burn_address_hash
+              address.hash not in ^non_circulating_address_hashes
             )
         }
       )
@@ -115,6 +121,23 @@ defmodule Explorer.Chain.Cache.Counters.AddressesAggregates do
     %{count: count, sum: sum, sum_minus_burnt: sum_minus_burnt} = Repo.replica().one!(query, timeout: :infinity)
 
     %{count: count, sum: Decimal.new(sum), sum_minus_burnt: Decimal.new(sum_minus_burnt)}
+  end
+
+  # Returns the hashes of the addresses whose balances are excluded from
+  # `:sum_minus_burnt`: the burn address and the chain specific addresses
+  # holding coins which are not in circulation.
+  @spec non_circulating_address_hashes() :: [Hash.Address.t()]
+  defp non_circulating_address_hashes do
+    chain_specific_address_hashes =
+      case chain_identity() do
+        {:optimism, :celo} -> CeloHelper.non_circulating_supply_address_hashes()
+        _ -> []
+      end
+
+    Enum.map([SmartContract.burn_address_hash_string() | chain_specific_address_hashes], fn address_hash_string ->
+      {:ok, address_hash} = Chain.string_to_address_hash(address_hash_string)
+      address_hash
+    end)
   end
 
   defp handle_fallback(:count) do

@@ -54,6 +54,10 @@ defmodule Explorer.Chain.Import.Runner.Addresses do
 
     update_transactions_options = %{timeout: transactions_timeout, timestamps: timestamps}
 
+    # Bind only what the Multi closures need: `options` carries every runner's raw params,
+    # and capturing it copies all of them into each import task.
+    fields_to_update = options[option_key()][:fields_to_update]
+
     changes_list_with_defaults =
       Enum.map(changes_list, fn change ->
         Enum.reduce(@row_defaults, change, fn {default_key, default_value}, acc ->
@@ -74,7 +78,7 @@ defmodule Explorer.Chain.Import.Runner.Addresses do
     multi
     |> Multi.run(:filter_addresses, fn repo, _ ->
       Instrumenter.block_import_stage_runner(
-        fn -> filter_addresses(repo, ordered_changes_list, options[option_key()][:fields_to_update]) end,
+        fn -> filter_addresses(repo, ordered_changes_list, fields_to_update) end,
         :addresses,
         :addresses,
         :filter_addresses

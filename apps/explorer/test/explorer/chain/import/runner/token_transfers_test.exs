@@ -2,6 +2,9 @@
 defmodule Explorer.Chain.Import.Runner.TokenTransfersTest do
   use Explorer.DataCase
 
+  use Utils.CompileTimeEnvHelper,
+    chain_identity: [:explorer, :chain_identity]
+
   alias Explorer.Chain
   alias Explorer.Chain.{Token, TokenTransfer}
   alias Explorer.Chain.Token.Erc404
@@ -39,6 +42,31 @@ defmodule Explorer.Chain.Import.Runner.TokenTransfersTest do
 
       assert block_hash == consensus_block.hash
       assert Repo.aggregate(TokenTransfer, :count) == 1
+    end
+
+    test "updates the changed fields of a token transfer on conflict" do
+      token = insert(:token)
+      context = transfer_context()
+
+      import_transfers([erc20_leg(context, token, 0, 5)])
+      import_transfers([erc20_leg(context, token, 0, 6)])
+
+      assert [%TokenTransfer{amount: amount}] = Repo.all(TokenTransfer)
+      assert Decimal.equal?(amount, 6)
+    end
+
+    if @chain_identity == {:optimism, :celo} do
+      test "updates the token transfer when only its transaction changes" do
+        token = insert(:token)
+        context = transfer_context()
+        other_transaction = :transaction |> insert() |> with_block(context.block)
+
+        import_transfers([erc20_leg(context, token, 0, 5)])
+        import_transfers([erc20_leg(%{context | transaction: other_transaction}, token, 0, 5)])
+
+        assert [%TokenTransfer{transaction_hash: transaction_hash}] = Repo.all(TokenTransfer)
+        assert transaction_hash == other_transaction.hash
+      end
     end
   end
 
@@ -130,6 +158,17 @@ defmodule Explorer.Chain.Import.Runner.TokenTransfersTest do
 
       assert Decimal.equal?(amount, 5)
     end
+  end
+
+  defp transfer_context do
+    block = insert(:block, consensus: true)
+
+    %{
+      block: block,
+      transaction: :transaction |> insert() |> with_block(block),
+      from_address: insert(:address),
+      to_address: insert(:address)
+    }
   end
 
   defp import_transfers(params) do

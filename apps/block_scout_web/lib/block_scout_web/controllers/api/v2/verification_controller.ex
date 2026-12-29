@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: LicenseRef-Blockscout
 defmodule BlockScoutWeb.API.V2.VerificationController do
   use BlockScoutWeb, :controller
+  use OpenApiSpex.ControllerSpecs
   use Utils.CompileTimeEnvHelper, chain_type: [:explorer, :chain_type]
 
   import Explorer.Helper, only: [parse_boolean: 1]
@@ -21,6 +22,13 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
 
   action_fallback(BlockScoutWeb.API.V2.FallbackController)
 
+  # Once CastAndValidate is installed, every new action in this controller must
+  # declare either a real `operation …` spec or `operation :name, false`;
+  # otherwise the plug rejects requests to it.
+  plug(OpenApiSpex.Plug.CastAndValidate, json_render_error_v2: true)
+
+  tags(["smart-contracts"])
+
   @api_true [api?: true]
   @sc_verification_started "Smart-contract verification started"
   @zk_optimization_modes ["0", "1", "2", "3", "s", "z"]
@@ -31,6 +39,20 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
     @optimization_runs 200
   end
 
+  operation :config,
+    summary: "Get smart-contract verification config",
+    description:
+      "Retrieves the options the instance accepts in smart-contract verification requests: enabled verification methods, compiler and EVM versions, and license types.",
+    parameters: base_params(),
+    responses: [
+      ok: {"Smart-contract verification config.", "application/json", Schemas.SmartContract.VerificationConfig},
+      unprocessable_entity: JsonErrorResponse.response()
+    ]
+
+  @doc """
+    Function to handle GET requests to `/api/v2/smart-contracts/verification/config` endpoint.
+  """
+  @spec config(Plug.Conn.t(), map()) :: Plug.Conn.t()
   def config(conn, _params) do
     solidity_compiler_versions = CompilerVersion.fetch_version_list(:solc)
     vyper_compiler_versions = CompilerVersion.fetch_version_list(:vyper)
@@ -99,6 +121,8 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
     end
   end
 
+  operation :verification_via_flattened_code, false
+
   def verification_via_flattened_code(
         conn,
         %{"address_hash" => address_hash_string, "compiler_version" => compiler_version, "source_code" => source_code} =
@@ -135,6 +159,8 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
     end
   end
 
+  operation :verification_via_standard_input, false
+
   def verification_via_standard_input(
         conn,
         %{"address_hash" => address_hash_string, "files" => _files, "compiler_version" => compiler_version} = params
@@ -165,6 +191,8 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
     end
   end
 
+  operation :verification_via_sourcify, false
+
   def verification_via_sourcify(conn, %{"address_hash" => address_hash_string, "files" => files} = params) do
     Logger.info("API v2 smart-contract #{address_hash_string} verification via Sourcify")
 
@@ -189,6 +217,8 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
       |> render(:message, %{message: @sc_verification_started})
     end
   end
+
+  operation :verification_via_multi_part, false
 
   def verification_via_multi_part(
         conn,
@@ -228,6 +258,8 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
     end
   end
 
+  operation :verification_via_vyper_code, false
+
   def verification_via_vyper_code(
         conn,
         %{"address_hash" => address_hash_string, "compiler_version" => compiler_version, "source_code" => source_code} =
@@ -253,6 +285,8 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
       |> render(:message, %{message: @sc_verification_started})
     end
   end
+
+  operation :verification_via_vyper_multipart, false
 
   def verification_via_vyper_multipart(
         conn,
@@ -287,6 +321,8 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
     end
   end
 
+  operation :verification_via_vyper_standard_input, false
+
   def verification_via_vyper_standard_input(
         conn,
         %{"address_hash" => address_hash_string, "files" => _files, "compiler_version" => compiler_version} = params
@@ -310,6 +346,8 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
       |> render(:message, %{message: @sc_verification_started})
     end
   end
+
+  operation :verification_via_stylus_github_repository, false
 
   @doc """
     Initiates verification of a Stylus smart contract using its GitHub repository source code.

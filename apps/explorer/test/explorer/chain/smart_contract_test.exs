@@ -3,11 +3,19 @@ defmodule Explorer.Chain.SmartContractTest do
   use Explorer.DataCase, async: false
 
   import ExUnit.CaptureLog
+  import Mock
   import Mox
   alias Explorer.Chain.{Address, SmartContract, SmartContractAdditionalSource}
   alias Explorer.Chain.SmartContract.VerificationStatus
+  alias Explorer.SmartContract.Helper
 
   doctest Explorer.Chain.SmartContract
+
+  defmodule StaleLookup do
+    @moduledoc false
+    # still sees the contract as partially verified
+    def one(query), do: query |> Repo.one() |> Map.put(:partially_verified, true)
+  end
 
   setup :verify_on_exit!
   setup :set_mox_global
@@ -211,6 +219,204 @@ defmodule Explorer.Chain.SmartContractTest do
       assert {:error, _} = SmartContract.create_or_update_smart_contract(address.hash, attrs, false)
 
       assert Repo.get_by(VerificationStatus, uid: "pending-uid").status == 0
+    end
+
+    test "updates the contract when a concurrent verification creates it after the lookup", %{
+      valid_attrs: valid_attrs,
+      address: address
+    } do
+      test_pid = self()
+
+      # Simulates the lost race: the competing row appears after the existence
+      # check of `create_or_update_smart_contract/3`, right before its insert.
+      add_contract_code_md5 = fn attrs ->
+        unless Process.get(:competing_contract_inserted) do
+          Process.put(:competing_contract_inserted, true)
+
+          insert(:smart_contract,
+            address_hash: address.hash,
+            name: "Competitor",
+            partially_verified: true,
+            contract_code_md5: "123"
+          )
+
+          send(test_pid, :competing_contract_inserted)
+        end
+
+        :meck.passthrough([attrs])
+      end
+
+      with_mock Helper, [:passthrough], add_contract_code_md5: add_contract_code_md5 do
+        log =
+          capture_log(fn ->
+            assert {:ok, %SmartContract{name: "SimpleStorage", partially_verified: false}} =
+                     SmartContract.create_or_update_smart_contract(address.hash, valid_attrs, false)
+          end)
+
+        assert log =~ "was created concurrently"
+      end
+
+      assert_received :competing_contract_inserted
+
+      assert [%SmartContract{name: "SimpleStorage", partially_verified: false}] =
+               Repo.all(from(sc in SmartContract, where: sc.address_hash == ^address.hash))
+    end
+
+    test "keeps a concurrently created full match when the losing verification is a partial match", %{
+      valid_attrs: valid_attrs,
+      address: address
+    } do
+      add_contract_code_md5 = fn attrs ->
+        unless Process.get(:competing_contract_inserted) do
+          Process.put(:competing_contract_inserted, true)
+
+          insert(:smart_contract,
+            address_hash: address.hash,
+            name: "Competitor",
+            partially_verified: false,
+            contract_code_md5: "123"
+          )
+        end
+
+        :meck.passthrough([attrs])
+      end
+
+      attrs = %{valid_attrs | partially_verified: true}
+
+      with_mock Helper, [:passthrough], add_contract_code_md5: add_contract_code_md5 do
+        capture_log(fn ->
+          assert {:error, %Ecto.Changeset{errors: errors}} =
+                   SmartContract.create_or_update_smart_contract(address.hash, attrs, false)
+
+          assert Keyword.has_key?(errors, :partially_verified)
+        end)
+      end
+
+      assert %SmartContract{name: "Competitor", partially_verified: false} =
+               Repo.get_by(SmartContract, address_hash: address.hash)
+    end
+
+    test "keeps a concurrently created full match when the losing verification is a full match too", %{
+      valid_attrs: valid_attrs,
+      address: address
+    } do
+      {:ok, _} = VerificationStatus.insert_status("pending-uid", :pending, to_string(address.hash))
+
+      add_contract_code_md5 = fn attrs ->
+        unless Process.get(:competing_contract_inserted) do
+          Process.put(:competing_contract_inserted, true)
+
+          insert(:smart_contract,
+            address_hash: address.hash,
+            name: "Competitor",
+            partially_verified: false,
+            verified_via_eth_bytecode_db: false,
+            license_type: :mit,
+            contract_code_md5: "123"
+          )
+
+          insert(:smart_contract_additional_source,
+            address_hash: address.hash,
+            file_name: "storage.sol",
+            contract_source_code: "contract Storage {}"
+          )
+        end
+
+        :meck.passthrough([attrs])
+      end
+
+      attrs = Map.merge(valid_attrs, %{license_type: :none, verified_via_eth_bytecode_db: true})
+
+      with_mock Helper, [:passthrough], add_contract_code_md5: add_contract_code_md5 do
+        capture_log(fn ->
+          assert {:ok, %SmartContract{name: "Competitor"}} =
+                   SmartContract.create_or_update_smart_contract(address.hash, attrs, false)
+        end)
+      end
+
+      assert %SmartContract{name: "Competitor", license_type: :mit, verified_via_eth_bytecode_db: false} =
+               Repo.get_by(SmartContract, address_hash: address.hash)
+
+      assert Repo.get_by(SmartContractAdditionalSource, address_hash: address.hash)
+      assert Repo.get_by(VerificationStatus, uid: "pending-uid").status == 1
+    end
+
+    test "keeps the full match and its sources when the lookup sees a stale partial match", %{
+      valid_attrs: valid_attrs,
+      address: address
+    } do
+      initial = Application.get_env(:block_scout_web, :contract) || []
+
+      Application.put_env(
+        :block_scout_web,
+        :contract,
+        Keyword.merge(initial, partial_reverification_disabled: false)
+      )
+
+      on_exit(fn -> Application.put_env(:block_scout_web, :contract, initial) end)
+
+      insert(:smart_contract, address_hash: address.hash, partially_verified: false, contract_code_md5: "123")
+
+      insert(:smart_contract_additional_source,
+        address_hash: address.hash,
+        file_name: "storage.sol",
+        contract_source_code: "contract Storage {}"
+      )
+
+      # The contract gets a full match concurrently between the lookup and the update.
+      with_mock Explorer.Chain, [:passthrough], select_repo: fn _options -> __MODULE__.StaleLookup end do
+        {result, _log} =
+          with_log(fn ->
+            SmartContract.create_or_update_smart_contract(
+              address.hash,
+              %{valid_attrs | partially_verified: true},
+              false
+            )
+          end)
+
+        assert {:error, %Ecto.Changeset{errors: [partially_verified: _]}} = result
+      end
+
+      assert %SmartContract{partially_verified: false} = Repo.get_by(SmartContract, address_hash: address.hash)
+      assert Repo.get_by(SmartContractAdditionalSource, address_hash: address.hash)
+    end
+
+    test "doesn't reconcile pending statuses on a partial match", %{valid_attrs: valid_attrs, address: address} do
+      {:ok, _} = VerificationStatus.insert_status("pending-uid", :pending, to_string(address.hash))
+
+      assert {:ok, %SmartContract{partially_verified: true}} =
+               SmartContract.create_or_update_smart_contract(
+                 address.hash,
+                 %{valid_attrs | partially_verified: true},
+                 false
+               )
+
+      assert Repo.get_by(VerificationStatus, uid: "pending-uid").status == 0
+    end
+  end
+
+  describe "update_smart_contract/3 without an existing contract" do
+    test "returns an error instead of raising" do
+      address = insert(:contract_address)
+
+      attrs = %{
+        address_hash: to_string(address.hash),
+        name: "SimpleStorage",
+        compiler_version: "0.4.23",
+        optimization: false,
+        contract_source_code: "contract SimpleStorage {}",
+        abi: [],
+        partially_verified: false
+      }
+
+      capture_log(fn ->
+        assert {:error, %Ecto.Changeset{action: :update, errors: errors}} =
+                 SmartContract.update_smart_contract(attrs, [], [])
+
+        assert Keyword.has_key?(errors, :address_hash)
+      end)
+
+      refute Repo.get_by(SmartContract, address_hash: address.hash)
     end
   end
 

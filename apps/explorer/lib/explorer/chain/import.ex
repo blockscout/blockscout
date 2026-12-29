@@ -537,7 +537,11 @@ defmodule Explorer.Chain.Import do
   end
 
   defp run_parallel_multis(multis, options) do
-    Task.async_stream(multis, fn multi -> import_transaction(multi, options) end,
+    # Only `:timeout` is used by the task; capturing the whole `options` (which holds every
+    # runner's raw params) would copy all of it into each spawned task.
+    transaction_options = Map.take(options, [:timeout])
+
+    Task.async_stream(multis, fn multi -> import_transaction(multi, transaction_options) end,
       timeout: :infinity,
       max_concurrency: @max_import_concurrency
     )

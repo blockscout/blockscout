@@ -231,18 +231,52 @@ defmodule Explorer.Market.Source.CoinMarketCapTest do
               [
                 %{
                   date: ~D[2025-02-11],
-                  market_cap: Decimal.new("1.1")
+                  market_cap: Decimal.new("1.1"),
+                  secondary_coin: false
                 },
                 %{
                   date: ~D[2025-02-12],
-                  market_cap: Decimal.new("2.2")
+                  market_cap: Decimal.new("2.2"),
+                  secondary_coin: false
                 },
                 %{
                   date: ~D[2025-02-13],
-                  market_cap: Decimal.new("3.3")
+                  market_cap: Decimal.new("3.3"),
+                  secondary_coin: false
                 }
               ]} == CoinMarketCap.fetch_market_cap_history(3)
     end
+
+    test "fetches secondary coin market cap history if configured", %{bypass: bypass} do
+      use_secondary_coin_market_cap()
+
+      Bypass.expect_once(bypass, "GET", "/cryptocurrency/quotes/historical", fn conn ->
+        assert conn.query_string == "id=456&count=3&interval=daily&convert_id=2781&aux=market_cap"
+        Conn.resp(conn, 200, json_cryptocurrency_quotes_historical_market_cap("2781"))
+      end)
+
+      assert {:ok,
+              [
+                %{date: ~D[2025-02-11], market_cap: Decimal.new("1.1"), secondary_coin: true},
+                %{date: ~D[2025-02-12], market_cap: Decimal.new("2.2"), secondary_coin: true},
+                %{date: ~D[2025-02-13], market_cap: Decimal.new("3.3"), secondary_coin: true}
+              ]} == CoinMarketCap.fetch_market_cap_history(3)
+    end
+
+    test "returns error if secondary coin is configured for market cap but its id is missing" do
+      use_secondary_coin_market_cap()
+      config = Application.get_env(:explorer, CoinMarketCap)
+      Application.put_env(:explorer, CoinMarketCap, Keyword.put(config, :secondary_coin_id, nil))
+
+      refute CoinMarketCap.market_cap_history_fetching_enabled?()
+      assert {:error, "Secondary coin ID not specified"} == CoinMarketCap.fetch_market_cap_history(3)
+    end
+  end
+
+  # The configuration is restored by the `on_exit/1` callback of the common `setup`
+  defp use_secondary_coin_market_cap do
+    config = Application.get_env(:explorer, Explorer.Market.Source)
+    Application.put_env(:explorer, Explorer.Market.Source, Keyword.put(config, :market_cap_use_secondary_coin?, true))
   end
 
   defp json_cryptocurrency_quotes_latest(coin_id, quote_, price) do

@@ -54,9 +54,7 @@ jobs:
             "blockscout-optimism"
             "blockscout-zkevm"
             "blockscout-rsk"
-            "blockscout-scroll"
             "blockscout-zetachain"
-            "blockscout-zilliqa"
             "blockscout-zksync"
           )
 
@@ -96,9 +94,7 @@ jobs:
             "blockscout-optimism"
             "blockscout-zkevm"
             "blockscout-rsk"
-            "blockscout-scroll"
             "blockscout-zetachain"
-            "blockscout-zilliqa"
             "blockscout-zksync"
           )
 

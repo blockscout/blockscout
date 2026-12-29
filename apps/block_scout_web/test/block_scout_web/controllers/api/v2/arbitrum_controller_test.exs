@@ -5,6 +5,7 @@ defmodule BlockScoutWeb.API.V2.ArbitrumControllerTest do
   if @chain_type == :arbitrum do
     use BlockScoutWeb.ConnCase
 
+    alias EthereumJSONRPC.Arbitrum.Constants.Contracts, as: ArbitrumContracts
     alias Explorer.Chain.Arbitrum.{BatchToDaBlob, DaMultiPurposeRecord, L1Batch}
 
     import Explorer.Chain.Arbitrum.DaMultiPurposeRecord.Helper, only: [calculate_celestia_data_key: 2]
@@ -480,6 +481,49 @@ defmodule BlockScoutWeb.API.V2.ArbitrumControllerTest do
 
         request = get(conn, "/api/v2/arbitrum/messages/claim/#{message_id}")
         assert %{"message" => "withdrawal was executed already"} = json_response(request, 400)
+      end
+
+      test "returns calldata with the outbox proof for a confirmed withdrawal", %{conn: conn} do
+        setup_arbitrum_l1_rpc_mocks!()
+
+        message_id = 50
+        send_count = 100
+        transaction = insert(:transaction) |> with_block()
+
+        insert(:arbitrum_message,
+          direction: :from_l2,
+          message_id: message_id,
+          originating_transaction_hash: transaction.hash,
+          status: :confirmed
+        )
+
+        insert_l2_to_l1_log!(transaction, message_id: message_id, callvalue: 1_000)
+        seed_highest_confirmed_block!(send_count)
+
+        outbox_address = "0x" <> String.duplicate("ab", 20)
+        # the first item starts with the bytes of the "0x" string
+        proof = [<<0x3078::16, 1::240>>, <<2::256>>]
+
+        expect_inbox_outbox_query!(outbox_address)
+        expect_construct_outbox_proof!(send_count, message_id, proof)
+
+        request = get(conn, "/api/v2/arbitrum/messages/claim/#{message_id}")
+        assert %{"calldata" => calldata, "outbox_address_hash" => ^outbox_address} = json_response(request, 200)
+
+        expected_calldata =
+          ABI.encode(ArbitrumContracts.execute_transaction_selector_with_abi(), [
+            proof,
+            message_id,
+            <<0::160>>,
+            Base.decode16!(String.duplicate("de", 20), case: :lower),
+            1,
+            2,
+            3,
+            1_000,
+            <<>>
+          ])
+
+        assert calldata == "0x" <> Base.encode16(expected_calldata, case: :lower)
       end
 
       test "returns 404 for non-existing message", %{conn: conn} do
@@ -1152,6 +1196,23 @@ defmodule BlockScoutWeb.API.V2.ArbitrumControllerTest do
           end)
 
         {:ok, responses}
+      end)
+    end
+
+    # Mocks the eth_call that `ArbitrumRpc.construct_outbox_proof/4` issues against the
+    # NodeInterface contract: `constructOutboxProof(uint64,uint64)` — selector 0x42696350.
+    defp expect_construct_outbox_proof!(size, leaf, proof) do
+      expected_data = "0x42696350" <> Base.encode16(<<size::256, leaf::256>>, case: :lower)
+
+      result =
+        ABI.TypeEncoder.encode_raw(
+          [<<0::256>>, <<0::256>>, proof],
+          [{:bytes, 32}, {:bytes, 32}, {:array, {:bytes, 32}}],
+          :standard
+        )
+
+      Mox.expect(EthereumJSONRPC.Mox, :json_rpc, fn [%{id: id, params: [%{data: ^expected_data}, _block]}], _opts ->
+        {:ok, [%{id: id, jsonrpc: "2.0", result: "0x" <> Base.encode16(result, case: :lower)}]}
       end)
     end
 

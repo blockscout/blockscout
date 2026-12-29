@@ -9,6 +9,7 @@ defmodule BlockScoutWeb.TransactionRawTraceController do
   alias BlockScoutWeb.{AccessHelper, TransactionController}
   alias EthereumJSONRPC
   alias Explorer.{Chain, Market}
+  alias Explorer.Chain.Transaction
   alias Indexer.Fetcher.OnDemand.FirstTrace, as: FirstTraceOnDemand
 
   def index(conn, %{"transaction_id" => hash_string} = params) do
@@ -41,7 +42,8 @@ defmodule BlockScoutWeb.TransactionRawTraceController do
   end
 
   defp render_fetched_trace(conn, transaction, hash) do
-    if is_nil(transaction.block_number) do
+    # post-exec transactions are not executed, so the call returned by the node for them is synthetic
+    if is_nil(transaction.block_number) or Transaction.op_stack_post_exec_transaction?(transaction) do
       render_raw_trace(conn, [], transaction, hash)
     else
       FirstTraceOnDemand.maybe_trigger_fetch(transaction)

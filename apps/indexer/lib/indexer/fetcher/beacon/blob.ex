@@ -15,6 +15,7 @@ defmodule Indexer.Fetcher.Beacon.Blob do
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Fetcher.Beacon.Blob.Supervisor, as: BlobSupervisor
   alias Indexer.Fetcher.Beacon.Client
+  alias Indexer.Helper, as: IndexerHelper
 
   @behaviour BufferedTask
 
@@ -23,6 +24,8 @@ defmodule Indexer.Fetcher.Beacon.Blob do
   @default_retries_limit 2
   # 5 minutes in seconds
   @default_retry_deadline 300
+  # Slots with unavailable blobs stay in the backlog, so each repeated pass requests them again with a new retry budget
+  @max_init_replays 1
 
   @doc """
   Asynchronously fetches blobs for given `block_timestamp`.
@@ -62,19 +65,13 @@ defmodule Indexer.Fetcher.Beacon.Blob do
 
   @impl BufferedTask
   def init(initial, reducer, state) do
-    {:ok, final} =
-      Reader.stream_missed_blob_transactions_timestamps(
-        initial,
-        fn fields, acc ->
-          fields
-          |> entry()
-          |> reducer.(acc)
-        end,
-        state.start_block,
-        state.end_block
-      )
-
-    final
+    IndexerHelper.reduce_in_pages(
+      initial,
+      fn block_timestamp, acc -> block_timestamp |> entry() |> reducer.(acc) end,
+      __MODULE__,
+      &Reader.missed_blob_transactions_timestamps_page(&1, &2, state.start_block, state.end_block),
+      max_replays: @max_init_replays
+    )
   end
 
   @impl BufferedTask

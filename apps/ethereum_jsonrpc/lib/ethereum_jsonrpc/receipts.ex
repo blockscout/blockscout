@@ -97,6 +97,7 @@ defmodule EthereumJSONRPC.Receipts do
       ...> ])
       [
         %{
+          block_hash: "0xf6b4b8c88df3ebd252ec476328334dc026cf66606a84fb769b3d3cbccc8471bd",
           created_contract_address_hash: nil,
           cumulative_gas_used: 50450,
           gas_used: 50450,
@@ -116,9 +117,6 @@ defmodule EthereumJSONRPC.Receipts do
         operator_fee_scalar: 0,\
         operator_fee_constant: 0,\
         da_footprint_gas_scalar: nil\
-      """
-    :scroll -> """
-        l1_fee: 0\
       """
     :arbitrum -> """
         gas_used_for_l1: nil\

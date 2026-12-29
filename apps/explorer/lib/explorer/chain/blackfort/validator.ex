@@ -107,7 +107,7 @@ defmodule Explorer.Chain.Blackfort.Validator do
   """
   @spec next_page_params(t()) :: map()
   def next_page_params(%__MODULE__{address_hash: address_hash}) do
-    %{"address_hash" => address_hash}
+    %{address_hash: address_hash}
   end
 
   @doc """

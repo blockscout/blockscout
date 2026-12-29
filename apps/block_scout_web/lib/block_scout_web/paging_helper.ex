@@ -19,15 +19,7 @@ defmodule BlockScoutWeb.PagingHelper do
   @page_size 50
   @default_paging_options %PagingOptions{page_size: @page_size + 1}
   @allowed_filter_labels ["validated", "pending"]
-  @allowed_base_token_transfer_type_labels ["ERC-20", "ERC-721", "ERC-1155", "ERC-404", "ERC-7984", "ERC-8056"]
-  if @chain_type == :zilliqa do
-    @allowed_chain_type_token_transfer_type_labels ["ZRC-2"]
-  else
-    @allowed_chain_type_token_transfer_type_labels []
-  end
-
-  @allowed_token_transfer_type_labels @allowed_base_token_transfer_type_labels ++
-                                        @allowed_chain_type_token_transfer_type_labels
+  @allowed_token_transfer_type_labels ["ERC-20", "ERC-721", "ERC-1155", "ERC-404", "ERC-7984", "ERC-8056"]
   @allowed_nft_type_labels ["ERC-721", "ERC-1155", "ERC-404"]
   @allowed_chain_id [1, 56, 99]
   @allowed_stability_validators_states ["active", "probation", "inactive"]
@@ -420,10 +412,10 @@ defmodule BlockScoutWeb.PagingHelper do
 
   defp do_validators_stability_sorting(_, _), do: []
 
-  @spec validators_blackfort_sorting(%{required(String.t()) => String.t()}) :: [
+  @spec validators_blackfort_sorting(map()) :: [
           {:sorting, SortingHelper.sorting_params()}
         ]
-  def validators_blackfort_sorting(%{"sort" => sort_field, "order" => order}) do
+  def validators_blackfort_sorting(%{sort: sort_field, order: order}) do
     [sorting: do_validators_blackfort_sorting(sort_field, order)]
   end
 

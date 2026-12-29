@@ -5,6 +5,8 @@ defmodule BlockScoutWeb.Router do
   use Utils.CompileTimeEnvHelper,
     admin_panel_enabled: [:block_scout_web, :admin_panel_enabled],
     graphql_enabled: [:block_scout_web, [Api.GraphQL, :enabled]],
+    graphql_max_complexity: [:block_scout_web, [Api.GraphQL, :max_complexity]],
+    graphql_token_limit: [:block_scout_web, [Api.GraphQL, :token_limit]],
     api_router_reading_enabled: [:block_scout_web, [BlockScoutWeb.Routers.ApiRouter, :reading_enabled]],
     web_router_enabled: [:block_scout_web, [BlockScoutWeb.Routers.WebRouter, :enabled]]
 
@@ -60,6 +62,7 @@ defmodule BlockScoutWeb.Router do
     plug(BlockScoutWeb.Plug.Logger, application: :api)
     plug(:accepts, ["json"])
     plug(BlockScoutWeb.Plug.RateLimit)
+    plug(BlockScoutWeb.Plug.GraphQLSchemaIntrospection)
     plug(:fetch_cookies)
     plug(BlockScoutWeb.Plug.GraphQLContext)
   end
@@ -83,6 +86,9 @@ defmodule BlockScoutWeb.Router do
     if @graphql_enabled && @api_router_reading_enabled do
       forward("/", Absinthe.Plug.GraphiQL,
         schema: BlockScoutWeb.GraphQL.Schema,
+        analyze_complexity: true,
+        max_complexity: @graphql_max_complexity,
+        token_limit: @graphql_token_limit,
         interface: :advanced,
         default_query: BlockScoutWeb.Plug.GraphQL.default_query(),
         socket: BlockScoutWeb.UserSocket

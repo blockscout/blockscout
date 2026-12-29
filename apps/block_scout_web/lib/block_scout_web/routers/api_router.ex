@@ -185,10 +185,6 @@ defmodule BlockScoutWeb.Routers.ApiRouter do
         get("/optimism-batch/:batch_number_param", V2.TransactionController, :optimism_batch)
       end
 
-      if @chain_type == :scroll do
-        get("/scroll-batch/:batch_number_param", V2.TransactionController, :scroll_batch)
-      end
-
       if @chain_type == :suave do
         get("/execution-node/:execution_node_hash_param", V2.TransactionController, :execution_node)
       end
@@ -235,10 +231,6 @@ defmodule BlockScoutWeb.Routers.ApiRouter do
 
       if @chain_type == :optimism do
         get("/optimism-batch/:batch_number_param", V2.BlockController, :optimism_batch)
-      end
-
-      if @chain_type == :scroll do
-        get("/scroll-batch/:batch_number_param", V2.BlockController, :scroll_batch)
       end
 
       if @chain_type == :ethereum do
@@ -331,18 +323,6 @@ defmodule BlockScoutWeb.Routers.ApiRouter do
       end
     end
 
-    scope "/scroll" do
-      if @chain_type == :scroll do
-        get("/batches", V2.ScrollController, :batches)
-        get("/batches/count", V2.ScrollController, :batches_count)
-        get("/batches/:number", V2.ScrollController, :batch)
-        get("/deposits", V2.ScrollController, :deposits)
-        get("/deposits/count", V2.ScrollController, :deposits_count)
-        get("/withdrawals", V2.ScrollController, :withdrawals)
-        get("/withdrawals/count", V2.ScrollController, :withdrawals_count)
-      end
-    end
-
     scope "/shibarium" do
       chain_scope :shibarium do
         get("/deposits", V2.ShibariumController, :deposits)
@@ -413,13 +393,6 @@ defmodule BlockScoutWeb.Routers.ApiRouter do
     end
 
     scope "/validators" do
-      if @chain_type == :zilliqa do
-        scope "/zilliqa" do
-          get("/", V2.ValidatorController, :zilliqa_validators_list)
-          get("/:bls_public_key", V2.ValidatorController, :zilliqa_validator)
-        end
-      end
-
       chain_scope :stability do
         scope "/stability" do
           get("/", V2.ValidatorController, :stability_validators_list)

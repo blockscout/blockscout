@@ -102,12 +102,18 @@ defmodule Explorer.Account.Notifier.Summary do
 
   defp fetch_summary(%Chain.Transaction{block_number: nil}, _), do: :nothing
 
+  # The token record may be missing (e.g. race condition during indexing), such a transfer is
+  # summarized in the same way as a transfer of a token without metadata.
+  defp fetch_summary(%Chain.Transaction{} = transaction, %Chain.TokenTransfer{token: nil} = transfer) do
+    fetch_summary(transaction, %{transfer | token: %Token{type: transfer.token_type}})
+  end
+
   defp fetch_summary(
          %Chain.Transaction{} = transaction,
          %Chain.TokenTransfer{} = transfer
        ) do
     case transfer.token.type do
-      type when type in ["ERC-20", "ERC-8056", "ZRC-2"] ->
+      type when type in ["ERC-20", "ERC-8056"] ->
         %Summary{
           transaction_hash: transaction.hash,
           method: method(transfer),

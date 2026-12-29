@@ -117,6 +117,17 @@ defmodule Explorer.Market.MarketHistoryTest do
     assert fetched_record.opening_price == old_record.opening_price
   end
 
+  test "doesn't replace an existing price with zero when the other price is valid" do
+    date = ~D[2018-04-01]
+    insert(:market_history, date: date, opening_price: Decimal.new(3), closing_price: Decimal.new(4))
+
+    MarketHistory.bulk_insert([%{date: date, opening_price: Decimal.new(5), closing_price: Decimal.new(0)}])
+
+    assert [record] = Repo.all(MarketHistory)
+    assert record.opening_price == Decimal.new(5)
+    assert record.closing_price == Decimal.new(4)
+  end
+
   test "doesn't replace existing records with zero closing price and no opening price" do
     date = ~D[2018-04-01]
 

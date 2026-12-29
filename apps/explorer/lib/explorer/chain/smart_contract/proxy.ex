@@ -24,6 +24,7 @@ defmodule Explorer.Chain.SmartContract.Proxy do
     EIP2535,
     EIP7702,
     ERC7760,
+    ERC8167,
     MasterCopy,
     MinimalProxy,
     ResolvedDelegateProxy
@@ -57,6 +58,7 @@ defmodule Explorer.Chain.SmartContract.Proxy do
     {EIP1822, :eip1822},
     {EIP1967, :eip1967_beacon},
     {EIP2535, :eip2535},
+    {ERC8167, :erc8167},
     {EIP1967, :eip1967_oz},
     {BasicImplementationGetter, :basic_implementation},
     {BasicImplementationGetter, :basic_get_implementation},

@@ -6,6 +6,7 @@ defmodule Explorer.Token.MetadataRetriever do
 
   require Logger
 
+  alias EthereumJSONRPC.Bytes
   alias Explorer.Chain.{Hash, Token}
   alias Explorer.Chain.Token.ScaledUIAmount
   alias Explorer.Helper, as: ExplorerHelper
@@ -727,7 +728,7 @@ defmodule Explorer.Token.MetadataRetriever do
   defp format_contract_functions_result(contract_functions, contract_address_hash) do
     contract_functions =
       for {method_id, {:ok, [function_data]}} <- contract_functions, into: %{} do
-        {atomized_key(method_id), function_data}
+        {atomized_key(method_id), unwrap_bytes(function_data)}
       end
 
     contract_functions
@@ -736,6 +737,10 @@ defmodule Explorer.Token.MetadataRetriever do
     |> limit_decimals()
     |> convert_ui_multiplier_effective_at()
   end
+
+  # `name()` and `symbol()` of some tokens return `bytes32` instead of `string`
+  defp unwrap_bytes(%Bytes{bytes: bytes}), do: bytes
+  defp unwrap_bytes(value), do: value
 
   defp atomized_key(@name_signature), do: :name
   defp atomized_key(@symbol_signature), do: :symbol

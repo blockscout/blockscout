@@ -25,6 +25,7 @@ defmodule Explorer.Factory do
 
   alias Explorer.Admin.Administrator
   alias Explorer.Chain.Beacon.{Blob, BlobTransaction, Deposit}
+  alias Explorer.Chain.Blackfort.Validator, as: ValidatorBlackfort
   alias Explorer.Chain.Block.{EmissionReward, Range, Reward}
   alias Explorer.Chain.Arbitrum.BatchBlock, as: ArbitrumBatchBlock
   alias Explorer.Chain.Arbitrum.BatchTransaction, as: ArbitrumBatchTransaction
@@ -32,9 +33,6 @@ defmodule Explorer.Factory do
   alias Explorer.Chain.Arbitrum.LifecycleTransaction, as: ArbitrumLifecycleTransaction
   alias Explorer.Chain.Arbitrum.Message, as: ArbitrumMessage
   alias Explorer.Chain.Arbitrum.RollupBlockConfirmation, as: ArbitrumRollupBlockConfirmation
-  alias Explorer.Chain.Scroll.Batch, as: ScrollBatch
-  alias Explorer.Chain.Scroll.BatchBundle, as: ScrollBatchBundle
-  alias Explorer.Chain.Scroll.Bridge, as: ScrollBridge
   alias Explorer.Chain.Stability.Validator, as: ValidatorStability
   alias Explorer.Chain.ZkSync.LifecycleTransaction, as: ZkSyncLifecycleTransaction
   alias Explorer.Chain.ZkSync.TransactionBatch, as: ZkSyncTransactionBatch
@@ -72,8 +70,6 @@ defmodule Explorer.Factory do
 
   alias Explorer.Chain.Optimism.OutputRoot
   alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
-  alias Explorer.Chain.Zilliqa.Hash.BLSPublicKey
-  alias Explorer.Chain.Zilliqa.Staker, as: ZilliqaStaker
 
   alias Explorer.Chain.Optimism.Deposit, as: OptimismDeposit
 
@@ -193,17 +189,10 @@ defmodule Explorer.Factory do
       }
     }
 
-    notification_settings_extended =
-      if chain_type() == :zilliqa do
-        Map.put(notification_settings, "ZRC-2", %{"incoming" => random_bool(), "outcoming" => random_bool()})
-      else
-        notification_settings
-      end
-
     %{
       "address_hash" => to_string(build(:address).hash),
       "name" => sequence("test"),
-      "notification_settings" => notification_settings_extended,
+      "notification_settings" => notification_settings,
       "notification_methods" => %{
         "email" => random_bool()
       }
@@ -213,7 +202,7 @@ defmodule Explorer.Factory do
   def watchlist_address_db_factory(%{wl_id: id}) do
     hash = insert(:address).hash
 
-    watchlist_address = %WatchlistAddress{
+    %WatchlistAddress{
       name: sequence("test"),
       watchlist_id: id,
       address_hash: hash,
@@ -230,17 +219,6 @@ defmodule Explorer.Factory do
       watch_erc_404_output: random_bool(),
       notify_email: random_bool()
     }
-
-    watchlist_address_extended =
-      if chain_type() == :zilliqa do
-        watchlist_address
-        |> Map.put(:watch_zrc_2_input, random_bool())
-        |> Map.put(:watch_zrc_2_output, random_bool())
-      else
-        watchlist_address
-      end
-
-    watchlist_address_extended
   end
 
   def custom_abi_factory do
@@ -933,17 +911,19 @@ defmodule Explorer.Factory do
 
   def log_factory(attrs) do
     block = build(:block)
-    transaction = build(:transaction)
     data = data(:log_data)
 
     all_attrs =
       attrs
       |> adjust_log_address_attrs()
       |> adjust_log_transaction_attrs()
+      |> adjust_log_block_attrs()
       |> adjust_log_first_topic_attrs()
+      |> adjust_log_data_attrs()
 
     %Log{
       block: block,
+      block_hash: block.hash,
       block_number: block.number,
       data: data,
       compressed_data: data,
@@ -952,7 +932,6 @@ defmodule Explorer.Factory do
       index: sequence("log_index", & &1),
       second_topic: nil,
       third_topic: nil,
-      transaction: transaction,
       transaction_index: transaction_index()
     }
     |> merge_attributes(all_attrs)
@@ -992,27 +971,82 @@ defmodule Explorer.Factory do
 
     address_attrs
     |> Map.merge(address_related_attrs)
+    |> Map.update!(:address_hash, &cast_log_virtual_field(Hash.Address, &1))
     |> Map.merge(other_attrs)
   end
 
   defp adjust_log_transaction_attrs(attrs) do
     transaction_attrs =
       case Map.get(attrs, :transaction) do
-        %{index: index} when not is_nil(index) -> %{transaction_index: index}
+        %{hash: hash, index: index} when not is_nil(index) -> %{transaction_hash: hash, transaction_index: index}
+        %{hash: hash} -> %{transaction_hash: hash}
         _ -> %{}
       end
 
     Map.merge(attrs, transaction_attrs)
   end
 
+  # The `block` association fills `block_number` on insert, so the default block is dropped when `block_number` is
+  # given explicitly or is taken from the collated transaction: otherwise the default block would override it.
+  defp adjust_log_block_attrs(attrs) do
+    block_attrs =
+      case attrs do
+        %{block: %{hash: block_hash, number: block_number}} ->
+          %{block_hash: block_hash, block_number: block_number}
+
+        %{block: nil} ->
+          %{block_hash: nil}
+
+        %{block_number: _} ->
+          %{block: nil, block_hash: nil}
+
+        %{transaction: %{block_number: block_number, block_hash: block_hash}} when not is_nil(block_number) ->
+          %{block: nil, block_hash: block_hash, block_number: block_number}
+
+        _ ->
+          %{}
+      end
+
+    Map.merge(attrs, block_attrs)
+  end
+
   defp adjust_log_first_topic_attrs(attrs) do
     first_topic_attrs =
       case Map.get(attrs, :first_topic) do
-        nil -> %{}
-        first_topic -> %{first_topic_id: LogFirstTopic.find_or_create(first_topic).id}
+        nil ->
+          %{}
+
+        first_topic ->
+          first_topic = cast_log_virtual_field(Hash.Full, first_topic)
+          %{first_topic: first_topic, first_topic_id: LogFirstTopic.find_or_create(first_topic).id}
       end
 
     Map.merge(attrs, first_topic_attrs)
+  end
+
+  # `data` is a virtual field that `Explorer.Chain.Log.prepare_data/1` fills from `compressed_data`
+  defp adjust_log_data_attrs(attrs) do
+    case attrs do
+      %{data: data} when not is_nil(data) ->
+        data = cast_log_virtual_field(Data, data)
+
+        attrs
+        |> Map.put(:data, data)
+        |> Map.put_new(:compressed_data, data)
+
+      %{compressed_data: compressed_data} ->
+        Map.put_new(attrs, :data, cast_log_virtual_field(Data, compressed_data))
+
+      _ ->
+        attrs
+    end
+  end
+
+  defp cast_log_virtual_field(_type, nil), do: nil
+
+  defp cast_log_virtual_field(type, value) do
+    {:ok, casted_value} = type.cast(value)
+    casted_value
   end
 
   def token_factory do
@@ -1066,7 +1100,7 @@ defmodule Explorer.Factory do
     }
   end
 
-  def token_transfer_log_factory do
+  def token_transfer_log_factory(attrs) do
     to_address = build(:address)
     from_address = build(:address)
 
@@ -1086,7 +1120,7 @@ defmodule Explorer.Factory do
       transaction_index: transaction_index()
     }
 
-    build(:log, log_params)
+    build(:log, Map.merge(log_params, attrs))
   end
 
   def token_transfer_log_with_transaction(%Log{} = log, %Transaction{} = transaction) do
@@ -1154,7 +1188,7 @@ defmodule Explorer.Factory do
     }
   end
 
-  def erc7984_token_transfer_log_factory do
+  def erc7984_token_transfer_log_factory(attrs) do
     from_address = build(:address)
     to_address = build(:address)
     token_address = insert(:contract_address)
@@ -1176,7 +1210,7 @@ defmodule Explorer.Factory do
       transaction: transaction
     }
 
-    build(:log, log_params)
+    build(:log, Map.merge(log_params, attrs))
   end
 
   def erc7984_token_transfer_factory do
@@ -1720,39 +1754,6 @@ defmodule Explorer.Factory do
     hash
   end
 
-  def scroll_bridge_factory do
-    %ScrollBridge{
-      type: :deposit,
-      index: sequence("scroll_bridge_index", & &1),
-      l1_transaction_hash: transaction_hash(),
-      l2_transaction_hash: transaction_hash(),
-      amount: Enum.random(1..100_000),
-      block_number: block_number(),
-      block_timestamp: DateTime.utc_now(),
-      message_hash: transaction_hash()
-    }
-  end
-
-  def scroll_batch_factory do
-    %ScrollBatch{
-      number: sequence("scroll_batch_index", & &1),
-      commit_transaction_hash: transaction_hash(),
-      commit_block_number: block_number(),
-      commit_timestamp: DateTime.utc_now(),
-      bundle_id: 0,
-      container: :in_calldata
-    }
-  end
-
-  def scroll_batch_bundle_factory do
-    %ScrollBatchBundle{
-      final_batch_number: 50,
-      finalize_transaction_hash: transaction_hash(),
-      finalize_block_number: block_number(),
-      finalize_timestamp: DateTime.utc_now()
-    }
-  end
-
   def random_bool, do: Enum.random([true, false])
 
   def celo_epoch_factory do
@@ -1795,32 +1796,19 @@ defmodule Explorer.Factory do
     }
   end
 
-  def zilliqa_staker_factory do
-    control_address = insert(:address)
-    reward_address = insert(:address)
-    signing_address = insert(:address)
+  def validator_blackfort_factory do
+    address = insert(:address)
 
-    block = insert(:block)
-
-    %ZilliqaStaker{
-      bls_public_key: zilliqa_bls_public_key(),
-      index: sequence(:zilliqa_staker_index, & &1),
-      control_address_hash: control_address.hash,
-      reward_address_hash: reward_address.hash,
-      signing_address_hash: signing_address.hash,
-      added_at_block_number: block.number,
-      stake_updated_at_block_number: block.number,
-      balance: Decimal.new(1_000_000)
+    %ValidatorBlackfort{
+      address_hash: address.hash,
+      name: sequence("validator_blackfort_name", &"Validator #{&1}"),
+      commission: Enum.random(0..10_000),
+      self_bonded_amount: Decimal.new(Enum.random(0..1_000_000)),
+      delegated_amount: Decimal.new(Enum.random(0..1_000_000)),
+      slashing_status_is_slashed: false,
+      slashing_status_by_block: nil,
+      slashing_status_multiplier: nil
     }
-  end
-
-  def zilliqa_bls_public_key do
-    {:ok, bls_public_key} =
-      :zilliqa_bls_public_key
-      |> sequence(& &1)
-      |> BLSPublicKey.cast()
-
-    to_string(bls_public_key)
   end
 
   def withdrawal_log_factory(params) do

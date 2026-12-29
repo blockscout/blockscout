@@ -13,7 +13,6 @@ defmodule Explorer.Chain.Health.Monitor do
   alias Explorer.Chain.Ethereum.Reader, as: EthereumReader
   alias Explorer.Chain.Health.Helper, as: HealthHelper
   alias Explorer.Chain.Optimism.Reader, as: OptimismReader
-  alias Explorer.Chain.Scroll.Reader, as: ScrollReader
   alias Explorer.Chain.ZkSync.Reader, as: ZkSyncReader
   alias Explorer.Repo
 
@@ -92,14 +91,12 @@ defmodule Explorer.Chain.Health.Monitor do
   defp get_latest_batch_info_for_chain_type(:arbitrum), do: get_latest_batch_info_from_module(ArbitrumReaderCommon)
   defp get_latest_batch_info_for_chain_type(:zksync), do: get_latest_batch_info_from_module(ZkSyncReader)
   defp get_latest_batch_info_for_chain_type(:optimism), do: get_latest_batch_info_from_module(OptimismReader)
-  defp get_latest_batch_info_for_chain_type(:scroll), do: get_latest_batch_info_from_module(ScrollReader)
   defp get_latest_batch_info_for_chain_type(_), do: nil
 
   # zkSync has batch metrics but no deposit/withdrawal data model, so it is intentionally skipped here.
   # Ethereum has no batch metrics but does have beacon deposits/withdrawals.
   defp deposit_and_withdrawal_module_for_chain_type(:arbitrum), do: ArbitrumReaderCommon
   defp deposit_and_withdrawal_module_for_chain_type(:optimism), do: OptimismReader
-  defp deposit_and_withdrawal_module_for_chain_type(:scroll), do: ScrollReader
   defp deposit_and_withdrawal_module_for_chain_type(:ethereum), do: EthereumReader
   defp deposit_and_withdrawal_module_for_chain_type(_), do: nil
 

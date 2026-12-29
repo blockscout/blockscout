@@ -741,6 +741,10 @@ defmodule EthereumJSONRPC do
 
   @doc """
   Converts `t:quantity/0` to `t:non_neg_integer/0`.
+
+  Raises `ArgumentError` on a malformed `0x`-prefixed quantity: import paths
+  (e.g. `EthereumJSONRPC.Geth.Call`, `EthereumJSONRPC.FetchedBalance`) rely on
+  the raise to fail loudly and requeue instead of importing a `nil` value.
   """
   @spec quantity_to_integer(quantity) :: non_neg_integer() | nil
   def quantity_to_integer("0x" <> hexadecimal_digits) do

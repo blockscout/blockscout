@@ -19,9 +19,11 @@ defmodule Explorer.SmartContract.CompilerVersionTest do
   describe "fetch_versions/1" do
     setup do
       bypass = Bypass.open()
+      solc_bin_api_url = Application.get_env(:explorer, :solc_bin_api_url)
 
       on_exit(fn ->
         Application.put_env(:tesla, :adapter, Explorer.Mock.TeslaAdapter)
+        Application.put_env(:explorer, :solc_bin_api_url, solc_bin_api_url)
       end)
 
       Application.put_env(:tesla, :adapter, Tesla.Adapter.Mint)

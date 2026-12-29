@@ -78,6 +78,7 @@ defmodule Explorer.Chain do
   alias Explorer.Market.MarketHistoryCache
   alias Explorer.MicroserviceInterfaces.MultichainSearch
   alias Explorer.{PagingOptions, QueryHelper, Repo}
+  alias Explorer.Utility.DeferredImportQueue
 
   alias Dataloader.Ecto, as: DataloaderEcto
 
@@ -212,23 +213,16 @@ defmodule Explorer.Chain do
         to_block = to_block(options)
 
         query =
-          Log.address_match_union_query(
-            address_hash,
-            fn address_match_dynamic ->
-              Log
-              |> where(^address_match_dynamic)
-              |> join(:inner, [log], block in Block, on: block.number == log.block_number)
-              |> where([_l, block], block.consensus == true)
-              |> page_logs(paging_options)
-              |> filter_topic(Keyword.get(options, :topic))
-              |> BlockReaderGeneral.where_block_number_in_period(from_block, to_block)
-            end,
-            fn query ->
-              query
-              |> order_by([log], desc: log.block_number, desc: log.index)
-              |> limit(^paging_options.page_size)
-            end
-          )
+          Log
+          |> Log.address_match_query(address_hash, options)
+          |> join(:inner, [log], block in Block, on: block.number == log.block_number)
+          |> where([_l, block], block.consensus == true)
+          |> DeferredImportQueue.exclude_queued_heights(:logs, options[:exclude_queued_heights?])
+          |> page_logs(paging_options)
+          |> filter_topic(Keyword.get(options, :topic))
+          |> BlockReaderGeneral.where_block_number_in_period(from_block, to_block)
+          |> order_by([log], desc: log.block_number, desc: log.index)
+          |> limit(^paging_options.page_size)
 
         transaction_preloads =
           if csv_export? do
@@ -2017,6 +2011,7 @@ defmodule Explorer.Chain do
 
     Log.join_transaction_query()
     |> where([_, transaction], transaction.hash == ^transaction_hash)
+    |> DeferredImportQueue.exclude_queued_heights(:logs)
     |> page_transaction_logs(paging_options)
     |> limit(^paging_options.page_size)
     |> order_by([log], asc: log.index)
@@ -2827,12 +2822,12 @@ defmodule Explorer.Chain do
 
     ## Returns
     - A token transfer type which can be one of the following cases:
-      :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2 | :token_transfer
+      :erc20 | :erc721 | :erc1155 | :erc404 | :token_transfer
       The `:token_transfer` means the token transfer of unknown type.
     - `nil` if this transaction is not related to any token transfer.
   """
   @spec transaction_token_transfer_type(Transaction.t()) ::
-          :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2 | :token_transfer | nil
+          :erc20 | :erc721 | :erc1155 | :erc404 | :token_transfer | nil
   def transaction_token_transfer_type(
         %Transaction{
           status: :ok,
@@ -2860,9 +2855,9 @@ defmodule Explorer.Chain do
   #
   # ## Returns
   # - A token transfer type which can be one of the following cases:
-  #   :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2
+  #   :erc20 | :erc721 | :erc1155 | :erc404
   # - `nil` if this transaction has unknown transfer type or not related to any token transfer.
-  @spec find_token_transfer_type(Transaction.t()) :: :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2 | nil
+  @spec find_token_transfer_type(Transaction.t()) :: :erc20 | :erc721 | :erc1155 | :erc404 | nil
   defp find_token_transfer_type(transaction) do
     zero_wei = %Wei{value: Decimal.new(0)}
 
@@ -2903,7 +2898,7 @@ defmodule Explorer.Chain do
 
         find_erc1155_token_transfer(transaction.token_transfers, {from_address, to_address})
 
-      # check for ERC-20, ZRC-2 or for old ERC-721, ERC-1155, ERC-404 token versions
+      # check for ERC-20 or for old ERC-721, ERC-1155, ERC-404 token versions
       {unquote(TokenTransfer.transfer_function_signature()) <> params, ^zero_wei} ->
         types = [:address, {:uint, 256}]
 
@@ -2946,9 +2941,9 @@ defmodule Explorer.Chain do
   #
   # ## Returns
   # - A token transfer type which can be one of the following cases:
-  #   :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2
+  #   :erc20 | :erc721 | :erc1155 | :erc404
   # - `nil` if the corresponding transaction has unknown transfer type.
-  @spec find_known_token_transfer(list(), binary(), Decimal.t()) :: :erc20 | :erc721 | :erc1155 | :erc404 | :zrc2 | nil
+  @spec find_known_token_transfer(list(), binary(), Decimal.t()) :: :erc20 | :erc721 | :erc1155 | :erc404 | nil
   defp find_known_token_transfer(token_transfers, address, decimal_value) do
     token_transfer =
       Enum.find(token_transfers, fn token_transfer ->
@@ -2961,7 +2956,6 @@ defmodule Explorer.Chain do
         %Token{type: "ERC-721"} -> :erc721
         %Token{type: "ERC-1155"} -> :erc1155
         %Token{type: "ERC-404"} -> :erc404
-        %Token{type: "ZRC-2"} -> :zrc2
         _ -> nil
       end
     else
