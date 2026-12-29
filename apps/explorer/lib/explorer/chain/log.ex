@@ -107,6 +107,7 @@ defmodule Explorer.Chain.Log do
   alias ABI.{Event, FunctionSelector}
   alias Explorer.{Chain, Repo}
   alias Explorer.Chain.{Block, ContractMethod, Hash, Log, TokenTransfer, Transaction}
+  alias Explorer.Migrator.FillLogsOptimizedFields
   alias Explorer.SmartContract.SigProviderInterface
   alias Explorer.Utility.{AddressIdToAddressHash, LogFirstTopic, LogHelper}
 
@@ -1163,6 +1164,9 @@ defmodule Explorer.Chain.Log do
   `address_id` yet. Both fields can be filled at once, since a log re-imported
   before it is migrated keeps its `address_hash` while the upsert fills
   `address_id`.
+
+  The legacy condition is also limited to the blocks the migration hasn't
+  processed yet, see `legacy_address_match_dynamic/1`.
   """
   @spec address_match_dynamics(Hash.Address.t() | binary()) :: [Ecto.Query.dynamic_expr()]
   def address_match_dynamics(address_hash) do
@@ -1186,7 +1190,7 @@ defmodule Explorer.Chain.Log do
         if address_id do
           [
             {dynamic([l], l.address_id == ^address_id), :optimized},
-            {dynamic([l], is_nil(l.address_id) and l.address_hash == ^address_hash), :legacy}
+            {legacy_address_match_dynamic(address_hash), :legacy}
           ]
         else
           [{dynamic([l], l.address_hash == ^address_hash), :legacy}]
@@ -1261,6 +1265,31 @@ defmodule Explorer.Chain.Log do
         |> Chain.wrapped_union_subquery()
         |> paging_fun.()
     end
+  end
+
+  # Matches the logs of the address which are not migrated yet.
+  #
+  # The migration goes from the highest block down and clears `address_hash`, so
+  # every migrated log leaves a dead entry in the `address_hash` indexes until
+  # they are vacuumed. Without the upper bound by block number, a scan from the
+  # chain head walks through all of these entries before it reaches the first
+  # legacy log, which takes minutes for the addresses with a lot of logs.
+  #
+  # `max_block_number` is saved after the logs above it are migrated, and the
+  # importer fills `address_id` itself, so there are no legacy logs above it. It
+  # is read by the same statement as the logs: a value read separately, from
+  # another database node, may be ahead of the logs on a lagging replica and hide
+  # some of them. There is no bound until the migration saves its first value.
+  defp legacy_address_match_dynamic(address_hash) do
+    dynamic(
+      [l],
+      is_nil(l.address_id) and l.address_hash == ^address_hash and
+        fragment(
+          "? <= COALESCE((SELECT (meta->>'max_block_number')::bigint FROM migrations_status WHERE migration_name = ?), 9223372036854775807)",
+          l.block_number,
+          ^FillLogsOptimizedFields.migration_name()
+        )
+    )
   end
 
   defp address_id_match_dynamic(nil), do: dynamic(false)

@@ -36,6 +36,8 @@ defmodule Explorer.ChainTest do
 
   alias Explorer.Chain.Supply.ProofOfAuthority
 
+  alias Explorer.Migrator.MigrationStatus
+
   alias Explorer.TestHelper
 
   alias Explorer.Utility.{AddressIdToAddressHash, LogFirstTopic}
@@ -142,6 +144,50 @@ defmodule Explorer.ChainTest do
       paging_options = %PagingOptions{page_size: 50, key: {transaction.block_number, 2}}
 
       assert [1] == address_hash |> Chain.address_to_logs(false, paging_options: paging_options) |> Enum.map(& &1.index)
+    end
+
+    test "looks for legacy logs only in the blocks not processed by the optimized fields migration yet" do
+      set_fill_logs_optimized_fields_migration_started()
+
+      %Address{hash: address_hash} = address = insert(:address)
+
+      [below_cursor, at_cursor, above_cursor] =
+        for number <- [100, 101, 102] do
+          block = insert(:block, number: number)
+          transaction = :transaction |> insert() |> with_block(block)
+
+          insert(:log,
+            block: block,
+            block_number: number,
+            transaction: transaction,
+            index: 1,
+            address: address,
+            address_mapping: nil
+          )
+
+          transaction
+        end
+
+      # migrated log above the cursor
+      insert(:log,
+        block: above_cursor.block,
+        block_number: above_cursor.block_number,
+        transaction: above_cursor,
+        index: 2,
+        address: address,
+        address_hash: nil
+      )
+
+      get_logs = fn -> address_hash |> Chain.address_to_logs(false) |> Enum.map(&{&1.block_number, &1.index}) end
+
+      # the migration has not saved its progress yet
+      insert(:db_migration_status, migration_name: "fill_logs_optimized_fields", status: "started")
+
+      assert [{102, 2}, {102, 1}, {101, 1}, {100, 1}] == get_logs.()
+
+      MigrationStatus.update_meta("fill_logs_optimized_fields", %{"max_block_number" => at_cursor.block_number})
+
+      assert [{102, 2}, {at_cursor.block_number, 1}, {below_cursor.block_number, 1}] == get_logs.()
     end
 
     test "filters logs by topic while the optimized fields migration is in progress" do
