@@ -235,11 +235,7 @@ defmodule BlockScoutWeb.Notifier do
     Endpoint.local_broadcast("addresses:#{address_hash}", "verification_result", v2_params)
   end
 
-  def handle_event({:chain_event, :block_rewards, :realtime, rewards}) do
-    if Application.get_env(:block_scout_web, BlockScoutWeb.Chain)[:has_emission_funds] do
-      broadcast_rewards(rewards)
-    end
-  end
+  def handle_event({:chain_event, :block_rewards, :realtime, _rewards}), do: :ok
 
   def handle_event({:chain_event, :blocks, :realtime, blocks}) do
     case Application.get_env(:block_scout_web, __MODULE__)[:block_broadcast_type] do
@@ -774,38 +770,6 @@ defmodule BlockScoutWeb.Notifier do
     end
   end
 
-  defp broadcast_rewards(rewards) do
-    {emission_rewards, validator_rewards} =
-      Enum.split_with(rewards, fn reward -> reward.address_type == :emission_funds end)
-
-    Enum.each(validator_rewards, fn reward ->
-      Endpoint.local_broadcast("rewards:#{to_string(reward.address_hash)}", "new_reward", %{reward: 1})
-    end)
-
-    # TODO: delete duplicated event when old UI becomes deprecated
-    broadcast_rewards_v1(validator_rewards, emission_rewards)
-  end
-
-  # TODO: delete this function when old UI becomes deprecated
-  defp broadcast_rewards_v1(validator_rewards, emission_rewards) do
-    case Enum.filter(validator_rewards, &reward_has_old_subscribers?/1) do
-      [] ->
-        :ok
-
-      relevant_rewards ->
-        emission_reward = emission_rewards |> Repo.preload([:address, :block]) |> List.first()
-
-        relevant_rewards
-        |> Repo.preload([:address, :block])
-        |> Enum.each(fn reward ->
-          Endpoint.local_broadcast("rewards_old:#{to_string(reward.address_hash)}", "new_reward", %{
-            emission_funds: emission_reward,
-            validator: reward
-          })
-        end)
-    end
-  end
-
   defp broadcast_internal_transaction(internal_transaction) do
     Endpoint.local_broadcast("addresses_old:#{internal_transaction.from_address_hash}", "internal_transaction", %{
       address: internal_transaction.from_address,
@@ -1101,11 +1065,6 @@ defmodule BlockScoutWeb.Notifier do
 
   defp address_has_old_subscribers?(address_hash) do
     has_subscribers?("addresses_old:" <> to_string(address_hash))
-  end
-
-  # TODO: delete this function when old UI becomes deprecated
-  defp reward_has_old_subscribers?(reward) do
-    has_subscribers?("rewards_old:" <> to_string(reward.address_hash))
   end
 
   defp token_transfer_has_subscribers?(tt) do

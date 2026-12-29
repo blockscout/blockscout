@@ -7,7 +7,7 @@ defmodule Explorer.Chain.Block.Reward do
   use Explorer.Schema
 
   alias Explorer.Application.Constants
-  alias Explorer.{Chain, PagingOptions, Repo}
+  alias Explorer.Chain
   alias Explorer.Chain.{Address, Block, Hash, Validator, Wei}
   alias Explorer.Chain.Block.Reward.AddressType
   alias Explorer.Chain.Fetcher.FetchValidatorInfoOnDemand
@@ -74,67 +74,6 @@ defmodule Explorer.Chain.Block.Reward do
     reward
     |> cast(attrs, @required_attrs)
     |> validate_required(@required_attrs)
-  end
-
-  def paginate(query, %PagingOptions{key: nil}), do: query
-
-  def paginate(query, %PagingOptions{key: {block_number, _}}) do
-    where(query, [_, block], block.number < ^block_number)
-  end
-
-  @doc """
-  Returns a list of tuples representing rewards by the EmissionFunds on POA chains.
-  The tuples have the format {EmissionFunds, Validator}
-  """
-  def fetch_emission_rewards_tuples(
-        address_hash,
-        paging_options,
-        %{
-          min_block_number: min_block_number,
-          max_block_number: max_block_number
-        },
-        options
-      ) do
-    address_rewards =
-      __MODULE__
-      |> join_associations()
-      |> paginate(paging_options)
-      |> limit(^paging_options.page_size)
-      |> order_by([_, block], desc: block.number)
-      |> where([reward], reward.address_hash == ^address_hash)
-      |> address_rewards_blocks_ranges_clause(min_block_number, max_block_number, paging_options)
-      |> Chain.select_repo(options).all()
-
-    case List.first(address_rewards) do
-      nil ->
-        []
-
-      reward ->
-        block_hashes = Enum.map(address_rewards, & &1.block_hash)
-
-        other_type =
-          case reward.address_type do
-            :validator ->
-              :emission_funds
-
-            :emission_funds ->
-              :validator
-          end
-
-        other_rewards =
-          __MODULE__
-          |> join_associations()
-          |> order_by([_, block], desc: block.number)
-          |> where([reward], reward.address_type == ^other_type)
-          |> where([reward], reward.block_hash in ^block_hashes)
-          |> Chain.select_repo(options).all()
-
-        if other_type == :emission_funds do
-          Enum.zip(other_rewards, address_rewards)
-        else
-          Enum.zip(address_rewards, other_rewards)
-        end
-    end
   end
 
   defp validator?(mining_key) do
@@ -243,43 +182,5 @@ defmodule Explorer.Chain.Block.Reward do
       %{^method_id => {:ok, [result]}} -> result
       _ -> SmartContract.burn_address_hash_string()
     end
-  end
-
-  defp join_associations(query) do
-    query
-    |> preload(:address)
-    |> join(:inner, [reward], block in assoc(reward, :block))
-    |> preload(:block)
-  end
-
-  defp address_rewards_blocks_ranges_clause(query, min_block_number, max_block_number, paging_options) do
-    if is_number(min_block_number) and max_block_number > 0 and min_block_number > 0 do
-      cond do
-        paging_options.page_number == 1 ->
-          query
-          |> where([_, block], block.number >= ^min_block_number)
-
-        min_block_number == max_block_number ->
-          query
-          |> where([_, block], block.number == ^min_block_number)
-
-        true ->
-          query
-          |> where([_, block], block.number >= ^min_block_number)
-          |> where([_, block], block.number <= ^max_block_number)
-      end
-    else
-      query
-    end
-  end
-
-  @doc """
-  Checks if an address has rewards
-  """
-  @spec address_has_rewards?(Hash.Address.t()) :: boolean()
-  def address_has_rewards?(address_hash) do
-    query = from(r in __MODULE__, where: r.address_hash == ^address_hash)
-
-    Repo.exists?(query)
   end
 end

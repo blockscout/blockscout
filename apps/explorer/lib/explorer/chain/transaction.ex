@@ -308,7 +308,6 @@ defmodule Explorer.Chain.Transaction do
   alias Explorer.Chain.{
     Address,
     Block,
-    Block.Reward,
     ContractMethod,
     Data,
     DenormalizationHelper,
@@ -1607,116 +1606,7 @@ defmodule Explorer.Chain.Transaction do
           Chain.paging_options() | Chain.necessity_by_association_option()
         ]) :: [__MODULE__.t()]
   def address_to_transactions_with_rewards(address_hash, options \\ []) when is_list(options) do
-    paging_options = Keyword.get(options, :paging_options, Chain.default_paging_options())
-
-    case Application.get_env(:block_scout_web, BlockScoutWeb.Chain)[:has_emission_funds] &&
-           Keyword.get(options, :direction) != :from &&
-           Reward.address_has_rewards?(address_hash) &&
-           Reward.get_validator_payout_key_by_mining_from_db(address_hash, options) do
-      %{payout_key: block_miner_payout_address}
-      when not is_nil(block_miner_payout_address) and address_hash == block_miner_payout_address ->
-        transactions_with_rewards_results(address_hash, options, paging_options)
-
-      _ ->
-        address_to_transactions_without_rewards(address_hash, options)
-    end
-  end
-
-  defp transactions_with_rewards_results(address_hash, options, paging_options) do
-    blocks_range = address_to_transactions_tasks_range_of_blocks(address_hash, options)
-
-    rewards_task =
-      Task.async(fn -> Reward.fetch_emission_rewards_tuples(address_hash, paging_options, blocks_range, options) end)
-
-    [rewards_task | address_to_transactions_tasks(address_hash, options, true)]
-    |> wait_for_address_transactions()
-    |> Enum.sort_by(fn item ->
-      case item do
-        {%Reward{} = emission_reward, _} ->
-          {-emission_reward.block.number, 1}
-
-        item ->
-          process_item(item)
-      end
-    end)
-    |> Enum.dedup_by(fn item ->
-      case item do
-        {%Reward{} = emission_reward, _} ->
-          {emission_reward.block_hash, emission_reward.address_hash, emission_reward.address_type}
-
-        transaction ->
-          transaction.hash
-      end
-    end)
-    |> Enum.take(paging_options.page_size)
-  end
-
-  @doc false
-  def address_to_transactions_tasks_range_of_blocks(address_hash, options) do
-    extremums_list =
-      address_hash
-      |> transactions_block_numbers_at_address(options)
-      |> Enum.map(fn query ->
-        extremum_query =
-          from(
-            q in subquery(query),
-            select: %{min_block_number: min(q.block_number), max_block_number: max(q.block_number)}
-          )
-
-        extremum_query
-        |> Repo.one!()
-      end)
-
-    extremums_list
-    |> Enum.reduce(%{min_block_number: nil, max_block_number: 0}, fn %{
-                                                                       min_block_number: min_number,
-                                                                       max_block_number: max_number
-                                                                     },
-                                                                     extremums_result ->
-      current_min_number = Map.get(extremums_result, :min_block_number)
-      current_max_number = Map.get(extremums_result, :max_block_number)
-
-      extremums_result
-      |> process_extremums_result_against_min_number(current_min_number, min_number)
-      |> process_extremums_result_against_max_number(current_max_number, max_number)
-    end)
-  end
-
-  defp transactions_block_numbers_at_address(address_hash, options) do
-    direction = Keyword.get(options, :direction)
-
-    options
-    |> address_to_transactions_tasks_query(true)
-    |> not_pending_transactions()
-    |> select([t], t.block_number)
-    |> matching_address_queries_list(direction, address_hash)
-  end
-
-  defp process_extremums_result_against_min_number(extremums_result, current_min_number, min_number)
-       when is_number(current_min_number) and
-              not (is_number(min_number) and min_number > 0 and min_number < current_min_number) do
-    extremums_result
-  end
-
-  defp process_extremums_result_against_min_number(extremums_result, _current_min_number, min_number) do
-    extremums_result
-    |> Map.put(:min_block_number, min_number)
-  end
-
-  defp process_extremums_result_against_max_number(extremums_result, current_max_number, max_number)
-       when is_number(max_number) and max_number > 0 and max_number > current_max_number do
-    extremums_result
-    |> Map.put(:max_block_number, max_number)
-  end
-
-  defp process_extremums_result_against_max_number(extremums_result, _current_max_number, _max_number) do
-    extremums_result
-  end
-
-  defp process_item(item) do
-    block_number = if item.block_number, do: -item.block_number, else: 0
-    index = if item.index, do: -item.index, else: 0
-    {block_number, index}
+    address_to_transactions_without_rewards(address_hash, options)
   end
 
   @spec address_to_transactions_without_rewards(

@@ -35,8 +35,6 @@ defmodule Explorer.ChainTest do
 
   alias Explorer.Chain.MultichainSearchDb.{BalancesExportQueue, MainExportQueue}
 
-  alias Explorer.Chain.Supply.ProofOfAuthority
-
   alias Explorer.TestHelper
 
   alias Explorer.Utility.{AddressIdToAddressHash, DeferredImportQueue, LogFirstTopic}
@@ -2220,18 +2218,35 @@ defmodule Explorer.ChainTest do
     end
   end
 
-  test "total_supply/0" do
-    Application.put_env(:explorer, :supply, Explorer.Chain.Supply.ProofOfAuthority)
-    height = 2_000_000
-    insert(:block, number: height)
-    expected = ProofOfAuthority.initial_supply() + height
+  describe "supply" do
+    defmodule TestSupply do
+      use Explorer.Chain.Supply
 
-    assert Chain.total_supply() == expected
-  end
+      def total, do: 252_460_800
 
-  test "circulating_supply/0" do
-    Application.put_env(:explorer, :supply, Explorer.Chain.Supply.ProofOfAuthority)
-    assert Chain.circulating_supply() == ProofOfAuthority.circulating()
+      def circulating, do: 200_000_000
+    end
+
+    setup do
+      initial_supply_module = Application.get_env(:explorer, :supply)
+      Application.put_env(:explorer, :supply, TestSupply)
+
+      on_exit(fn ->
+        if initial_supply_module do
+          Application.put_env(:explorer, :supply, initial_supply_module)
+        else
+          Application.delete_env(:explorer, :supply)
+        end
+      end)
+    end
+
+    test "total_supply/0 returns the total of the configured supply module" do
+      assert Chain.total_supply() == 252_460_800
+    end
+
+    test "circulating_supply/0 returns the circulating supply of the configured supply module" do
+      assert Chain.circulating_supply() == 200_000_000
+    end
   end
 
   describe "token_from_address_hash/1" do
