@@ -21,6 +21,7 @@ defmodule Indexer.Fetcher.ContractCode do
   alias Explorer.Chain
   alias Explorer.Chain.{Address, Block, Hash, Transaction}
   alias Explorer.Chain.Cache.{Accounts, BlockNumber}
+  alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Fetcher.CoinBalance.Helper, as: CoinBalanceHelper
   alias Indexer.Transform.Addresses
@@ -258,6 +259,7 @@ defmodule Indexer.Fetcher.ContractCode do
          }) do
       {:ok, %{addresses: addresses}} ->
         Accounts.drop(addresses)
+        Implementation.upsert_bytecode_implementations(addresses)
         {:ok, addresses}
 
       {:ok, _} ->

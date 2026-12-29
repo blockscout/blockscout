@@ -457,6 +457,104 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation.Test do
            } = Implementation.get_proxy_implementations(smart_contract.address_hash)
   end
 
+  describe "upsert_bytecode_implementations/1" do
+    setup do
+      implementation = insert(:smart_contract, name: "implementation")
+
+      %{implementation_hash: implementation.address_hash}
+    end
+
+    # no Mox expectations are set in this block, so any JSON RPC request would raise
+    test "stores implementations of all bytecode-only proxy types", %{implementation_hash: implementation_hash} do
+      eip1167 = insert(:address, contract_code: eip1167_code(implementation_hash))
+      clone = insert(:address, contract_code: eip1167_code(implementation_hash) <> "000001")
+
+      minimal_proxy =
+        insert(:address,
+          contract_code: "0x6000" <> "3d3d3d3d363d3d37363d73" <> hex(implementation_hash) <> "5af4"
+        )
+
+      assert {3, nil} = Implementation.upsert_bytecode_implementations([eip1167, clone, minimal_proxy])
+
+      for {address, proxy_type} <- [
+            {eip1167, :eip1167},
+            {clone, :clone_with_immutable_arguments},
+            {minimal_proxy, :minimal_proxy}
+          ] do
+        assert %Implementation{
+                 proxy_type: ^proxy_type,
+                 address_hashes: [^implementation_hash],
+                 names: ["implementation"]
+               } = Implementation.get_proxy_implementations(address.hash)
+      end
+    end
+
+    test "stores a proxy whose implementation is unknown" do
+      implementation_hash = build(:address).hash
+      proxy = insert(:address, contract_code: eip1167_code(implementation_hash))
+
+      assert {1, nil} = Implementation.upsert_bytecode_implementations([proxy])
+
+      assert %Implementation{address_hashes: [^implementation_hash], names: [nil]} =
+               Implementation.get_proxy_implementations(proxy.hash)
+    end
+
+    test "skips other addresses", %{implementation_hash: implementation_hash} do
+      self_reference = insert(:address)
+      self_reference = %{self_reference | contract_code: cast_code(eip1167_code(self_reference.hash))}
+
+      addresses = [
+        insert(:address),
+        insert(:contract_address),
+        insert(:address, contract_code: "0xef0100" <> hex(implementation_hash)),
+        self_reference
+      ]
+
+      assert {0, nil} = Implementation.upsert_bytecode_implementations(addresses)
+      assert {0, nil} = Implementation.upsert_bytecode_implementations([])
+      assert {0, nil} = Implementation.upsert_bytecode_implementations(nil)
+
+      for address <- addresses, do: refute_implementations(address.hash)
+    end
+
+    test "rewrites only outdated records", %{implementation_hash: implementation_hash} do
+      proxy = insert(:address, contract_code: eip1167_code(implementation_hash))
+
+      assert {1, nil} = Implementation.upsert_bytecode_implementations([proxy])
+      stored = Implementation.get_proxy_implementations(proxy.hash)
+
+      assert {0, nil} = Implementation.upsert_bytecode_implementations([proxy])
+      assert Implementation.get_proxy_implementations(proxy.hash) == stored
+
+      # "not a proxy" record
+      Repo.update_all(Implementation, set: [proxy_type: nil, address_hashes: [], names: []])
+
+      assert {1, nil} = Implementation.upsert_bytecode_implementations([proxy])
+
+      assert %Implementation{proxy_type: :eip1167, address_hashes: [^implementation_hash], names: ["implementation"]} =
+               Implementation.get_proxy_implementations(proxy.hash)
+
+      # the contract is re-created with another implementation
+      new_implementation_hash = insert(:address).hash
+      proxy = %{proxy | contract_code: cast_code(eip1167_code(new_implementation_hash))}
+
+      assert {1, nil} = Implementation.upsert_bytecode_implementations([proxy])
+
+      assert %Implementation{address_hashes: [^new_implementation_hash], names: [nil]} =
+               Implementation.get_proxy_implementations(proxy.hash)
+    end
+
+    defp eip1167_code(implementation_hash),
+      do: "0x363d3d373d3d3d363d73" <> hex(implementation_hash) <> "5af43d82803e903d91602b57fd5bf3"
+
+    defp hex(address_hash), do: address_hash |> to_string() |> String.trim_leading("0x")
+
+    defp cast_code(code) do
+      {:ok, data} = Chain.Data.cast(code)
+      data
+    end
+  end
+
   def assert_exact_name_and_address(address_hash, implementation_address_hash, implementation_name) do
     implementation = Implementation.get_proxy_implementations(address_hash)
     assert implementation.proxy_type

@@ -37,6 +37,7 @@ defmodule Indexer.Fetcher.InternalTransaction do
   }
 
   alias Explorer.Chain.Cache.{Accounts, Blocks}
+  alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
   alias Indexer.{BufferedTask, Tracer}
   alias Indexer.Helper, as: IndexerHelper
   alias Indexer.Transform.{AddressCoinBalances, Addresses, AddressTokenBalances}
@@ -498,6 +499,7 @@ defmodule Indexer.Fetcher.InternalTransaction do
     case imports do
       {:ok, imported} ->
         Accounts.drop(imported[:addresses])
+        Implementation.upsert_bytecode_implementations(imported[:addresses])
         Blocks.drop_nonconsensus(imported[:remove_consensus_of_missing_transactions_blocks])
 
         async_import_coin_balances(imported)

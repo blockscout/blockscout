@@ -178,6 +178,22 @@ defmodule Indexer.Fetcher.OnDemand.ContractCodeTest do
       end)
     end
 
+    test "stores the implementation of a minimal proxy" do
+      address = insert(:address)
+      address_hash = address.hash
+      implementation_hash = insert(:address).hash
+      "0x" <> implementation_hex = to_string(implementation_hash)
+      code = "0x363d3d373d3d3d363d73" <> implementation_hex <> "5af43d82803e903d91602b57fd5bf3"
+
+      eth_get_code_expectation(to_string(address_hash), code)
+
+      assert ContractCodeOnDemand.trigger_fetch(address) == :ok
+      assert_receive({:chain_event, :fetched_bytecode, :on_demand, [^address_hash, ^code]}, 1_000)
+
+      assert %Implementation{proxy_type: :eip1167, address_hashes: [^implementation_hash]} =
+               Implementation.get_proxy_implementations(address_hash)
+    end
+
     test "updates code for eip7702 address" do
       threshold_configuration = Application.get_env(:indexer, ContractCodeOnDemand)[:threshold]
       threshold = parse_time_env_var("CONTRACT_CODE_ON_DEMAND_FETCHER_THRESHOLD", "1ms")

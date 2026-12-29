@@ -20,7 +20,7 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
   alias Explorer.Chain.{Address, Hash, SmartContract}
   alias Explorer.Chain.Cache.Counters.AverageBlockTime
   alias Explorer.Chain.SmartContract.Proxy
-  alias Explorer.Chain.SmartContract.Proxy.EIP7702
+  alias Explorer.Chain.SmartContract.Proxy.{CloneWithImmutableArguments, EIP1167, EIP7702, MinimalProxy}
   alias Timex.Duration
 
   @proxy_types [
@@ -40,6 +40,16 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
     :erc7760,
     :minimal_proxy,
     :erc8167
+  ]
+
+  # Proxy types whose implementation address is embedded into the proxy bytecode,
+  # so that it's resolved without requests to the JSON RPC node. The order must
+  # match the order of the resolvers in `Explorer.Chain.SmartContract.Proxy`.
+  # EIP-7702 is not here: see `upsert_eip7702_implementations/1`.
+  @bytecode_resolvers [
+    {EIP1167, :eip1167},
+    {CloneWithImmutableArguments, :clone_with_immutable_arguments},
+    {MinimalProxy, :minimal_proxy}
   ]
 
   @typedoc """
@@ -361,6 +371,22 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
           Keyword.t()
         ) :: __MODULE__.t() | :error
   def save_implementation_data(proxy_implementations, options) do
+    implementation_names_map = implementation_names_map(proxy_implementations.address_hashes, options)
+    implementation_names = proxy_implementations.address_hashes |> Enum.map(&Map.get(implementation_names_map, &1))
+
+    case upsert_implementations(proxy_implementations |> Map.put(:names, implementation_names)) do
+      {:ok, result} ->
+        result
+
+      {:error, error} ->
+        Logger.error("Error while upserting proxy implementations data into the DB: #{inspect(error)}")
+        :error
+    end
+  end
+
+  # Names of the verified implementations or of their verified bytecode twins
+  @spec implementation_names_map([Hash.Address.t()], Keyword.t()) :: %{Hash.Address.t() => String.t() | nil}
+  defp implementation_names_map(implementation_address_hashes, options) do
     # `contract_code_md5` is only an index key for locating bytecode twin candidates:
     # MD5 collisions are cheap to produce, so the twin's bytecode itself must be equal.
     verified_twins_query =
@@ -377,7 +403,7 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
     query =
       from(
         address in Address,
-        where: address.hash in ^proxy_implementations.address_hashes,
+        where: address.hash in ^implementation_address_hashes,
         left_join: s1 in assoc(address, :smart_contract),
         left_join: s2 in subquery(verified_twins_query),
         on:
@@ -386,21 +412,9 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
         select: {address.hash, fragment("COALESCE(?, ?)", s1.name, s2.name)}
       )
 
-    implementation_names_map =
-      query
-      |> Chain.select_repo(options).all()
-      |> Enum.into(%{})
-
-    implementation_names = proxy_implementations.address_hashes |> Enum.map(&Map.get(implementation_names_map, &1))
-
-    case upsert_implementations(proxy_implementations |> Map.put(:names, implementation_names)) do
-      {:ok, result} ->
-        result
-
-      {:error, error} ->
-        Logger.error("Error while upserting proxy implementations data into the DB: #{inspect(error)}")
-        :error
-    end
+    query
+    |> Chain.select_repo(options).all()
+    |> Enum.into(%{})
   end
 
   @spec upsert_implementations(%{
@@ -535,6 +549,94 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
                "EXCLUDED.conflicting_address_hashes IS DISTINCT FROM ?",
                proxy_implementations.conflicting_address_hashes
              ))
+    )
+  end
+
+  @doc """
+  Upserts proxy records for those of the given addresses whose bytecode alone
+  reveals the implementation address (EIP-1167 and similar minimal proxies).
+
+  It is called when the bytecode is imported and makes no requests to the JSON
+  RPC node. Addresses with any other bytecode are skipped: their proxy type is
+  detected on demand.
+
+  A database failure is logged and not raised: the bytecode is already committed
+  at this point, and the missing records are resolved on demand.
+
+  ## Parameters
+
+    - `addresses`: The list of imported addresses, or `nil` if there are none.
+
+  ## Returns
+
+    - `{count, nil}`: A tuple where `count` is the number of records inserted or updated.
+  """
+  @spec upsert_bytecode_implementations([Address.t()] | nil) :: {non_neg_integer(), nil}
+  def upsert_bytecode_implementations(nil), do: {0, nil}
+
+  def upsert_bytecode_implementations(addresses) do
+    addresses
+    |> Enum.flat_map(&resolve_by_bytecode/1)
+    |> case do
+      [] -> {0, nil}
+      resolved_proxies -> insert_bytecode_implementations(resolved_proxies)
+    end
+  rescue
+    error in [Postgrex.Error, DBConnection.ConnectionError] ->
+      Logger.error("Error while upserting bytecode proxy implementations into the DB: #{Exception.message(error)}")
+
+      {0, nil}
+  end
+
+  defp resolve_by_bytecode(%Address{hash: proxy_address_hash} = address) do
+    Enum.find_value(@bytecode_resolvers, [], fn {module, proxy_type} ->
+      case module.quick_resolve_implementations(address, proxy_type) do
+        # a contract can't be its own implementation
+        {:ok, [^proxy_address_hash]} -> []
+        {:ok, [implementation_address_hash]} -> [{proxy_address_hash, proxy_type, implementation_address_hash}]
+        _ -> nil
+      end
+    end)
+  end
+
+  defp insert_bytecode_implementations(resolved_proxies) do
+    now = DateTime.utc_now()
+
+    names_map =
+      resolved_proxies
+      |> Enum.map(&elem(&1, 2))
+      |> Enum.uniq()
+      |> implementation_names_map([])
+
+    records =
+      resolved_proxies
+      # the same locking order in concurrent upserts prevents deadlocks
+      |> Enum.sort_by(&elem(&1, 0))
+      |> Enum.map(fn {proxy_address_hash, proxy_type, implementation_address_hash} ->
+        %{
+          proxy_address_hash: proxy_address_hash,
+          proxy_type: proxy_type,
+          address_hashes: [implementation_address_hash],
+          names: [Map.get(names_map, implementation_address_hash)],
+          inserted_at: now,
+          updated_at: now
+        }
+      end)
+
+    Repo.insert_all(__MODULE__, records,
+      on_conflict: bytecode_on_conflict(),
+      conflict_target: [:proxy_address_hash]
+    )
+  end
+
+  # Unlike `on_conflict/0`, doesn't rewrite the records which are already correct:
+  # `updated_at` is refreshed on demand.
+  defp bytecode_on_conflict do
+    from(
+      proxy_implementations in on_conflict(),
+      where:
+        fragment("EXCLUDED.proxy_type IS DISTINCT FROM ?", proxy_implementations.proxy_type) or
+          fragment("EXCLUDED.address_hashes <> ?", proxy_implementations.address_hashes)
     )
   end
 
