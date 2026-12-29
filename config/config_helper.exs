@@ -16,6 +16,7 @@ defmodule ConfigHelper do
         {:blackfort, nil} => [Explorer.Repo.Blackfort],
         {:eden, nil} => [Explorer.Repo.Eden],
         {:ethereum, nil} => [Explorer.Repo.Beacon],
+        {:ethereum, :gnosis} => [Explorer.Repo.Beacon],
         {:filecoin, nil} => [Explorer.Repo.Filecoin],
         {:optimism, nil} => [Explorer.Repo.Optimism],
         {:rsk, nil} => [Explorer.Repo.RSK],
@@ -498,7 +499,8 @@ defmodule ConfigHelper do
     "suave" => :suave,
     "zetachain" => :zetachain,
     "zksync" => :zksync,
-    "optimism-celo" => {:optimism, :celo}
+    "optimism-celo" => {:optimism, :celo},
+    "ethereum-gnosis" => {:ethereum, :gnosis}
   }
 
   @doc """
@@ -561,6 +563,10 @@ defmodule ConfigHelper do
       iex> System.put_env("CHAIN_TYPE", "ethereum")
       iex> chain_identity()
       {:ethereum, nil}
+
+      iex> System.put_env("CHAIN_TYPE", "ethereum-gnosis")
+      iex> chain_identity()
+      {:ethereum, :gnosis}
 
   ## Returns
 
