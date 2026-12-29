@@ -501,7 +501,7 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation.Test do
 
     test "skips other addresses", %{implementation_hash: implementation_hash} do
       self_reference = insert(:address)
-      self_reference = %{self_reference | contract_code: cast_code(eip1167_code(self_reference.hash))}
+      self_reference = update_code(self_reference, eip1167_code(self_reference.hash))
 
       addresses = [
         insert(:address),
@@ -536,7 +536,7 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation.Test do
 
       # the contract is re-created with another implementation
       new_implementation_hash = insert(:address).hash
-      proxy = %{proxy | contract_code: cast_code(eip1167_code(new_implementation_hash))}
+      proxy = update_code(proxy, eip1167_code(new_implementation_hash))
 
       assert {1, nil} = Implementation.upsert_bytecode_implementations([proxy])
 
@@ -544,14 +544,37 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation.Test do
                Implementation.get_proxy_implementations(proxy.hash)
     end
 
+    test "ignores the given bytecode when it is outdated", %{implementation_hash: implementation_hash} do
+      proxy = insert(:address, contract_code: eip1167_code(implementation_hash))
+      other_contract = insert(:address, contract_code: eip1167_code(implementation_hash))
+
+      # another import replaces the bytecode and stores the new implementation
+      new_implementation_hash = insert(:address).hash
+      updated_proxy = update_code(proxy, eip1167_code(new_implementation_hash))
+      update_code(other_contract, "0x6080")
+
+      assert {1, nil} = Implementation.upsert_bytecode_implementations([updated_proxy])
+
+      # the import of the previous bytecode finishes later
+      assert {0, nil} = Implementation.upsert_bytecode_implementations([proxy, other_contract])
+
+      assert %Implementation{address_hashes: [^new_implementation_hash]} =
+               Implementation.get_proxy_implementations(proxy.hash)
+
+      refute_implementations(other_contract.hash)
+    end
+
     defp eip1167_code(implementation_hash),
       do: "0x363d3d373d3d3d363d73" <> hex(implementation_hash) <> "5af43d82803e903d91602b57fd5bf3"
 
     defp hex(address_hash), do: address_hash |> to_string() |> String.trim_leading("0x")
 
-    defp cast_code(code) do
+    defp update_code(address, code) do
       {:ok, data} = Chain.Data.cast(code)
-      data
+
+      address
+      |> Ecto.Changeset.change(contract_code: data)
+      |> Repo.update!()
     end
   end
 

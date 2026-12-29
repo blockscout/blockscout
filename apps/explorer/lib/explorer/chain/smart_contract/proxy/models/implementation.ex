@@ -560,6 +560,11 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
   RPC node. Addresses with any other bytecode are skipped: their proxy type is
   detected on demand.
 
+  The bytecode of the given addresses only selects the candidates. The records are
+  built from the current address rows, which are locked until the records are
+  written: another import can replace the bytecode after the caller's one is
+  committed, and its record must not be overwritten with an outdated one.
+
   A database failure is logged and not raised: the bytecode is already committed
   at this point, and the missing records are resolved on demand.
 
@@ -575,11 +580,21 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
   def upsert_bytecode_implementations(nil), do: {0, nil}
 
   def upsert_bytecode_implementations(addresses) do
-    addresses
-    |> Enum.flat_map(&resolve_by_bytecode/1)
-    |> case do
-      [] -> {0, nil}
-      resolved_proxies -> insert_bytecode_implementations(resolved_proxies)
+    case Enum.flat_map(addresses, &resolve_by_bytecode/1) do
+      [] ->
+        {0, nil}
+
+      candidates ->
+        {:ok, result} =
+          Repo.transaction(fn ->
+            candidates
+            |> Enum.map(&elem(&1, 0))
+            |> lock_addresses()
+            |> Enum.flat_map(&resolve_by_bytecode/1)
+            |> insert_bytecode_implementations()
+          end)
+
+        result
     end
   rescue
     error in [Postgrex.Error, DBConnection.ConnectionError] ->
@@ -599,6 +614,24 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
     end)
   end
 
+  # `FOR SHARE` conflicts with updates of the rows, so the bytecode can't change
+  # until the end of the transaction. The addresses import locks the rows in the
+  # same order.
+  defp lock_addresses(address_hashes) do
+    Repo.all(
+      from(address in Address,
+        where: address.hash in ^address_hashes,
+        select: struct(address, [:hash, :contract_code]),
+        order_by: address.hash,
+        lock: "FOR SHARE"
+      )
+    )
+  end
+
+  defp insert_bytecode_implementations([]), do: {0, nil}
+
+  # Expects the proxies ordered by the address hash: the same locking order in
+  # concurrent upserts prevents deadlocks
   defp insert_bytecode_implementations(resolved_proxies) do
     now = DateTime.utc_now()
 
@@ -609,10 +642,7 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
       |> implementation_names_map([])
 
     records =
-      resolved_proxies
-      # the same locking order in concurrent upserts prevents deadlocks
-      |> Enum.sort_by(&elem(&1, 0))
-      |> Enum.map(fn {proxy_address_hash, proxy_type, implementation_address_hash} ->
+      Enum.map(resolved_proxies, fn {proxy_address_hash, proxy_type, implementation_address_hash} ->
         %{
           proxy_address_hash: proxy_address_hash,
           proxy_type: proxy_type,
