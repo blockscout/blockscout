@@ -29,4 +29,15 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropInternalTransactionsBlockN
       CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex.migration_name(),
       UpdateInternalTransactionsPrimaryKey.migration_name()
     ]
+
+  # An absent index means a completed drop only if the index isn't going to be created. The dependencies are checked
+  # before an operation is started, but not before it's found completed.
+  @impl HeavyDbIndexOperation
+  def db_index_operation_status do
+    if CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex.migration_finished?() do
+      HeavyDbIndexOperationHelper.db_index_dropping_status(@index_name)
+    else
+      :unknown
+    end
+  end
 end

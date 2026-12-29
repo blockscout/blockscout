@@ -32,6 +32,7 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropInternalTransactionsBlockN
     assert stored_index_names() == [@stored_index_name]
     assert Helper.db_index_exists_and_valid?(@index_name) == %{exists?: true, valid?: true}
 
+    complete(CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex)
     migration = DropInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex
     assert migration.db_index_operation_status() == :not_initialized
     assert migration.check_db_index_operation_progress() == :finished_or_not_started
@@ -62,6 +63,26 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropInternalTransactionsBlockN
 
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 2_000
     assert MigrationStatus.get_status(migration_name) == "completed"
+    assert stored_index_names() == []
+  end
+
+  test "isn't completed while the index is absent and its creation is pending" do
+    insert(:block)
+    migration = DropInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex
+    :ok = Helper.safely_drop_db_index(@index_name)
+    complete(UpdateInternalTransactionsPrimaryKey)
+
+    {:ok, pid} = migration.start_link([])
+    ref = Process.monitor(pid)
+
+    refute_receive {:DOWN, ^ref, :process, ^pid, _}, 150
+    assert MigrationStatus.get_status(migration.migration_name()) == nil
+
+    :ok = CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex.db_index_operation()
+    complete(CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex)
+
+    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 2_000
+    assert MigrationStatus.get_status(migration.migration_name()) == "completed"
     assert stored_index_names() == []
   end
 

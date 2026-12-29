@@ -445,11 +445,15 @@ defmodule Explorer.Chain.Cache.BackgroundMigrations do
     )
   end
 
+  # A negative answer is not cached: the status is a primary key lookup, and a cached `false` would outlive the
+  # migration on an API node which missed the propagation from the indexer.
   defp handle_fallback(:heavy_indexes_update_internal_transactions_primary_key_finished) do
-    set_and_return_migration_status(
-      UpdateInternalTransactionsPrimaryKey,
-      &set_heavy_indexes_update_internal_transactions_primary_key_finished/1
-    )
+    if UpdateInternalTransactionsPrimaryKey.migration_finished?() do
+      set_heavy_indexes_update_internal_transactions_primary_key_finished(true)
+      {:return, true}
+    else
+      {:return, false}
+    end
   end
 
   defp handle_fallback(:heavy_indexes_update_logs_primary_key_finished) do
