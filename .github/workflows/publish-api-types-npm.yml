@@ -105,6 +105,12 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-${{ env.ELIXIR_VERSION }}-${{ env.OTP_VERSION }}-${{ env.MIX_ENV }}-deps-mixlockhash-
 
+      # Required to compile the xav dependency of the nft_media_handler application.
+      - name: Install FFmpeg development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config ffmpeg libavcodec-dev libavformat-dev libavutil-dev libswscale-dev libavdevice-dev
+
       - name: Build Mix deps
         if: steps.deps-cache.outputs.cache-hit != 'true'
         run: |
