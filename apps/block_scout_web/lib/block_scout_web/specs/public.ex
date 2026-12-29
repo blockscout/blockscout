@@ -48,7 +48,7 @@ defmodule BlockScoutWeb.Specs.Public do
         [%Tag{name: "optimism"}]
       end
 
-    {:ethereum, nil} ->
+    {:ethereum, _} ->
       @chain_type_category_tags [%Tag{name: "blobs"}]
       defp chain_type_category_tags, do: @chain_type_category_tags
 

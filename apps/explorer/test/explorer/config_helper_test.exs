@@ -124,6 +124,23 @@ defmodule ConfigHelperTest do
     end
   end
 
+  describe "chain identity" do
+    test "ethereum-gnosis keeps the ethereum chain type and the Beacon repo" do
+      System.put_env("CHAIN_TYPE", "ethereum-gnosis")
+
+      assert ConfigHelper.chain_identity() == {:ethereum, :gnosis}
+      assert ConfigHelper.chain_type() == :ethereum
+      assert Explorer.Repo.Beacon in ConfigHelper.repos()
+    end
+
+    test "ethereum has no variant" do
+      System.put_env("CHAIN_TYPE", "ethereum")
+
+      assert ConfigHelper.chain_identity() == {:ethereum, nil}
+      assert Explorer.Repo.Beacon in ConfigHelper.repos()
+    end
+  end
+
   defp clear_env_variables do
     System.delete_env("ETHEREUM_JSONRPC_HTTP_URLS")
     System.delete_env("ETHEREUM_JSONRPC_HTTP_URL")

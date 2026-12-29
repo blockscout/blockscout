@@ -45,7 +45,7 @@ jobs:
             BLOCKSCOUT_VERSION=v${{ env.RELEASE_VERSION }}
             RELEASE_VERSION=${{ env.RELEASE_VERSION }}
             BRIDGED_TOKENS_ENABLED=true
-            CHAIN_TYPE=ethereum
+            CHAIN_TYPE=ethereum-gnosis
 
       - name: Build and push Docker image for Gnosis chain (indexer)
         uses: docker/build-push-action@v6
@@ -63,4 +63,4 @@ jobs:
             BLOCKSCOUT_VERSION=v${{ env.RELEASE_VERSION }}
             RELEASE_VERSION=${{ env.RELEASE_VERSION }}
             BRIDGED_TOKENS_ENABLED=true
-            CHAIN_TYPE=ethereum
+            CHAIN_TYPE=ethereum-gnosis

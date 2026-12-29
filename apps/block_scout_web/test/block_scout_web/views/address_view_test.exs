@@ -164,8 +164,26 @@ defmodule BlockScoutWeb.AddressViewTest do
     end
   end
 
+  defmodule TestSupply do
+    use Explorer.Chain.Supply
+
+    def total, do: 252_460_800
+
+    def circulating, do: 252_460_800
+  end
+
   test "balance_percentage/1" do
-    Application.put_env(:explorer, :supply, Explorer.Chain.Supply.ProofOfAuthority)
+    initial_supply_module = Application.get_env(:explorer, :supply)
+    Application.put_env(:explorer, :supply, TestSupply)
+
+    on_exit(fn ->
+      if initial_supply_module do
+        Application.put_env(:explorer, :supply, initial_supply_module)
+      else
+        Application.delete_env(:explorer, :supply)
+      end
+    end)
+
     address = insert(:address, fetched_coin_balance: 2_524_608_000_000_000_000_000_000)
 
     assert "1.0000% Market Cap" = AddressView.balance_percentage(address)

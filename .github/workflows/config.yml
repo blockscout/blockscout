@@ -45,6 +45,7 @@ jobs:
               "blackfort",
               "eden",
               "ethereum",
+              "ethereum-gnosis",
               "filecoin",
               "optimism",
               "optimism-celo",

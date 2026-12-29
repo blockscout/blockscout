@@ -79,7 +79,7 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   tags(["transactions"])
 
   case @chain_identity do
-    {:ethereum, nil} ->
+    {:ethereum, _} ->
       @chain_type_transaction_necessity_by_association %{
         :beacon_blob_transaction => :optional
       }

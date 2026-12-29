@@ -42,7 +42,7 @@ jobs:
             BRIDGED_TOKENS_ENABLED=true
             BLOCKSCOUT_VERSION=v${{ env.RELEASE_VERSION }}.+commit.${{ env.SHORT_SHA }}
             RELEASE_VERSION=${{ env.RELEASE_VERSION }}
-            CHAIN_TYPE=ethereum
+            CHAIN_TYPE=ethereum-gnosis
 
       - name: Build and push Docker image (indexer)
         uses: docker/build-push-action@v6
@@ -60,4 +60,4 @@ jobs:
             DISABLE_API=true
             BLOCKSCOUT_VERSION=v${{ env.RELEASE_VERSION }}.+commit.${{ env.SHORT_SHA }}
             RELEASE_VERSION=${{ env.RELEASE_VERSION }}
-            CHAIN_TYPE=ethereum
+            CHAIN_TYPE=ethereum-gnosis
