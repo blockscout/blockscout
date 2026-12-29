@@ -4,6 +4,7 @@ defmodule Explorer.Chain.SmartContract.Proxy.ERC7760 do
   Module for fetching proxy implementation from https://github.com/ethereum/ERCs/blob/master/ERCS/erc-7760.md
   """
 
+  alias Explorer.Chain.Address
   alias Explorer.Chain.SmartContract.Proxy
   alias Explorer.Chain.SmartContract.Proxy.{EIP1967, ResolverBehaviour}
 
@@ -22,38 +23,16 @@ defmodule Explorer.Chain.SmartContract.Proxy.ERC7760 do
   @beacon_basic_variant <<0x363D3D373D3D363D602036600436635C60DA1B60E01B36527FA3F0AD74E5423AEBFD80D3EF4346578335A9A72AEAEE59FF6CB3582B35133D50545AFA5036515AF43D6000803E604D573D6000FD5B3D6000F3::656>>
   @beacon_i_variant <<0x363D3D373D3D363D602036600436635C60DA1B60E01B36527FA3F0AD74E5423AEBFD80D3EF4346578335A9A72AEAEE59FF6CB3582B35133D50545AFA361460525736515AF43D600060013E6052573D6001FD5B3D6001F3::696>>
 
+  @doc """
+  Checks whether the bytecode of the address is one of the ERC-7760 proxy
+  variants. Makes no requests to the JSON RPC node.
+  """
+  @spec bytecode_match?(Address.t()) :: boolean()
+  def bytecode_match?(proxy_address), do: not is_nil(eip1967_proxy_type(proxy_address))
+
   @impl true
-  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
   def quick_resolve_implementations(proxy_address, _proxy_type \\ :erc7760) do
-    eip1967_proxy_type =
-      case proxy_address.contract_code && proxy_address.contract_code.bytes do
-        <<@transparent_basic_variant_20_left, _::20-bytes, @transparent_basic_variant_20_right, _::binary>> ->
-          :eip1967
-
-        <<@transparent_basic_variant_14_left, _::14-bytes, @transparent_basic_variant_14_right, _::binary>> ->
-          :eip1967
-
-        <<@transparent_i_variant_20_left, _::20-bytes, @transparent_i_variant_20_right, _::binary>> ->
-          :eip1967
-
-        <<@transparent_i_variant_14_left, _::14-bytes, @transparent_i_variant_14_right, _::binary>> ->
-          :eip1967
-
-        @uups_basic_variant <> _ ->
-          :eip1967
-
-        @uups_i_variant <> _ ->
-          :eip1967
-
-        @beacon_basic_variant <> _ ->
-          :eip1967_beacon
-
-        @beacon_i_variant <> _ ->
-          :eip1967_beacon
-
-        _ ->
-          nil
-      end
+    eip1967_proxy_type = eip1967_proxy_type(proxy_address)
 
     with false <- is_nil(eip1967_proxy_type),
          {:cont, reqs} <- EIP1967.quick_resolve_implementations(proxy_address, eip1967_proxy_type),
@@ -67,6 +46,38 @@ defmodule Explorer.Chain.SmartContract.Proxy.ERC7760 do
       true -> nil
       # if bytecode matches but resolution fails, we should halt
       _ -> {:ok, []}
+    end
+  end
+
+  # credo:disable-for-next-line Credo.Check.Refactor.CyclomaticComplexity
+  defp eip1967_proxy_type(proxy_address) do
+    case proxy_address.contract_code && proxy_address.contract_code.bytes do
+      <<@transparent_basic_variant_20_left, _::20-bytes, @transparent_basic_variant_20_right, _::binary>> ->
+        :eip1967
+
+      <<@transparent_basic_variant_14_left, _::14-bytes, @transparent_basic_variant_14_right, _::binary>> ->
+        :eip1967
+
+      <<@transparent_i_variant_20_left, _::20-bytes, @transparent_i_variant_20_right, _::binary>> ->
+        :eip1967
+
+      <<@transparent_i_variant_14_left, _::14-bytes, @transparent_i_variant_14_right, _::binary>> ->
+        :eip1967
+
+      @uups_basic_variant <> _ ->
+        :eip1967
+
+      @uups_i_variant <> _ ->
+        :eip1967
+
+      @beacon_basic_variant <> _ ->
+        :eip1967_beacon
+
+      @beacon_i_variant <> _ ->
+        :eip1967_beacon
+
+      _ ->
+        nil
     end
   end
 end

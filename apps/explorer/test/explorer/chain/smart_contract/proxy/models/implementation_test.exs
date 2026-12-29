@@ -588,6 +588,21 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation.Test do
       assert %Implementation{proxy_type: :eip1967} = Implementation.get_proxy_implementations(other_type.hash)
     end
 
+    test "leaves an ERC-7760 proxy followed by the minimal proxy sequence on demand", %{
+      implementation_hash: implementation_hash
+    } do
+      # the UUPS variant with immutable arguments, which contain the sequence of a minimal proxy
+      erc7760_code =
+        "0x363d3d373d3d363d7f360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc545af43d6000803e6038573d6000fd5b3d6000f3" <>
+          "3d3d3d3d363d3d37363d73" <> hex(implementation_hash)
+
+      proxy = insert(:address, contract_code: erc7760_code)
+
+      assert {0, nil} = Implementation.upsert_bytecode_implementations([proxy])
+
+      refute_implementations(proxy.hash)
+    end
+
     defp eip1167_code(implementation_hash),
       do: "0x363d3d373d3d3d363d73" <> hex(implementation_hash) <> "5af43d82803e903d91602b57fd5bf3"
 

@@ -20,7 +20,7 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
   alias Explorer.Chain.{Address, Hash, SmartContract}
   alias Explorer.Chain.Cache.Counters.AverageBlockTime
   alias Explorer.Chain.SmartContract.Proxy
-  alias Explorer.Chain.SmartContract.Proxy.{CloneWithImmutableArguments, EIP1167, EIP7702, MinimalProxy}
+  alias Explorer.Chain.SmartContract.Proxy.{CloneWithImmutableArguments, EIP1167, EIP7702, ERC7760, MinimalProxy}
   alias Timex.Duration
 
   @proxy_types [
@@ -611,7 +611,14 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
       {0, nil}
   end
 
-  defp resolve_by_bytecode(%Address{hash: proxy_address_hash} = address) do
+  # An ERC-7760 proxy is resolved on demand with requests to the JSON RPC node.
+  # Its bytecode can be followed by arbitrary data, which the minimal proxy
+  # heuristic must not take an implementation address from.
+  defp resolve_by_bytecode(address) do
+    if ERC7760.bytecode_match?(address), do: [], else: resolve_by_bytecode_resolvers(address)
+  end
+
+  defp resolve_by_bytecode_resolvers(%Address{hash: proxy_address_hash} = address) do
     Enum.find_value(@bytecode_resolvers, [], fn {module, proxy_type} ->
       case module.quick_resolve_implementations(address, proxy_type) do
         # a contract can't be its own implementation
