@@ -5,7 +5,6 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropInternalTransactionsBlockN
   alias Explorer.Migrator.{HeavyDbIndexOperation, MigrationStatus}
 
   alias Explorer.Migrator.HeavyDbIndexOperation.{
-    CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex,
     DropInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex,
     Helper,
     UpdateInternalTransactionsPrimaryKey
@@ -23,7 +22,13 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropInternalTransactionsBlockN
       Application.put_env(:explorer, HeavyDbIndexOperation, configuration)
     end)
 
-    :ok = CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex.db_index_operation()
+    # the index is left by the previous versions of the application
+    :ok =
+      Helper.create_db_index(@index_name, :internal_transactions, [
+        "block_number DESC",
+        "transaction_index DESC",
+        "index DESC"
+      ])
 
     :ok
   end
@@ -32,7 +37,6 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropInternalTransactionsBlockN
     assert stored_index_names() == [@stored_index_name]
     assert Helper.db_index_exists_and_valid?(@index_name) == %{exists?: true, valid?: true}
 
-    complete(CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex)
     migration = DropInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex
     assert migration.db_index_operation_status() == :not_initialized
     assert migration.check_db_index_operation_progress() == :finished_or_not_started
@@ -42,7 +46,28 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropInternalTransactionsBlockN
     assert stored_index_names() == []
   end
 
-  test "drops the index only after it's created and the primary key is updated" do
+  test "drops the index only after the primary key is updated" do
+    assert_dropped_after_primary_key_update()
+  end
+
+  test "drops the invalid index left by an interrupted creation" do
+    Repo.query!("UPDATE pg_index SET indisvalid = false WHERE indexrelid = $1::text::regclass", [
+      ~s("#{@stored_index_name}")
+    ])
+
+    assert Helper.db_index_exists_and_valid?(@index_name) == %{exists?: true, valid?: false}
+
+    assert_dropped_after_primary_key_update()
+  end
+
+  test "drops the index right on the start if there are no blocks and the primary key is updated" do
+    complete(UpdateInternalTransactionsPrimaryKey)
+
+    assert DropInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex.start_link([]) == :ignore
+    assert stored_index_names() == []
+  end
+
+  defp assert_dropped_after_primary_key_update do
     # with blocks in the DB `init/1` leaves the operation to the status checks
     insert(:block)
     migration_name = DropInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex.migration_name()
@@ -52,68 +77,12 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropInternalTransactionsBlockN
 
     refute_receive {:DOWN, ^ref, :process, ^pid, _}, 150
     assert MigrationStatus.get_status(migration_name) == nil
-
-    complete(CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex)
-
-    refute_receive {:DOWN, ^ref, :process, ^pid, _}, 150
-    assert MigrationStatus.get_status(migration_name) == nil
     assert stored_index_names() == [@stored_index_name]
 
     complete(UpdateInternalTransactionsPrimaryKey)
 
     assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 2_000
     assert MigrationStatus.get_status(migration_name) == "completed"
-    assert stored_index_names() == []
-  end
-
-  test "isn't completed while the index is absent and its creation is pending" do
-    insert(:block)
-    migration = DropInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex
-    :ok = Helper.safely_drop_db_index(@index_name)
-    complete(UpdateInternalTransactionsPrimaryKey)
-
-    {:ok, pid} = migration.start_link([])
-    ref = Process.monitor(pid)
-
-    refute_receive {:DOWN, ^ref, :process, ^pid, _}, 150
-    assert MigrationStatus.get_status(migration.migration_name()) == nil
-
-    :ok = CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex.db_index_operation()
-    complete(CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex)
-
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}, 2_000
-    assert MigrationStatus.get_status(migration.migration_name()) == "completed"
-    assert stored_index_names() == []
-  end
-
-  test "doesn't let the index be created again on the next start" do
-    insert(:block)
-    complete(CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex)
-    complete(UpdateInternalTransactionsPrimaryKey)
-
-    {:ok, pid} = DropInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex.start_link([])
-    ref = Process.monitor(pid)
-    # `:noproc` if the operation stops before the monitor is set up
-    assert_receive {:DOWN, ^ref, :process, ^pid, reason} when reason in [:normal, :noproc], 2_000
-    assert stored_index_names() == []
-
-    for migration <- [
-          CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex,
-          DropInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex
-        ] do
-      {:ok, pid} = migration.start_link([])
-      ref = Process.monitor(pid)
-      assert_receive {:DOWN, ^ref, :process, ^pid, reason} when reason in [:normal, :noproc], 2_000
-    end
-
-    assert stored_index_names() == []
-  end
-
-  test "drops the index right on the start of a fresh install once the dependencies are completed" do
-    complete(CreateInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex)
-    complete(UpdateInternalTransactionsPrimaryKey)
-
-    assert DropInternalTransactionsBlockNumberDescTransactionIndexDescIndexDescIndex.start_link([]) == :ignore
     assert stored_index_names() == []
   end
 
