@@ -4,7 +4,9 @@ defmodule BlockScoutWeb.AddressContractVerificationVyperController do
 
   alias BlockScoutWeb.Controller
   alias Explorer.Chain.SmartContract
-  alias Explorer.SmartContract.{CompilerVersion, Vyper.PublisherWorker}
+  alias Explorer.SmartContract.{CompilerVersion, Solidity.PublishHelper, VerificationQueue, Vyper.PublisherWorker}
+
+  plug(BlockScoutWeb.Plug.RateLimit, [config_key: "smart-contract-verification"] when action == :create)
 
   def new(conn, %{"address_id" => address_hash_string}) do
     if SmartContract.verified_with_full_match?(address_hash_string) do
@@ -44,7 +46,10 @@ defmodule BlockScoutWeb.AddressContractVerificationVyperController do
           "smart_contract" => smart_contract
         }
       ) do
-    Que.add(PublisherWorker, {smart_contract["address_hash"], smart_contract, conn})
+    with {:error, reason} <-
+           VerificationQueue.add(PublisherWorker, {smart_contract["address_hash"], smart_contract, conn}) do
+      PublishHelper.broadcast_limits_error(reason, smart_contract["address_hash"], conn)
+    end
 
     send_resp(conn, 204, "")
   end

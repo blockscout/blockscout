@@ -8,8 +8,11 @@ defmodule BlockScoutWeb.AddressContractVerificationController do
   alias Explorer.SmartContract.{CompilerVersion, Solidity.CodeCompiler}
   alias Explorer.SmartContract.Solidity.PublisherWorker, as: SolidityPublisherWorker
   alias Explorer.SmartContract.Solidity.PublishHelper
+  alias Explorer.SmartContract.{VerificationLimits, VerificationQueue}
   alias Explorer.SmartContract.Vyper.PublisherWorker, as: VyperPublisherWorker
   alias Explorer.ThirdPartyIntegrations.Sourcify
+
+  plug(BlockScoutWeb.Plug.RateLimit, [config_key: "smart-contract-verification"] when action == :create)
 
   def new(conn, %{"address_id" => address_hash_string}) do
     if SmartContract.verified_with_full_match?(address_hash_string) do
@@ -58,7 +61,12 @@ defmodule BlockScoutWeb.AddressContractVerificationController do
       |> Map.values()
       |> PublishHelper.read_files()
 
-    Que.add(SolidityPublisherWorker, {"multipart", smart_contract, files_array, external_libraries, conn})
+    enqueue(
+      conn,
+      smart_contract["address_hash"],
+      SolidityPublisherWorker,
+      {"multipart", smart_contract, files_array, external_libraries, conn}
+    )
 
     send_resp(conn, 204, "")
   end
@@ -70,7 +78,12 @@ defmodule BlockScoutWeb.AddressContractVerificationController do
           "external_libraries" => external_libraries
         }
       ) do
-    Que.add(SolidityPublisherWorker, {"flattened", smart_contract, external_libraries, conn})
+    enqueue(
+      conn,
+      smart_contract["address_hash"],
+      SolidityPublisherWorker,
+      {"flattened", smart_contract, external_libraries, conn}
+    )
 
     send_resp(conn, 204, "")
   end
@@ -88,7 +101,12 @@ defmodule BlockScoutWeb.AddressContractVerificationController do
 
     with %Plug.Upload{path: path} <- PublishHelper.get_one_json(files_array),
          {:ok, json_input} <- File.read(path) do
-      Que.add(SolidityPublisherWorker, {"json_web", smart_contract, json_input, conn})
+      enqueue(
+        conn,
+        smart_contract["address_hash"],
+        SolidityPublisherWorker,
+        {"json_web", smart_contract, json_input, conn}
+      )
     else
       _ ->
         nil
@@ -104,7 +122,12 @@ defmodule BlockScoutWeb.AddressContractVerificationController do
           "verification_type" => "vyper"
         }
       ) do
-    Que.add(VyperPublisherWorker, {smart_contract["address_hash"], smart_contract, conn})
+    enqueue(
+      conn,
+      smart_contract["address_hash"],
+      VyperPublisherWorker,
+      {smart_contract["address_hash"], smart_contract, conn}
+    )
 
     send_resp(conn, 204, "")
   end
@@ -132,7 +155,7 @@ defmodule BlockScoutWeb.AddressContractVerificationController do
           :on_demand
         )
       else
-        check_in_sourcify(address_hash_string, files_array, conn)
+        check_limits_and_sourcify(address_hash_string, files_array, conn)
       end
     else
       EventsPublisher.broadcast(
@@ -149,9 +172,22 @@ defmodule BlockScoutWeb.AddressContractVerificationController do
   end
 
   def create(conn, _params) do
-    Que.add(SolidityPublisherWorker, {"", %{}, %{}, conn})
+    enqueue(conn, nil, SolidityPublisherWorker, {"", %{}, %{}, conn})
 
     send_resp(conn, 204, "")
+  end
+
+  defp enqueue(conn, address_hash_string, worker, args) do
+    with {:error, reason} <- VerificationQueue.add(worker, args) do
+      PublishHelper.broadcast_limits_error(reason, address_hash_string, conn)
+    end
+  end
+
+  defp check_limits_and_sourcify(address_hash_string, files_array, conn) do
+    case VerificationLimits.check_files(files_array) do
+      :ok -> check_in_sourcify(address_hash_string, files_array, conn)
+      {:error, reason} -> PublishHelper.broadcast_limits_error(reason, address_hash_string, conn)
+    end
   end
 
   defp check_in_sourcify(address_hash_string, files_array, conn) do

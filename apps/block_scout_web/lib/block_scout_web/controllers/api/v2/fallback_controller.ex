@@ -9,6 +9,7 @@ defmodule BlockScoutWeb.API.V2.FallbackController do
   alias BlockScoutWeb.Account.API.V2.UserView
   alias BlockScoutWeb.API.V2.ApiView
   alias Ecto.Changeset
+  alias Explorer.SmartContract.VerificationLimits
 
   @invalid_parameters "Invalid parameter(s)"
   @invalid_address_hash "Invalid address hash"
@@ -329,6 +330,15 @@ defmodule BlockScoutWeb.API.V2.FallbackController do
     |> put_status(501)
     |> put_view(ApiView)
     |> render(:message, %{message: @service_disabled})
+  end
+
+  def call(conn, {:verification_limits, {:error, reason}}) do
+    status = if reason == :queue_full, do: :service_unavailable, else: :request_entity_too_large
+
+    conn
+    |> put_status(status)
+    |> put_view(ApiView)
+    |> render(:message, %{message: VerificationLimits.error_message(reason)})
   end
 
   def call(conn, {:not_a_smart_contract, _}) do

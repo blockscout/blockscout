@@ -1158,7 +1158,7 @@ defmodule Explorer.Chain do
 
   All participants share `address_necessity_by_association` (typically with the
   ABI-less smart-contract preload, see
-  `Explorer.Chain.SmartContract.association_without_abi/0`). The `to_address`
+  `Explorer.Chain.SmartContract.association_without_large_fields/0`). The `to_address`
   additionally gets the full `:smart_contract` association when it is a
   contract, since transaction input and revert-reason decoding need its `abi`.
   """

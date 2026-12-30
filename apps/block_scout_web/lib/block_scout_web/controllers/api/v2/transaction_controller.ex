@@ -106,7 +106,7 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
     :scam_badge => :optional,
     :names => :optional,
     :token => :optional,
-    SmartContract.association_without_abi() => :optional,
+    SmartContract.association_without_large_fields() => :optional,
     proxy_implementations_association() => :optional
   }
 
@@ -134,7 +134,7 @@ defmodule BlockScoutWeb.API.V2.TransactionController do
   @token_transfer_participant_necessity_by_association %{
     :scam_badge => :optional,
     :names => :optional,
-    SmartContract.association_without_abi() => :optional,
+    SmartContract.association_without_large_fields() => :optional,
     proxy_implementations_association() => :optional
   }
 

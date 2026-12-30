@@ -25,6 +25,7 @@ defmodule Explorer.SmartContract.Solidity.PublishHelper do
   alias Explorer.Chain.Fetcher.LookUpSmartContractSourcesOnDemand
   alias Explorer.Chain.SmartContract
   alias Explorer.SmartContract.Solidity.Publisher
+  alias Explorer.SmartContract.VerificationLimits
   alias Explorer.ThirdPartyIntegrations.Sourcify
 
   def verify_and_publish(address_hash_string, files_array, conn, api_v2?, chosen_contract \\ nil) do
@@ -156,6 +157,17 @@ defmodule Explorer.SmartContract.Solidity.PublishHelper do
     [
       {:contract_verification_result, {address_hash_string, {:error, changeset}}}
     ]
+  end
+
+  @doc """
+  Reports to the old UI that the verification request exceeds the limits.
+  """
+  @spec broadcast_limits_error(VerificationLimits.reason(), String.t() | nil, Plug.Conn.t()) :: any()
+  def broadcast_limits_error(reason, address_hash_string, conn) do
+    reason
+    |> VerificationLimits.error_message()
+    |> prepare_verification_error(address_hash_string, conn)
+    |> EventsPublisher.broadcast(:on_demand)
   end
 
   def check_and_verify(address_hash_string, options \\ []) do

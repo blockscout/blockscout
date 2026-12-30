@@ -4,7 +4,16 @@ defmodule BlockScoutWeb.AddressContractVerificationViaFlattenedCodeController do
 
   alias BlockScoutWeb.Controller
   alias Explorer.Chain.SmartContract
-  alias Explorer.SmartContract.{CompilerVersion, Solidity.CodeCompiler, Solidity.PublisherWorker}
+
+  alias Explorer.SmartContract.{
+    CompilerVersion,
+    Solidity.CodeCompiler,
+    Solidity.PublisherWorker,
+    Solidity.PublishHelper,
+    VerificationQueue
+  }
+
+  plug(BlockScoutWeb.Plug.RateLimit, [config_key: "smart-contract-verification"] when action == :create)
 
   def new(conn, %{"address_id" => address_hash_string}) do
     if SmartContract.verified_with_full_match?(address_hash_string) do
@@ -46,7 +55,10 @@ defmodule BlockScoutWeb.AddressContractVerificationViaFlattenedCodeController do
           "external_libraries" => external_libraries
         }
       ) do
-    Que.add(PublisherWorker, {"flattened", smart_contract, external_libraries, conn})
+    with {:error, reason} <-
+           VerificationQueue.add(PublisherWorker, {"flattened", smart_contract, external_libraries, conn}) do
+      PublishHelper.broadcast_limits_error(reason, smart_contract["address_hash"], conn)
+    end
 
     send_resp(conn, 204, "")
   end

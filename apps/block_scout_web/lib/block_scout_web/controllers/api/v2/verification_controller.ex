@@ -17,6 +17,7 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
   alias Explorer.SmartContract.Solidity.PublisherWorker, as: SolidityPublisherWorker
   alias Explorer.SmartContract.Solidity.PublishHelper
   alias Explorer.SmartContract.Stylus.PublisherWorker, as: StylusPublisherWorker
+  alias Explorer.SmartContract.VerificationQueue
   alias Explorer.SmartContract.Vyper.PublisherWorker, as: VyperPublisherWorker
   alias Indexer.Fetcher.OnDemand.ContractCode
 
@@ -26,6 +27,8 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
   # declare either a real `operation …` spec or `operation :name, false`;
   # otherwise the plug rejects requests to it.
   plug(OpenApiSpex.Plug.CastAndValidate, json_render_error_v2: true)
+
+  plug(BlockScoutWeb.Plug.RateLimit, [config_key: "smart-contract-verification"] when action != :config)
 
   tags(["smart-contracts"])
 
@@ -150,12 +153,12 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
         |> Map.put("language", verification_language(params))
         |> Map.put("license_type", Map.get(params, "license_type"))
 
-      log_sc_verification_started(address_hash_string)
-      Que.add(SolidityPublisherWorker, {"flattened_api_v2", verification_params})
-
-      conn
-      |> put_view(ApiView)
-      |> render(:message, %{message: @sc_verification_started})
+      enqueue_verification(
+        conn,
+        address_hash_string,
+        SolidityPublisherWorker,
+        {"flattened_api_v2", verification_params}
+      )
     end
   end
 
@@ -182,12 +185,12 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
               else: &1
             )).()
 
-      log_sc_verification_started(address_hash_string)
-      Que.add(SolidityPublisherWorker, {"json_api_v2", verification_params, json_input})
-
-      conn
-      |> put_view(ApiView)
-      |> render(:message, %{message: @sc_verification_started})
+      enqueue_verification(
+        conn,
+        address_hash_string,
+        SolidityPublisherWorker,
+        {"json_api_v2", verification_params, json_input}
+      )
     end
   end
 
@@ -205,16 +208,12 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
          files_content <- PublishHelper.read_files(files_array) do
       chosen_contract = params["chosen_contract_index"]
 
-      log_sc_verification_started(address_hash_string)
-
-      Que.add(
+      enqueue_verification(
+        conn,
+        address_hash_string,
         SolidityPublisherWorker,
         {"sourcify_api_v2", String.downcase(address_hash_string), files_content, conn, chosen_contract}
       )
-
-      conn
-      |> put_view(ApiView)
-      |> render(:message, %{message: @sc_verification_started})
     end
   end
 
@@ -249,12 +248,12 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
         |> PublishHelper.prepare_files_array()
         |> PublishHelper.read_files()
 
-      log_sc_verification_started(address_hash_string)
-      Que.add(SolidityPublisherWorker, {"multipart_api_v2", verification_params, files_array})
-
-      conn
-      |> put_view(ApiView)
-      |> render(:message, %{message: @sc_verification_started})
+      enqueue_verification(
+        conn,
+        address_hash_string,
+        SolidityPublisherWorker,
+        {"multipart_api_v2", verification_params, files_array}
+      )
     end
   end
 
@@ -277,12 +276,7 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
         |> Map.put("evm_version", Map.get(params, "evm_version"))
         |> Map.put("license_type", Map.get(params, "license_type"))
 
-      log_sc_verification_started(address_hash_string)
-      Que.add(VyperPublisherWorker, {"vyper_flattened", verification_params})
-
-      conn
-      |> put_view(ApiView)
-      |> render(:message, %{message: @sc_verification_started})
+      enqueue_verification(conn, address_hash_string, VyperPublisherWorker, {"vyper_flattened", verification_params})
     end
   end
 
@@ -312,12 +306,12 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
         |> PublishHelper.prepare_files_array()
         |> PublishHelper.read_files()
 
-      log_sc_verification_started(address_hash_string)
-      Que.add(VyperPublisherWorker, {"vyper_multipart", verification_params, files_array})
-
-      conn
-      |> put_view(ApiView)
-      |> render(:message, %{message: @sc_verification_started})
+      enqueue_verification(
+        conn,
+        address_hash_string,
+        VyperPublisherWorker,
+        {"vyper_multipart", verification_params, files_array}
+      )
     end
   end
 
@@ -338,12 +332,12 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
         "license_type" => Map.get(params, "license_type")
       }
 
-      log_sc_verification_started(address_hash_string)
-      Que.add(VyperPublisherWorker, {"vyper_standard_json", verification_params})
-
-      conn
-      |> put_view(ApiView)
-      |> render(:message, %{message: @sc_verification_started})
+      enqueue_verification(
+        conn,
+        address_hash_string,
+        VyperPublisherWorker,
+        {"vyper_standard_json", verification_params}
+      )
     end
   end
 
@@ -393,8 +387,13 @@ defmodule BlockScoutWeb.API.V2.VerificationController do
 
     with {:not_found, true} <- {:not_found, StylusVerifierInterface.enabled?()},
          :validated <- validate_address(conn, params) do
+      enqueue_verification(conn, address_hash_string, StylusPublisherWorker, {"github_repository", params})
+    end
+  end
+
+  defp enqueue_verification(conn, address_hash_string, worker, args) do
+    with {:verification_limits, :ok} <- {:verification_limits, VerificationQueue.add(worker, args)} do
       log_sc_verification_started(address_hash_string)
-      Que.add(StylusPublisherWorker, {"github_repository", params})
 
       conn
       |> put_view(ApiView)

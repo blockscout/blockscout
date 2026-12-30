@@ -513,7 +513,7 @@ defmodule Explorer.Chain.TransactionTest do
     test "fetches the ABI when the smart contract was preloaded without it" do
       transaction =
         insert_transaction_to_verified_proxy()
-        |> Repo.preload(to_address: [SmartContract.association_without_abi(), :proxy_implementations])
+        |> Repo.preload(to_address: [SmartContract.association_without_large_fields(), :proxy_implementations])
 
       {result, sources} =
         with_query_sources(fn -> Transaction.decode_transactions([transaction], true, api?: true) end)

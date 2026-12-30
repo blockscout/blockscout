@@ -2,15 +2,27 @@
 defmodule BlockScoutWeb.Plug.RateLimit do
   @moduledoc """
     Rate limiting
+
+    By default the rate limit config is found by the request path. With the `:config_key`
+    option the config stored under this key is applied on top of that, e.g. in a controller
+    whose actions are not distinguishable by the path. Nothing is limited then if there is no
+    such key in the config.
   """
   alias BlockScoutWeb.{AccessHelper, RateLimit}
   alias Plug.Conn
 
   def init(opts), do: opts
 
-  def call(conn, _opts) do
-    config = fetch_rate_limit_config(conn)
+  def call(conn, config_key: config_key) do
+    case :persistent_term.get(:rate_limit_config)[:static_match][config_key] do
+      nil -> conn
+      config -> apply_rate_limit(conn, config)
+    end
+  end
 
+  def call(conn, _opts), do: apply_rate_limit(conn, fetch_rate_limit_config(conn))
+
+  defp apply_rate_limit(conn, config) do
     conn
     |> handle_call(config)
     |> case do
@@ -112,7 +124,8 @@ defmodule BlockScoutWeb.Plug.RateLimit do
   end
 
   defp api_v2?(conn) do
-    path_part = conn.path_info |> Enum.take(2)
+    # `forward` moves the matched part of the path to `script_name`
+    path_part = Enum.take(conn.script_name ++ conn.path_info, 2)
     path_part == ["api", "v2"] or path_part == ["api", "account"]
   end
 end

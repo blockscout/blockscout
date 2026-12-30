@@ -38,6 +38,9 @@ The JSON configuration is a map where:
 ### Default Configuration
 The config must contain a `default` key that defines the default API rate limit configuration. This will be used for endpoints that don't match any defined paths in the config.
 
+### Smart-Contract Verification
+The `smart-contract-verification` key is not a path. It is applied to all the smart-contract verification requests (API v2, RPC API, `api/v1/verified_smart_contracts` and the old UI) in addition to the config of the endpoint, with one bucket for all of them. If the key is absent, only the config of the endpoint is applied.
+
 > **Note**: GraphQL endpoints are out of scope for this config. Their rate limits are based on ENVs: `API_GRAPHQL_RATE_LIMIT_*`
 
 ## Rate Limit Options

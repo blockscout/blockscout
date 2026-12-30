@@ -44,7 +44,7 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
       exception ->
         Logger.error(fn ->
           [
-            "Error while verifying smart-contract address: #{address_hash}, params: #{inspect(params, limit: :infinity, printable_limit: :infinity)}: ",
+            "Error while verifying smart-contract address: #{address_hash}, params: #{inspect(params)}: ",
             Exception.format(:error, exception, __STACKTRACE__)
           ]
         end)
@@ -129,7 +129,7 @@ defmodule Explorer.SmartContract.Solidity.Verifier do
       exception ->
         Logger.error(fn ->
           [
-            "Error while verifying smart-contract address: #{address_hash}, params: #{inspect(params, limit: :infinity, printable_limit: :infinity)}, json_input: #{inspect(json_input, limit: :infinity, printable_limit: :infinity)}: ",
+            "Error while verifying smart-contract address: #{address_hash}, params: #{inspect(params)}, json_input: #{inspect(json_input)}: ",
             Exception.format(:error, exception, __STACKTRACE__)
           ]
         end)

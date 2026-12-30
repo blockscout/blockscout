@@ -128,6 +128,7 @@ defmodule Explorer.Chain.SmartContract do
   alias Explorer.SmartContract.Helper
   alias Explorer.SmartContract.Solidity.Publisher, as: SolidityPublisher
   alias Explorer.SmartContract.Solidity.Verifier
+  alias Explorer.SmartContract.VerificationLimits
 
   @typep api? :: {:api?, true | false}
 
@@ -264,21 +265,6 @@ defmodule Explorer.Chain.SmartContract do
     end)
   end
 
-  @doc """
-  Returns a preload spec for the `:smart_contract` association that selects all
-  fields except `abi`.
-
-  ABIs of popular contracts reach hundreds of kilobytes, so preloads that only
-  need address info (name, verification flags) should use this spec. Note that
-  `abi` is `nil` (not `%NotLoaded{}`) on structs loaded this way, so it must not
-  be used on preload paths feeding transaction input decoding.
-  """
-  @spec association_without_abi() :: {:smart_contract, Ecto.Query.t()}
-  def association_without_abi do
-    {:smart_contract,
-     from(smart_contract in __MODULE__, select: struct(smart_contract, ^(__schema__(:fields) -- [:abi])))}
-  end
-
   @large_fields [:abi, :contract_source_code, :compiler_settings, :external_libraries]
 
   @doc """
@@ -286,9 +272,10 @@ defmodule Explorer.Chain.SmartContract do
   size depends on the submitted source code: `abi`, `contract_source_code`,
   `compiler_settings` and `external_libraries`.
 
-  A verified source can take up megabytes, so lists of contracts should use this spec. The
-  skipped fields keep the default values of the struct, so it must not be used where they
-  are rendered.
+  A verified source can take up megabytes, so preloads that only need the contract info
+  (name, verification flags) should use this spec. The skipped fields keep the default
+  values of the struct (`abi` is `nil`, not `%NotLoaded{}`), so it must not be used where
+  they are rendered, or on preload paths feeding transaction input decoding.
   """
   @spec association_without_large_fields() :: {:smart_contract, Ecto.Query.t()}
   def association_without_large_fields do
@@ -956,6 +943,16 @@ defmodule Explorer.Chain.SmartContract do
           boolean()
         ) :: {:error, Ecto.Changeset.t() | String.t()} | {:ok, Explorer.Chain.SmartContract.t()}
   def create_or_update_smart_contract(address_hash, attrs, verification_with_files?) do
+    case VerificationLimits.check_contract(attrs) do
+      :ok ->
+        do_create_or_update_smart_contract(address_hash, attrs, verification_with_files?)
+
+      {:error, reason} ->
+        {:error, limit_exceeded_changeset(address_hash, reason, verification_with_files?)}
+    end
+  end
+
+  defp do_create_or_update_smart_contract(address_hash, attrs, verification_with_files?) do
     # The lookup goes to the primary database: a lagging replica could report an
     # already verified contract as missing.
     result =
@@ -977,6 +974,17 @@ defmodule Explorer.Chain.SmartContract do
     end
 
     result
+  end
+
+  defp limit_exceeded_changeset(address_hash, reason, verification_with_files?) do
+    field = if verification_with_files?, do: :files, else: :contract_source_code
+
+    changeset =
+      %__MODULE__{address_hash: address_hash}
+      |> Changeset.change()
+      |> Changeset.add_error(field, VerificationLimits.error_message(reason))
+
+    %{changeset | action: :insert}
   end
 
   # Creates the smart contract, falling back to the update path when a concurrent

@@ -12,6 +12,8 @@ defmodule Explorer.Chain.ContractMethod do
   alias Explorer.{Chain, Repo}
   alias Explorer.Chain.{Data, Hash, MethodIdentifier, SmartContract}
 
+  @insert_chunk_size 1_000
+
   typed_schema "contract_methods" do
     field(:identifier, MethodIdentifier)
     field(:abi, :map)
@@ -45,10 +47,15 @@ defmodule Explorer.Chain.ContractMethod do
     # Enforce ContractMethod ShareLocks order (see docs: sharelocks.md)
     ordered_successes = Enum.sort_by(successes, &{&1.identifier, &1.abi})
 
-    Repo.insert_all(__MODULE__, ordered_successes,
-      on_conflict: :nothing,
-      conflict_target: {:unsafe_fragment, ~s<(identifier, md5(abi::text))>}
-    )
+    # Postgres limits the number of parameters of a query
+    ordered_successes
+    |> Enum.chunk_every(@insert_chunk_size)
+    |> Enum.each(fn chunk ->
+      Repo.insert_all(__MODULE__, chunk,
+        on_conflict: :nothing,
+        conflict_target: {:unsafe_fragment, ~s<(identifier, md5(abi::text))>}
+      )
+    end)
   end
 
   def import_all do
