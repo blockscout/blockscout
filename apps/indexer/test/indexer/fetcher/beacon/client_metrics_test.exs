@@ -145,6 +145,9 @@ defmodule Indexer.Fetcher.Beacon.ClientMetricsTest do
 
   # Reads the current values of all beacon counters for all endpoint types.
   defp counters_snapshot do
+    # the counters are declared when the instrumenter module is loaded; until then `Counter.value/1` raises
+    Code.ensure_loaded!(EthereumJSONRPC.Prometheus.Instrumenter)
+
     for name <- @counters, endpoint <- @endpoints, into: %{} do
       value =
         case Counter.value(name: name, labels: [endpoint]) do

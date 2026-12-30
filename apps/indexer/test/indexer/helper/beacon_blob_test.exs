@@ -173,6 +173,30 @@ defmodule Indexer.Helper.BeaconBlobTest do
                {:l1_beacon_requests_errors_count, "blob_sidecars"} => 1
              }
     end
+
+    test "counts every attempt of a retried request", %{bypass: bypass, blob_hash: blob_hash} do
+      {:ok, attempts} = Agent.start_link(fn -> 0 end)
+
+      # the first attempt fails with a retryable status, the retry (sent in 3 seconds) succeeds
+      Bypass.expect(bypass, "GET", "/eth/v1/beacon/blobs/#{@slot}", fn conn ->
+        case Agent.get_and_update(attempts, &{&1, &1 + 1}) do
+          0 -> Plug.Conn.resp(conn, 503, ~s({"code":503,"message":"Service Unavailable"}))
+          _ -> Plug.Conn.resp(conn, 200, JSON.encode!(%{"data" => [@blob]}))
+        end
+      end)
+
+      before = counters_snapshot()
+
+      assert Helper.get_eip4844_blob_from_beacon_node(blob_hash, @block_timestamp, @sepolia_chain_id) ==
+               hash_to_binary(@blob)
+
+      assert Agent.get(attempts, & &1) == 2
+
+      assert counters_diff(before) == %{
+               {:l1_beacon_requests_count, "blobs"} => 2,
+               {:l1_beacon_requests_errors_count, "blobs"} => 1
+             }
+    end
   end
 
   @beacon_counters [
@@ -184,6 +208,9 @@ defmodule Indexer.Helper.BeaconBlobTest do
 
   # Reads the current values of all beacon counters for the endpoints used by the tested function.
   defp counters_snapshot do
+    # the counters are declared when the instrumenter module is loaded; until then `Counter.value/1` raises
+    Code.ensure_loaded!(EthereumJSONRPC.Prometheus.Instrumenter)
+
     for name <- @beacon_counters, endpoint <- ["blobs", "blob_sidecars"], into: %{} do
       value =
         case Counter.value(name: name, labels: [endpoint]) do
