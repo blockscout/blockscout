@@ -32,7 +32,7 @@ defmodule BlockScoutWeb.Routers.SmartContractsApiV2Router do
   pipeline :api_v2_no_forgery_protect do
     plug(
       Plug.Parsers,
-      parsers: [:urlencoded, :multipart, :json],
+      parsers: [:urlencoded, {:multipart, file_length: 20_000_000}, :json],
       length: 20_000_000,
       query_string_length: 5_000,
       pass: ["*/*"],
