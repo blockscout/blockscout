@@ -573,7 +573,7 @@ defmodule Explorer.Account.Notifier.SummaryTest do
                  from_address_hash: from_address.hash,
                  method: "transfer",
                  name: "Confidential Token",
-                 subject: "Confidential transfer",
+                 subject: "Confidential transfer of #{token.contract_address_hash}",
                  to_address_hash: to_address.hash,
                  transaction_hash: transaction.hash,
                  transaction_fee: fee,

@@ -67,6 +67,9 @@ defmodule Explorer.Account.Notifier.Email do
 
       "ERC-404" ->
         "Token ID: " <> subject <> " of "
+
+      "ERC-7984" ->
+        "Confidential amount of "
     end
   end
 

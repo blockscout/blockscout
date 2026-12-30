@@ -151,6 +151,9 @@ defmodule Explorer.Account.Notifier.Notify do
       # ERC-8056 tokens are ERC-20 tokens, so they follow the same watch flags
       {"ERC-8056", :incoming} -> address.watch_erc_20_input
       {"ERC-8056", :outgoing} -> address.watch_erc_20_output
+      # ERC-7984 tokens are fungible and have no watch flags of their own, so they follow the ERC-20 ones
+      {"ERC-7984", :incoming} -> address.watch_erc_20_input
+      {"ERC-7984", :outgoing} -> address.watch_erc_20_output
       {"ERC-721", :incoming} -> address.watch_erc_721_input
       {"ERC-721", :outgoing} -> address.watch_erc_721_output
       {"ERC-1155", :incoming} -> address.watch_erc_1155_input
