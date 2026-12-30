@@ -2,6 +2,8 @@
 defmodule Indexer.Helper.BeaconBlobTest do
   use ExUnit.Case, async: false
 
+  use Prometheus.Metric
+
   import Explorer.Helper, only: [hash_to_binary: 1]
 
   alias Explorer.Chain.Beacon.Blob, as: BeaconBlob
@@ -135,6 +137,70 @@ defmodule Indexer.Helper.BeaconBlobTest do
 
       assert is_nil(Helper.get_eip4844_blob_from_beacon_node(blob_hash, @block_timestamp, @sepolia_chain_id))
     end
+  end
+
+  describe "L1 beacon requests metrics" do
+    test "counts a successful request to the blobs endpoint", %{bypass: bypass, blob_hash: blob_hash} do
+      Bypass.expect_once(bypass, "GET", "/eth/v1/beacon/blobs/#{@slot}", fn conn ->
+        Plug.Conn.resp(conn, 200, JSON.encode!(%{"data" => [@blob]}))
+      end)
+
+      before = counters_snapshot()
+
+      assert Helper.get_eip4844_blob_from_beacon_node(blob_hash, @block_timestamp, @sepolia_chain_id) ==
+               hash_to_binary(@blob)
+
+      assert counters_diff(before) == %{{:l1_beacon_requests_count, "blobs"} => 1}
+    end
+
+    test "counts failed requests of both endpoints", %{bypass: bypass, blob_hash: blob_hash} do
+      Bypass.expect_once(bypass, "GET", "/eth/v1/beacon/blobs/#{@slot}", fn conn ->
+        Plug.Conn.resp(conn, 404, ~s({"code":404,"message":"Not Found"}))
+      end)
+
+      Bypass.expect_once(bypass, "GET", "/eth/v1/beacon/blob_sidecars/#{@slot}", fn conn ->
+        Plug.Conn.resp(conn, 400, ~s({"code":400,"message":"BAD_REQUEST: block is pre-Deneb and has no blobs"}))
+      end)
+
+      before = counters_snapshot()
+
+      assert is_nil(Helper.get_eip4844_blob_from_beacon_node(blob_hash, @block_timestamp, @sepolia_chain_id))
+
+      assert counters_diff(before) == %{
+               {:l1_beacon_requests_count, "blobs"} => 1,
+               {:l1_beacon_requests_errors_count, "blobs"} => 1,
+               {:l1_beacon_requests_count, "blob_sidecars"} => 1,
+               {:l1_beacon_requests_errors_count, "blob_sidecars"} => 1
+             }
+    end
+  end
+
+  @beacon_counters [
+    :beacon_requests_count,
+    :beacon_requests_errors_count,
+    :l1_beacon_requests_count,
+    :l1_beacon_requests_errors_count
+  ]
+
+  # Reads the current values of all beacon counters for the endpoints used by the tested function.
+  defp counters_snapshot do
+    for name <- @beacon_counters, endpoint <- ["blobs", "blob_sidecars"], into: %{} do
+      value =
+        case Counter.value(name: name, labels: [endpoint]) do
+          :undefined -> 0
+          value -> value
+        end
+
+      {{name, endpoint}, value}
+    end
+  end
+
+  # Returns the counters changed since the `before` snapshot along with their increments.
+  defp counters_diff(before) do
+    counters_snapshot()
+    |> Enum.map(fn {key, value} -> {key, value - Map.fetch!(before, key)} end)
+    |> Enum.reject(fn {_key, diff} -> diff == 0 end)
+    |> Map.new()
   end
 
   defp versioned_hash(kzg_commitment) do

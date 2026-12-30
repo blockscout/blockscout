@@ -20,6 +20,7 @@ defmodule Indexer.Helper do
 
   alias EthereumJSONRPC.Block.{ByNumber, ByTag}
   alias EthereumJSONRPC.{Blocks, Transport}
+  alias EthereumJSONRPC.Prometheus.Instrumenter
   alias Explorer.Chain.Beacon.Blob, as: BeaconBlob
   alias Explorer.Chain.Cache.LatestL1BlockNumber
   alias Explorer.Chain.Hash
@@ -811,20 +812,37 @@ defmodule Indexer.Helper do
     - `attempts_done`: The number of attempts done. Incremented by the function itself.
     - `avoid_retry_for_statuses`: The list of http error codes we don't need to re-send the request for.
                                   E.g. for 404 error we don't try to re-send the request.
+    - `on_attempt`: An optional callback invoked once per attempt (including retries) with `:ok` if the response
+                    status is 200, or with `:error` otherwise (another status or a transport error).
+                    Can be used to collect metrics of the requests.
 
     ## Returns
     - `{:ok, response}` where `response` is a map decoded from a JSON object, or the raw bytes (depending on the `response_format` parameter).
     - `{:error, reason}` in case of failure (after all unsuccessful attempts).
   """
-  @spec http_get_request(String.t(), :json | :raw, non_neg_integer(), [non_neg_integer()]) ::
+  @spec http_get_request(
+          String.t(),
+          :json | :raw,
+          non_neg_integer(),
+          [non_neg_integer()],
+          (:ok | :error -> any()) | nil
+        ) ::
           {:ok, map() | binary()} | {:error, any()}
-  def http_get_request(url, response_format \\ :json, attempts_done \\ 0, avoid_retry_for_statuses \\ [404]) do
+  def http_get_request(
+        url,
+        response_format \\ :json,
+        attempts_done \\ 0,
+        avoid_retry_for_statuses \\ [404],
+        on_attempt \\ nil
+      ) do
     recv_timeout = 60_000
     connect_timeout = 8_000
     client = Tesla.client([{Tesla.Middleware.Timeout, timeout: recv_timeout}], Tesla.Adapter.Mint)
 
     case Tesla.get(client, url, opts: [adapter: [timeout: recv_timeout, transport_opts: [timeout: connect_timeout]]]) do
       {:ok, %{body: body, status: 200}} ->
+        report_http_get_attempt(on_attempt, :ok)
+
         if response_format == :json do
           Utils.JSON.decode(body)
         else
@@ -832,16 +850,23 @@ defmodule Indexer.Helper do
         end
 
       {:ok, %{body: body, status: status}} ->
-        if status in avoid_retry_for_statuses do
-          http_get_request_error(url, response_format, body, @http_get_request_max_attempts, avoid_retry_for_statuses)
-        else
-          http_get_request_error(url, response_format, body, attempts_done, avoid_retry_for_statuses)
-        end
+        report_http_get_attempt(on_attempt, :error)
+
+        attempts_done = if status in avoid_retry_for_statuses, do: @http_get_request_max_attempts, else: attempts_done
+
+        http_get_request_error(url, response_format, body, attempts_done, avoid_retry_for_statuses, on_attempt)
 
       {:error, error} ->
-        http_get_request_error(url, response_format, error, attempts_done, avoid_retry_for_statuses)
+        report_http_get_attempt(on_attempt, :error)
+
+        http_get_request_error(url, response_format, error, attempts_done, avoid_retry_for_statuses, on_attempt)
     end
   end
+
+  # Invokes the `on_attempt` callback of `http_get_request/5` (if any) with the outcome of the attempt.
+  @spec report_http_get_attempt((:ok | :error -> any()) | nil, :ok | :error) :: any()
+  defp report_http_get_attempt(nil, _outcome), do: :ok
+  defp report_http_get_attempt(on_attempt, outcome) when is_function(on_attempt, 1), do: on_attempt.(outcome)
 
   # Handles HTTP GET error and tries to re-call the `http_get_request` function after sleep.
   #
@@ -852,13 +877,21 @@ defmodule Indexer.Helper do
   # - `attempts_done`: The number of attempts done. Incremented by the function itself.
   # - `avoid_retry_for_statuses`: The list of http error codes we don't need to re-send the request for.
   #                               E.g. for 404 error we don't try to re-send the request.
+  # - `on_attempt`: The optional callback to be passed to the `http_get_request` function on retry.
   #
   # ## Returns
   # - `{:ok, response}` tuple if the re-call was successful.
   # - `{:error, reason}` if all attempts were failed.
-  @spec http_get_request_error(String.t(), :json | :raw, any(), non_neg_integer(), [non_neg_integer()]) ::
+  @spec http_get_request_error(
+          String.t(),
+          :json | :raw,
+          any(),
+          non_neg_integer(),
+          [non_neg_integer()],
+          (:ok | :error -> any()) | nil
+        ) ::
           {:ok, map()} | {:error, any()}
-  defp http_get_request_error(url, response_format, error, attempts_done, avoid_retry_for_statuses) do
+  defp http_get_request_error(url, response_format, error, attempts_done, avoid_retry_for_statuses, on_attempt) do
     Logger.error(fn ->
       [
         "Error while sending request to #{url}: ",
@@ -873,7 +906,7 @@ defmodule Indexer.Helper do
       # wait up to 20 minutes and then retry
       :timer.sleep(min(3000 * Integer.pow(2, attempts_done - 1), 1_200_000))
       Logger.info("Retry to send the request to #{url} ...")
-      http_get_request(url, response_format, attempts_done, avoid_retry_for_statuses)
+      http_get_request(url, response_format, attempts_done, avoid_retry_for_statuses, on_attempt)
     else
       {:error, "Error while sending request to #{url}"}
     end
@@ -961,7 +994,8 @@ defmodule Indexer.Helper do
   defp get_eip4844_blob_via_blobs_endpoint(slot, blob_hash) do
     url = BeaconClient.blobs_url(slot, [blob_hash])
 
-    with {:ok, %{"data" => [item]}} <- http_get_request(url, :json, 0, @beacon_non_retryable_statuses),
+    with {:ok, %{"data" => [item]}} <-
+           http_get_request(url, :json, 0, @beacon_non_retryable_statuses, l1_beacon_metrics_reporter("blobs")),
          {:ok, blob} <- BeaconClient.blob_from_blobs_item(item) do
       {:ok, hash_to_binary(blob)}
     else
@@ -980,7 +1014,14 @@ defmodule Indexer.Helper do
   defp get_eip4844_blob_via_blob_sidecars_endpoint(slot, blob_hash) do
     sidecars_url = BeaconClient.blob_sidecars_url(slot)
 
-    {:ok, fetched_blobs} = http_get_request(sidecars_url, :json, 0, @beacon_non_retryable_statuses)
+    {:ok, fetched_blobs} =
+      http_get_request(
+        sidecars_url,
+        :json,
+        0,
+        @beacon_non_retryable_statuses,
+        l1_beacon_metrics_reporter("blob_sidecars")
+      )
 
     blobs = Map.get(fetched_blobs, "data", [])
 
@@ -999,6 +1040,22 @@ defmodule Indexer.Helper do
     end)
     |> Map.get("blob")
     |> hash_to_binary()
+  end
+
+  # Builds the `on_attempt` callback for `http_get_request/5` which counts every request to the L1 Beacon Node
+  # in the `l1_beacon_requests_count` metric and every failed one in the `l1_beacon_requests_errors_count` metric,
+  # both labeled with the given `endpoint` type.
+  @spec l1_beacon_metrics_reporter(String.t()) :: (:ok | :error -> :ok)
+  defp l1_beacon_metrics_reporter(endpoint) do
+    fn outcome ->
+      Instrumenter.beacon_requests(endpoint, true)
+
+      if outcome == :error do
+        Instrumenter.beacon_errors(endpoint, true)
+      end
+
+      :ok
+    end
   end
 
   @doc """
