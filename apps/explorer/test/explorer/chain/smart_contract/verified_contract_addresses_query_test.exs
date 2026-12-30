@@ -17,7 +17,11 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQueryTest do
     end
 
     test "loads smart contracts without the source code, the ABI and other large fields" do
-      contract = insert(:smart_contract, compiler_settings: %{"optimizer" => %{"enabled" => true}})
+      contract =
+        insert(:smart_contract,
+          compiler_settings: %{"optimizer" => %{"enabled" => true}},
+          external_libraries: [%{name: "Library", address_hash: "0x0000000000000000000000000000000000000001"}]
+        )
 
       for options <- [[], [sorting: [{:desc_nulls_last, :transactions_count}]]] do
         assert [%{smart_contract: smart_contract}] = VerifiedContractAddressesQuery.list(options)

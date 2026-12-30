@@ -8,7 +8,7 @@ defmodule BlockScoutWeb.Plug.RateLimit do
     whose actions are not distinguishable by the path. Nothing is limited then if there is no
     such key in the config.
   """
-  alias BlockScoutWeb.{AccessHelper, RateLimit}
+  alias BlockScoutWeb.{AccessHelper, Endpoint, RateLimit}
   alias Plug.Conn
 
   def init(opts), do: opts
@@ -124,8 +124,10 @@ defmodule BlockScoutWeb.Plug.RateLimit do
   end
 
   defp api_v2?(conn) do
-    # `forward` moves the matched part of the path to `script_name`
-    path_part = Enum.take(conn.script_name ++ conn.path_info, 2)
+    # `forward` moves the matched part of the path to `script_name`, which initially contains
+    # the path the endpoint is mounted on
+    forwarded_path = Enum.drop(conn.script_name, length(Endpoint.script_name()))
+    path_part = Enum.take(forwarded_path ++ conn.path_info, 2)
     path_part == ["api", "v2"] or path_part == ["api", "account"]
   end
 end

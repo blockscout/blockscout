@@ -15,6 +15,12 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
     def perform(_args), do: :ok
   end
 
+  defmodule SlowWorker do
+    use Que.Worker
+
+    def perform(_args), do: Process.sleep(1_000)
+  end
+
   setup do
     config = Application.get_env(:explorer, VerificationLimits)
     on_exit(fn -> Application.put_env(:explorer, VerificationLimits, config) end)
@@ -75,7 +81,10 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
 
   describe "VerificationQueue.add/2" do
     setup do
-      delete_jobs = fn -> TestWorker |> Persistence.all() |> Enum.each(&Persistence.destroy(&1.id)) end
+      delete_jobs = fn ->
+        [TestWorker, SlowWorker] |> Enum.flat_map(&Persistence.all/1) |> Enum.each(&Persistence.destroy(&1.id))
+      end
+
       delete_jobs.()
       on_exit(delete_jobs)
     end
@@ -83,6 +92,46 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
     test "adds a job" do
       assert VerificationQueue.add(TestWorker, {"source"}) == :ok
       assert [%Job{arguments: {"source"}}] = Persistence.all(TestWorker)
+    end
+
+    test "keeps only the counted request data" do
+      junk = String.duplicate("a", 10_000)
+      source = String.duplicate("s", 80)
+      {:ok, body} = JSON.decode(JSON.encode!(%{"junk" => junk, "source" => source}))
+      assert :binary.referenced_byte_size(body["source"]) > 10_000
+
+      params = %{"verification_type" => "vyper", "junk" => junk}
+      conn = %Plug.Conn{params: params, body_params: params, request_path: "/path"}
+
+      assert VerificationQueue.add(TestWorker, {%{"source" => body["source"]}, conn}) == :ok
+
+      assert [%Job{arguments: {%{"source" => ^source} = job_params, job_conn}}] = Persistence.all(TestWorker)
+      assert :binary.referenced_byte_size(job_params["source"]) == byte_size(source)
+      assert %Plug.Conn{params: %{"verification_type" => "vyper"} = conn_params, request_path: "/path"} = job_conn
+      assert map_size(conn_params) == 1
+      assert job_conn.body_params == %{}
+
+      conn = %Plug.Conn{params: %{"verification_type" => junk}}
+      assert VerificationQueue.add(TestWorker, {conn}) == :ok
+
+      assert Enum.any?(
+               Persistence.all(TestWorker),
+               &match?(%Job{arguments: {%Plug.Conn{params: params}}} when params == %{}, &1)
+             )
+    end
+
+    test "concurrent requests don't exceed the limit" do
+      source = String.duplicate("a", 100)
+
+      capture_log(fn ->
+        results =
+          1..10
+          |> Enum.map(fn _ -> Task.async(fn -> VerificationQueue.add(SlowWorker, {source}) end) end)
+          |> Task.await_many(30_000)
+
+        assert Enum.count(results, &(&1 == :ok)) == 2
+        assert Enum.count(results, &(&1 == {:error, :queue_full})) == 8
+      end)
     end
 
     test "rejects a large source" do
@@ -119,7 +168,10 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
     assert Repo.aggregate(ContractMethod, :count) == count
   end
 
-  defp put_limits(limits), do: Application.put_env(:explorer, VerificationLimits, limits)
+  defp put_limits(limits) do
+    config = Application.get_env(:explorer, VerificationLimits) || []
+    Application.put_env(:explorer, VerificationLimits, Keyword.merge(config, limits))
+  end
 
   defp event(name), do: %{"type" => "event", "name" => name, "inputs" => [], "anonymous" => false}
 

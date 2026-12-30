@@ -12,6 +12,9 @@ defmodule Explorer.SmartContract.VerificationQueue do
   alias Explorer.SmartContract.VerificationLimits
   alias Que.Persistence
 
+  # The number of retries takes up to a few seconds, see `:global.set_lock/3`.
+  @lock_retries 5
+
   # Limits the overhead of small jobs, which is not covered by the total size.
   @max_jobs 1_000
 
@@ -20,8 +23,11 @@ defmodule Explorer.SmartContract.VerificationQueue do
   @doc """
   Adds the verification job to the queue.
 
-  The size of the queue is checked before the job is added, not atomically with it, so
-  concurrent requests can slightly exceed the limit.
+  The size of the queue is checked and the job is added under a lock shared by all the
+  workers storing jobs on the same node, so concurrent requests can't exceed the limit. If
+  the lock can't be taken in a few seconds, the queue is considered full.
+
+  The rest of the request is not kept with the job, see `detach_from_request/1`.
 
   ## Parameters
   - `worker`: The `Que.Worker` module processing the job.
@@ -34,12 +40,56 @@ defmodule Explorer.SmartContract.VerificationQueue do
   """
   @spec add(module(), tuple()) :: :ok | {:error, :source_too_large | :queue_full}
   def add(worker, args) do
-    with :ok <- VerificationLimits.check_payload(args),
-         :ok <- check_capacity(worker, VerificationLimits.payload_size(args)) do
+    with :ok <- VerificationLimits.check_payload(args) do
+      add_under_lock(worker, detach_from_request(args), storage_node(worker))
+    end
+  end
+
+  defp add_under_lock(worker, args, node) do
+    case :global.trans({__MODULE__, self()}, fn -> check_and_add(worker, args, node) end, [node], @lock_retries) do
+      :aborted -> {:error, :queue_full}
+      result -> result
+    end
+  end
+
+  defp check_and_add(worker, args, node) do
+    with :ok <- check_capacity(node, VerificationLimits.payload_size(args)) do
       {:ok, _job} = Que.add(worker, args)
       :ok
     end
   end
+
+  # Removes the references to the request data which is not a part of the job, otherwise it
+  # stays in memory uncounted: the parameters in `conn`, except for the one selecting the old
+  # UI form, and the whole JSON body, which the decoded strings are parts of.
+  defp detach_from_request(%Plug.Conn{params: params} = conn) do
+    # a longer value can't be a known verification type, and it wouldn't be counted
+    kept_params =
+      case params do
+        %{"verification_type" => type} when is_binary(type) and byte_size(type) <= 64 ->
+          %{"verification_type" => :binary.copy(type)}
+
+        _ ->
+          %{}
+      end
+
+    %{conn | params: kept_params, body_params: %{}}
+  end
+
+  defp detach_from_request(term) when is_binary(term) do
+    if :binary.referenced_byte_size(term) > byte_size(term), do: :binary.copy(term), else: term
+  end
+
+  defp detach_from_request(term) when is_struct(term), do: term
+  defp detach_from_request(term) when is_list(term), do: Enum.map(term, &detach_from_request/1)
+
+  defp detach_from_request(term) when is_tuple(term),
+    do: term |> Tuple.to_list() |> detach_from_request() |> List.to_tuple()
+
+  defp detach_from_request(term) when is_map(term),
+    do: Map.new(term, fn {key, value} -> {detach_from_request(key), detach_from_request(value)} end)
+
+  defp detach_from_request(term), do: term
 
   @doc """
   Returns the number and the total size of the unfinished jobs stored on the current node.
@@ -51,8 +101,8 @@ defmodule Explorer.SmartContract.VerificationQueue do
     end)
   end
 
-  defp check_capacity(worker, size) do
-    {jobs_count, jobs_size} = worker |> storage_node() |> usage_on_node()
+  defp check_capacity(node, size) do
+    {jobs_count, jobs_size} = usage_on_node(node)
 
     if jobs_count < @max_jobs and jobs_size + size <= VerificationLimits.limit(:max_queue_size) do
       :ok

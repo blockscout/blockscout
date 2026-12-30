@@ -452,10 +452,15 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
         address = Contracts.address_hash_to_address_with_source_code(address_hash)
         render(conn, :verify, %{contract: address})
 
-      {:error, changeset} ->
-        render(conn, :error, error: changeset)
+      {:error, error} ->
+        render(conn, :error, error: publish_error_message(error))
     end
   end
+
+  defp publish_error_message(%Ecto.Changeset{errors: errors}),
+    do: Enum.map_join(errors, "; ", fn {_field, {message, _opts}} -> message end)
+
+  defp publish_error_message(error), do: error
 
   defp verify_and_publish(address_hash_string, files_array, conn) do
     case Sourcify.verify(address_hash_string, files_array, nil) do

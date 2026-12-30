@@ -28,6 +28,9 @@ defmodule Explorer.SmartContract.Solidity.PublishHelper do
   alias Explorer.SmartContract.VerificationLimits
   alias Explorer.ThirdPartyIntegrations.Sourcify
 
+  # The old UI forms submitting files
+  @file_verification_types ["json:metadata", "json:standard", "multi-part-files"]
+
   def verify_and_publish(address_hash_string, files_array, conn, api_v2?, chosen_contract \\ nil) do
     with {:ok, _verified_status} <- Sourcify.verify(address_hash_string, files_array, chosen_contract),
          {:ok, _verified_status} <- Sourcify.check_by_address(address_hash_string) do
@@ -134,21 +137,8 @@ defmodule Explorer.SmartContract.Solidity.PublishHelper do
 
   def prepare_verification_error(msg, address_hash_string, conn, api_v2? \\ false)
 
-  def prepare_verification_error(msg, address_hash_string, conn, false) do
-    [
-      {:contract_verification_result,
-       {address_hash_string,
-        {:error,
-         %Changeset{
-           action: :insert,
-           errors: [
-             files: {msg, []}
-           ],
-           data: %SmartContract{address_hash: address_hash_string},
-           valid?: false
-         }}, conn}}
-    ]
-  end
+  def prepare_verification_error(msg, address_hash_string, conn, false),
+    do: prepare_old_ui_verification_error(msg, :files, address_hash_string, conn)
 
   def prepare_verification_error(msg, address_hash_string, _conn, true) do
     changeset =
@@ -159,14 +149,27 @@ defmodule Explorer.SmartContract.Solidity.PublishHelper do
     ]
   end
 
+  defp prepare_old_ui_verification_error(msg, field, address_hash_string, conn) do
+    # The forms can be rendered only with a changeset aware of the field types
+    changeset =
+      %SmartContract{address_hash: address_hash_string}
+      |> Changeset.change()
+      |> Changeset.add_error(field, msg)
+
+    [{:contract_verification_result, {address_hash_string, {:error, %{changeset | action: :insert}}, conn}}]
+  end
+
   @doc """
   Reports to the old UI that the verification request exceeds the limits.
   """
   @spec broadcast_limits_error(VerificationLimits.reason(), String.t() | nil, Plug.Conn.t()) :: any()
   def broadcast_limits_error(reason, address_hash_string, conn) do
+    # The forms without files show the errors of the source code field only
+    field = if conn.params["verification_type"] in @file_verification_types, do: :files, else: :contract_source_code
+
     reason
     |> VerificationLimits.error_message()
-    |> prepare_verification_error(address_hash_string, conn)
+    |> prepare_old_ui_verification_error(field, address_hash_string, conn)
     |> EventsPublisher.broadcast(:on_demand)
   end
 

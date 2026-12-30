@@ -6,7 +6,6 @@ defmodule BlockScoutWeb.VerificationLimitsTest do
   import ExUnit.CaptureLog
   import Mox
 
-  alias Explorer.Chain.Events.Subscriber
   alias Explorer.SmartContract.Solidity.PublisherWorker
   alias Explorer.SmartContract.VerificationLimits
   alias Que.{Job, Persistence}
@@ -97,21 +96,65 @@ defmodule BlockScoutWeb.VerificationLimitsTest do
       assert JSON.decode!(response) == %{"error" => @source_too_large}
     end
 
-    test "the old UI, which gets the error by the event", %{conn: conn, address: address, large_source: large_source} do
-      Subscriber.to(:contract_verification_result, :on_demand)
+    test "the old UI, whose forms show the error", %{conn: conn, address: address, large_source: large_source} do
       address_hash = to_string(address.hash)
+      BlockScoutWeb.Endpoint.subscribe("addresses_old:#{address_hash}")
 
-      params = %{
-        "smart_contract" => %{"address_hash" => address_hash, "contract_source_code" => large_source},
-        "external_libraries" => %{}
-      }
+      contract = %{"address_hash" => address_hash}
+      contract_with_source = Map.put(contract, "contract_source_code", large_source)
+      files = %{"0" => upload(large_source)}
 
-      assert conn |> post("/verify_smart_contract/contract_verifications", params) |> response(204)
+      requests = [
+        %{"smart_contract" => contract_with_source, "external_libraries" => %{}},
+        %{"smart_contract" => contract_with_source, "verification_type" => "vyper"},
+        %{"smart_contract" => contract, "file" => files, "verification_type" => "json:standard"},
+        %{"address_hash" => address_hash, "file" => files, "verification_type" => "json:metadata"},
+        %{
+          "smart_contract" => contract,
+          "external_libraries" => %{},
+          "file" => files,
+          "verification_type" => "multi-part-files"
+        }
+      ]
 
-      assert_receive {:chain_event, :contract_verification_result, :on_demand,
-                      {^address_hash, {:error, %Ecto.Changeset{errors: [files: {@source_too_large, []}]}}, _conn}},
-                     5_000
+      for params <- requests do
+        assert conn |> post("/verify_smart_contract/contract_verifications", params) |> response(204)
+
+        assert_receive %Phoenix.Socket.Broadcast{event: "verification_result", payload: %{result: {:error, form}}},
+                       5_000
+
+        assert {params["verification_type"], form =~ @source_too_large} == {params["verification_type"], true}
+      end
     end
+  end
+
+  test "RPC API reports a too large ABI of a contract verified in Sourcify", %{conn: conn, address: address} do
+    config = Application.get_env(:explorer, VerificationLimits)
+    Application.put_env(:explorer, VerificationLimits, Keyword.put(config, :max_abi_entries, 1))
+
+    event = %{"type" => "event", "name" => "E", "inputs" => [], "anonymous" => false}
+
+    body =
+      JSON.encode!(%{
+        "match" => "exact_match",
+        "sources" => %{"Test.sol" => %{"content" => "contract Test {}"}},
+        "metadata" => %{
+          "compiler" => %{"version" => "0.8.28"},
+          "output" => %{"abi" => [event, event]},
+          "settings" => %{
+            "compilationTarget" => %{"Test.sol" => "Test"},
+            "optimizer" => %{"enabled" => false, "runs" => 200},
+            "libraries" => %{}
+          }
+        }
+      })
+
+    stub(Explorer.Mock.TeslaAdapter, :call, fn _env, _opts -> {:ok, %Tesla.Env{status: 200, body: body}} end)
+
+    params = %{"module" => "contract", "action" => "verify_via_sourcify", "addressHash" => to_string(address.hash)}
+
+    assert %{"status" => "0", "message" => "Smart-contract ABI is too large" <> _} =
+             conn |> post("/api", params) |> json_response(200)
   end
 
   test "requests are rejected when the queue is full", %{conn: conn, address: address} do
@@ -166,6 +209,42 @@ defmodule BlockScoutWeb.VerificationLimitsTest do
       assert conn |> get("/api/v2/smart-contracts/verification/config") |> json_response(200)
       getabi_params = %{"module" => "contract", "action" => "getabi", "address" => to_string(contract.address_hash)}
       assert conn |> get("/api", getabi_params) |> json_response(200)
+    end
+  end
+
+  describe "verification rate limit with the endpoint mounted on a path" do
+    setup do
+      config = Application.get_env(:block_scout_web, BlockScoutWeb.Endpoint)
+      rate_limit = Application.get_env(:block_scout_web, :api_rate_limit)
+      rate_limit_config = :persistent_term.get(:rate_limit_config)
+
+      on_exit(fn ->
+        BlockScoutWeb.Endpoint.config_change([{BlockScoutWeb.Endpoint, config}], [])
+        Application.put_env(:block_scout_web, :api_rate_limit, rate_limit)
+        :persistent_term.put(:rate_limit_config, rate_limit_config)
+        :ets.delete_all_objects(BlockScoutWeb.RateLimit.Hammer.ETS)
+      end)
+
+      prefixed_config = Keyword.update(config, :url, [path: "/network"], &Keyword.put(&1, :path, "/network"))
+      BlockScoutWeb.Endpoint.config_change([{BlockScoutWeb.Endpoint, prefixed_config}], [])
+      Application.put_env(:block_scout_web, :api_rate_limit, Keyword.put(rate_limit, :disabled, false))
+
+      :persistent_term.put(
+        :rate_limit_config,
+        put_in(rate_limit_config, [:static_match, "smart-contract-verification", :ip, :limit], 0)
+      )
+    end
+
+    test "keeps the response formats of API v2 and RPC API", %{conn: conn, address: address} do
+      assert BlockScoutWeb.Endpoint.script_name() == ["network"]
+
+      v2_params = %{"compiler_version" => "", "source_code" => ""}
+      v2_path = "/api/v2/smart-contracts/#{address.hash}/verification/via/flattened-code"
+      v2_response = conn |> post(v2_path, v2_params) |> json_response(429)
+      assert Map.keys(v2_response) == ["message"]
+
+      rpc_params = %{"module" => "contract", "action" => "verify", "addressHash" => to_string(address.hash)}
+      assert %{"status" => "0"} = conn |> post("/api", rpc_params) |> json_response(429)
     end
   end
 
