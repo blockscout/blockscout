@@ -382,6 +382,8 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
     prepared_token_info_data =
       data_to_retry.tokens
       |> Enum.map(&token_info_http_item_to_queue_item(&1))
+      # Keep the lock order of `send_token_info_to_queue/2`
+      |> Enum.sort_by(&{&1.address_hash, &1.data_type})
       |> Helper.add_timestamps()
 
     Repo.insert_all(

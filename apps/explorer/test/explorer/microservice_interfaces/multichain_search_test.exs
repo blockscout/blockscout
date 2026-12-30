@@ -1590,7 +1590,7 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearchTest do
     Application.put_env(
       :explorer,
       MultichainSearch,
-      Keyword.merge(initial, [service_url: "http://localhost:1234", api_key: "12345"] ++ options)
+      Keyword.merge(initial || [], [service_url: "http://localhost:1234", api_key: "12345"] ++ options)
     )
 
     on_exit(fn -> Application.put_env(:explorer, MultichainSearch, initial) end)
