@@ -576,6 +576,9 @@ defmodule Explorer.Chain.InternalTransaction do
   defp adjust_address_match_dynamic(field, values), do: dynamic([it], field(it, ^field) in ^values)
 
   def where_is_different_from_parent_transaction(query) do
+    # The types are parameters on purpose. With literals a generic plan of a named prepared statement matches the
+    # partial indexes on `internal_transactions` and may look cheaper than the custom ones, but it's built for an average
+    # address: for an address with millions of rows it reads all of them instead of stopping at the limit.
     where(
       query,
       [it],
@@ -1294,10 +1297,14 @@ defmodule Explorer.Chain.InternalTransaction do
   def include_zero_value(query, true), do: query
 
   def include_zero_value(query, false) do
+    # The condition repeats the predicate of the `internal_transactions_to_address_id_nonzero_partial_index` index, keep
+    # them in sync. The zero is a literal, as in the predicate. It's written as a fragment, since Ecto can't dump an
+    # integer literal to `Explorer.Chain.Wei`.
     where(
       query,
       [internal_transaction],
-      (internal_transaction.type == :call and internal_transaction.value > ^0) or internal_transaction.type != :call
+      (internal_transaction.type == :call and internal_transaction.value > fragment("0")) or
+        internal_transaction.type != :call
     )
   end
 
