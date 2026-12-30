@@ -10,7 +10,7 @@ defmodule Explorer.SmartContract.Vyper.PublisherWorker do
 
   alias Explorer.Chain.Events.Publisher, as: EventsPublisher
   alias Explorer.Chain.SmartContract
-  alias Explorer.SmartContract.Helper
+  alias Explorer.SmartContract.{Helper, VerificationJobCleaner}
   alias Explorer.SmartContract.Vyper.Publisher
 
   def perform({"vyper_standard_json", params}) do
@@ -52,6 +52,9 @@ defmodule Explorer.SmartContract.Vyper.PublisherWorker do
   def on_failure(_args, error) do
     Logger.error("Vyper smart-contract verification crashed: #{inspect(error)}")
   end
+
+  # Called by Que after `on_success/1` or `on_failure/2`.
+  def on_teardown(job), do: VerificationJobCleaner.clean(job)
 
   # A contract verified with a full match can't be re-verified: such requests are rejected
   # when accepted, but the job could be queued before the contract got verified via another

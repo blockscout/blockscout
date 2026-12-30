@@ -15,6 +15,9 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQuery do
   Returns verified contract addresses with optional filtering, search, sorting,
   pagination, and association preloads.
 
+  The smart contracts are loaded without the source code, the ABI and other large
+  fields, see `SmartContract.association_without_large_fields/0`.
+
   Without `:sorting` the list is ordered by smart contract `id` descending.
 
   With `:sorting` it is ordered by the given `addresses` columns, and narrowed
@@ -80,7 +83,7 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQuery do
         join: contract in SmartContract,
         as: :smart_contract,
         on: address.hash == contract.address_hash,
-        preload: [:smart_contract]
+        preload: ^[SmartContract.association_without_large_fields()]
       )
 
     addresses_query

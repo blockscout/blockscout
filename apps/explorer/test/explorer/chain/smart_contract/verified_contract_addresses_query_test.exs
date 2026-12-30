@@ -16,6 +16,21 @@ defmodule Explorer.Chain.SmartContract.VerifiedContractAddressesQueryTest do
                contracts |> Enum.map(& &1.id) |> Enum.sort(:desc)
     end
 
+    test "loads smart contracts without the source code, the ABI and other large fields" do
+      contract = insert(:smart_contract, compiler_settings: %{"optimizer" => %{"enabled" => true}})
+
+      for options <- [[], [sorting: [{:desc_nulls_last, :transactions_count}]]] do
+        assert [%{smart_contract: smart_contract}] = VerifiedContractAddressesQuery.list(options)
+
+        assert smart_contract.name == contract.name
+        assert smart_contract.compiler_version == contract.compiler_version
+        assert smart_contract.abi == nil
+        assert smart_contract.contract_source_code == nil
+        assert smart_contract.compiler_settings == nil
+        assert smart_contract.external_libraries == []
+      end
+    end
+
     test "pages with cursor key when sorting is present" do
       for balance <- 0..5 do
         address = insert(:address, fetched_coin_balance: balance, verified: true)
