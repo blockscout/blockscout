@@ -5,6 +5,7 @@ defmodule Indexer.Fetcher.Beacon.Client do
   """
   require Logger
 
+  alias EthereumJSONRPC.Prometheus.Instrumenter
   alias Explorer.HttpClient
 
   @request_error_msg "Error while sending request to beacon rpc"
@@ -21,15 +22,27 @@ defmodule Indexer.Fetcher.Beacon.Client do
           kzg_proof: String.t() | nil
         }
 
-  defp http_get_request(url) do
+  # Sends an HTTP GET request to the beacon node and decodes the JSON response.
+  #
+  # Every request is counted in the `beacon_requests_count` metric and every failed one (transport
+  # error or a status other than 200) in the `beacon_requests_errors_count` metric, both labeled
+  # with the `endpoint` type.
+  @spec http_get_request(String.t(), String.t()) :: {:ok, any()} | {:error, any()}
+  defp http_get_request(url, endpoint) do
+    Instrumenter.beacon_requests(endpoint)
+
     case HttpClient.get(url, [], recv_timeout: 30_000) do
       {:ok, %{body: body, status_code: 200}} ->
         Utils.JSON.decode(body)
 
       {:ok, %{body: body, status_code: status}} ->
+        Instrumenter.beacon_errors(endpoint)
+
         {:error, {status, body}}
 
       {:error, error} ->
+        Instrumenter.beacon_errors(endpoint)
+
         Logger.error(fn ->
           [
             "Error while sending request to beacon rpc: #{url}: ",
@@ -90,7 +103,7 @@ defmodule Indexer.Fetcher.Beacon.Client do
   """
   @spec get_blobs(integer()) :: {:ok, [blob_item()]} | {:error, any()}
   def get_blobs(slot) do
-    case http_get_request(blobs_url(slot)) do
+    case http_get_request(blobs_url(slot), "blobs") do
       {:ok, %{"data" => blobs}} when is_list(blobs) ->
         with {:ok, commitments} <- get_blob_kzg_commitments(slot) do
           zip_blobs_with_commitments(slot, blobs, commitments)
@@ -113,7 +126,7 @@ defmodule Indexer.Fetcher.Beacon.Client do
   """
   @spec get_blob_sidecars(integer()) :: {:error, any()} | {:ok, any()}
   def get_blob_sidecars(slot) do
-    http_get_request(blob_sidecars_url(slot))
+    http_get_request(blob_sidecars_url(slot), "blob_sidecars")
   end
 
   @doc """
@@ -125,7 +138,7 @@ defmodule Indexer.Fetcher.Beacon.Client do
   """
   @spec get_blob_kzg_commitments(integer()) :: {:ok, [String.t()]} | {:error, any()}
   def get_blob_kzg_commitments(slot) do
-    case http_get_request(block_url(slot)) do
+    case http_get_request(block_url(slot), "blocks") do
       {:ok, %{"data" => %{"message" => %{"body" => body}}}} ->
         extract_blob_kzg_commitments(body)
 
@@ -238,17 +251,17 @@ defmodule Indexer.Fetcher.Beacon.Client do
 
   @spec get_header(integer()) :: {:error, any()} | {:ok, any()}
   def get_header(slot) do
-    http_get_request(header_url(slot))
+    http_get_request(header_url(slot), "headers")
   end
 
   @spec get_spec :: {:error, any()} | {:ok, any()}
   def get_spec do
-    http_get_request(spec_url())
+    http_get_request(spec_url(), "config_spec")
   end
 
   @spec get_pending_deposits(integer() | String.t()) :: {:error, any()} | {:ok, any()}
   def get_pending_deposits(slot) do
-    http_get_request(pending_deposits_url(slot))
+    http_get_request(pending_deposits_url(slot), "pending_deposits")
   end
 
   @doc """

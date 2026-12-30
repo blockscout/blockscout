@@ -137,6 +137,94 @@ defmodule Indexer.Helper.BeaconBlobTest do
     end
   end
 
+  describe "L1 beacon requests metrics" do
+    test "counts a successful request to the blobs endpoint", %{bypass: bypass, blob_hash: blob_hash} do
+      Bypass.expect_once(bypass, "GET", "/eth/v1/beacon/blobs/#{@slot}", fn conn ->
+        Plug.Conn.resp(conn, 200, JSON.encode!(%{"data" => [@blob]}))
+      end)
+
+      before = counters_snapshot()
+
+      assert Helper.get_eip4844_blob_from_beacon_node(blob_hash, @block_timestamp, @sepolia_chain_id) ==
+               hash_to_binary(@blob)
+
+      assert counters_diff(before) == %{{:l1_beacon_requests_count, "blobs"} => 1}
+    end
+
+    test "counts failed requests of both endpoints", %{bypass: bypass, blob_hash: blob_hash} do
+      Bypass.expect_once(bypass, "GET", "/eth/v1/beacon/blobs/#{@slot}", fn conn ->
+        Plug.Conn.resp(conn, 404, ~s({"code":404,"message":"Not Found"}))
+      end)
+
+      Bypass.expect_once(bypass, "GET", "/eth/v1/beacon/blob_sidecars/#{@slot}", fn conn ->
+        Plug.Conn.resp(conn, 400, ~s({"code":400,"message":"BAD_REQUEST: block is pre-Deneb and has no blobs"}))
+      end)
+
+      before = counters_snapshot()
+
+      assert is_nil(Helper.get_eip4844_blob_from_beacon_node(blob_hash, @block_timestamp, @sepolia_chain_id))
+
+      assert counters_diff(before) == %{
+               {:l1_beacon_requests_count, "blobs"} => 1,
+               {:l1_beacon_requests_errors_count, "blobs"} => 1,
+               {:l1_beacon_requests_count, "blob_sidecars"} => 1,
+               {:l1_beacon_requests_errors_count, "blob_sidecars"} => 1
+             }
+    end
+
+    test "counts every attempt of a retried request", %{bypass: bypass, blob_hash: blob_hash} do
+      {:ok, attempts} = Agent.start_link(fn -> 0 end)
+
+      # the first attempt fails with a retryable status, the retry (sent in 3 seconds) succeeds
+      Bypass.expect(bypass, "GET", "/eth/v1/beacon/blobs/#{@slot}", fn conn ->
+        case Agent.get_and_update(attempts, &{&1, &1 + 1}) do
+          0 -> Plug.Conn.resp(conn, 503, ~s({"code":503,"message":"Service Unavailable"}))
+          _ -> Plug.Conn.resp(conn, 200, JSON.encode!(%{"data" => [@blob]}))
+        end
+      end)
+
+      before = counters_snapshot()
+
+      assert Helper.get_eip4844_blob_from_beacon_node(blob_hash, @block_timestamp, @sepolia_chain_id) ==
+               hash_to_binary(@blob)
+
+      assert Agent.get(attempts, & &1) == 2
+
+      assert counters_diff(before) == %{
+               {:l1_beacon_requests_count, "blobs"} => 2,
+               {:l1_beacon_requests_errors_count, "blobs"} => 1
+             }
+    end
+  end
+
+  @beacon_counters [
+    :beacon_requests_count,
+    :beacon_requests_errors_count,
+    :l1_beacon_requests_count,
+    :l1_beacon_requests_errors_count
+  ]
+
+  # Reads the current values of every series of all beacon counters, so that a series with an unexpected
+  # `endpoint` label is noticed as well.
+  defp counters_snapshot do
+    # the counters are declared when the instrumenter module is loaded
+    Code.ensure_loaded!(EthereumJSONRPC.Prometheus.Instrumenter)
+
+    for name <- @beacon_counters,
+        {[{_label, endpoint}], value} <- :prometheus_counter.values(:default, name),
+        into: %{} do
+      {{name, endpoint}, value}
+    end
+  end
+
+  # Returns the counters changed since the `before` snapshot along with their increments.
+  defp counters_diff(before) do
+    counters_snapshot()
+    |> Enum.map(fn {key, value} -> {key, value - Map.get(before, key, 0)} end)
+    |> Enum.reject(fn {_key, diff} -> diff == 0 end)
+    |> Map.new()
+  end
+
   defp versioned_hash(kzg_commitment) do
     kzg_commitment
     |> hash_to_binary()
