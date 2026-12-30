@@ -15,8 +15,7 @@ defmodule BlockScoutWeb.VerifiedContractsController do
   alias Phoenix.View
 
   @necessity_by_association %{
-    :token => :optional,
-    :smart_contract => :optional
+    :token => :optional
   }
 
   def index(conn, %{"type" => "JSON"} = params) do

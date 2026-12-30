@@ -16,7 +16,7 @@ defmodule Explorer.SmartContract.Stylus.PublisherWorker do
 
   alias Explorer.Chain.Events.Publisher, as: EventsPublisher
   alias Explorer.Chain.SmartContract
-  alias Explorer.SmartContract.Helper
+  alias Explorer.SmartContract.{Helper, VerificationJobCleaner}
   alias Explorer.SmartContract.Stylus.Publisher
 
   @doc """
@@ -64,6 +64,20 @@ defmodule Explorer.SmartContract.Stylus.PublisherWorker do
   def on_failure(_args, error) do
     Logger.error("Stylus smart-contract verification crashed: #{inspect(error)}")
   end
+
+  @doc """
+    Deletes the finished job, so that its arguments are not kept in memory.
+
+    Called by the job queue system after `on_success/1` or `on_failure/2`.
+
+    ## Parameters
+    - `job`: The finished job
+
+    ## Returns
+    - `:ok`
+  """
+  @spec on_teardown(Que.Job.t()) :: :ok
+  def on_teardown(job), do: VerificationJobCleaner.clean(job)
 
   # Broadcasts the result of a Stylus smart contract verification attempt.
   #

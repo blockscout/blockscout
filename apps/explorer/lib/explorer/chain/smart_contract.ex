@@ -279,6 +279,23 @@ defmodule Explorer.Chain.SmartContract do
      from(smart_contract in __MODULE__, select: struct(smart_contract, ^(__schema__(:fields) -- [:abi])))}
   end
 
+  @large_fields [:abi, :contract_source_code, :compiler_settings, :external_libraries]
+
+  @doc """
+  Returns a preload spec for the `:smart_contract` association that skips the fields whose
+  size depends on the submitted source code: `abi`, `contract_source_code`,
+  `compiler_settings` and `external_libraries`.
+
+  A verified source can take up megabytes, so lists of contracts should use this spec. The
+  skipped fields keep the default values of the struct, so it must not be used where they
+  are rendered.
+  """
+  @spec association_without_large_fields() :: {:smart_contract, Ecto.Query.t()}
+  def association_without_large_fields do
+    {:smart_contract,
+     from(smart_contract in __MODULE__, select: struct(smart_contract, ^(__schema__(:fields) -- @large_fields)))}
+  end
+
   @typedoc """
   The name of a parameter to a function or event.
   """
