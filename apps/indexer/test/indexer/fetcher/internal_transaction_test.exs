@@ -10,6 +10,7 @@ defmodule Indexer.Fetcher.InternalTransactionTest do
 
   alias Explorer.{Chain, Repo}
   alias Explorer.Chain.{PendingBlockOperation, PendingTransactionOperation}
+  alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
   alias Indexer.Fetcher.CoinBalance.Catchup, as: CoinBalanceCatchup
   alias Indexer.Fetcher.{InternalTransaction, PendingTransaction}
 
@@ -374,7 +375,11 @@ defmodule Indexer.Fetcher.InternalTransactionTest do
         insert(:address, fetched_coin_balance_block_number: block_number - 10)
 
       new_participant_hash_string = "0x1469b17ebf82fedf56f04109e5207bdc4554288c"
-      created_contract_code = "0x6080604052"
+
+      # the created contract is an EIP-1167 proxy, as the contracts created by factories often are
+      created_contract_code =
+        "0x363d3d373d3d3d363d73" <>
+          String.trim_leading(to_string(participant_hash), "0x") <> "5af43d82803e903d91602b57fd5bf3"
 
       if json_rpc_named_arguments[:transport] == EthereumJSONRPC.Mox do
         case Keyword.fetch!(json_rpc_named_arguments, :variant) do
@@ -501,11 +506,16 @@ defmodule Indexer.Fetcher.InternalTransactionTest do
                    created_contract
 
           assert created_contract_block_number == block_number - 10
+          assert is_nil(Implementation.get_proxy_implementations(created_contract_hash))
 
         _ ->
           # created contract: code and block number stored even though the row already existed
           assert %Chain.Address{contract_code: %Chain.Data{}, fetched_coin_balance_block_number: ^block_number} =
                    created_contract
+
+          # the implementation is stored along with the code
+          assert %Implementation{proxy_type: :eip1167, address_hashes: [^participant_hash]} =
+                   Implementation.get_proxy_implementations(created_contract_hash)
       end
 
       # new participant: inserted, its balance snapshot will be set by the coin balance fetcher

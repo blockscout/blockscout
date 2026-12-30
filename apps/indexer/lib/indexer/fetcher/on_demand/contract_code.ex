@@ -142,7 +142,8 @@ defmodule Indexer.Fetcher.OnDemand.ContractCode do
       Accounts.drop(addresses)
 
       # Update EIP7702 proxy addresses to avoid inconsistencies between addresses and proxy_implementations tables.
-      # Other proxy types are not handled here, since their bytecode doesn't change the way EIP7702 bytecode does.
+      # Other proxies are stored only when the bytecode is fetched for the first time and contains the implementation
+      # address, since their bytecode doesn't change the way EIP7702 bytecode does.
       cond do
         Address.smart_contract?(address) and !Address.eoa_with_code?(address) ->
           :ok
@@ -152,6 +153,7 @@ defmodule Indexer.Fetcher.OnDemand.ContractCode do
 
         true ->
           Implementation.upsert_eip7702_implementations(addresses)
+          Implementation.upsert_bytecode_implementations(addresses)
       end
 
       Publisher.broadcast(%{fetched_bytecode: [address.hash, contract_code_object.code]}, :on_demand)

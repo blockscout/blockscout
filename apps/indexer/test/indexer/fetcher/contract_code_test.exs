@@ -8,6 +8,7 @@ defmodule Indexer.Fetcher.ContractCodeTest do
   import Mox
 
   alias Explorer.Chain.{Address, Data, Transaction}
+  alias Explorer.Chain.SmartContract.Proxy.Models.Implementation
   alias Indexer.Fetcher.ContractCode
 
   @moduletag :capture_log
@@ -116,6 +117,39 @@ defmodule Indexer.Fetcher.ContractCodeTest do
       updated_transaction = Repo.one!(from(transaction in Transaction, where: transaction.hash == ^hash))
 
       assert updated_transaction.created_contract_code_indexed_at
+    end
+
+    test "stores the implementation of a created minimal proxy", %{json_rpc_named_arguments: json_rpc_named_arguments} do
+      json_rpc_named_arguments = Keyword.put(json_rpc_named_arguments, :transport, EthereumJSONRPC.Mox)
+
+      implementation_hash = insert(:address).hash
+      "0x" <> implementation_hex = to_string(implementation_hash)
+      code = "0x363d3d373d3d3d363d73" <> implementation_hex <> "5af43d82803e903d91602b57fd5bf3"
+
+      # only the code and the balance are requested, the implementation is taken from the code
+      EthereumJSONRPC.Mox
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getCode"}], _options ->
+        {:ok, [%{id: id, result: code}]}
+      end)
+      |> expect(:json_rpc, fn [%{id: id, method: "eth_getBalance"}], _options ->
+        {:ok, [%{id: id, result: "0x0"}]}
+      end)
+
+      block = insert(:block)
+      proxy_hash = insert(:address).hash
+
+      entry = %{
+        block_number: block.number,
+        created_contract_address_hash: proxy_hash,
+        hash: transaction_hash(),
+        type: 2,
+        status: :ok
+      }
+
+      assert :ok = ContractCode.run([entry], json_rpc_named_arguments)
+
+      assert %Implementation{proxy_type: :eip1167, address_hashes: [^implementation_hash]} =
+               Implementation.get_proxy_implementations(proxy_hash)
     end
 
     test "doesn't fetch code for failed transactions", %{json_rpc_named_arguments: json_rpc_named_arguments} do
