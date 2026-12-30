@@ -2,8 +2,6 @@
 defmodule Indexer.Helper.BeaconBlobTest do
   use ExUnit.Case, async: false
 
-  use Prometheus.Metric
-
   import Explorer.Helper, only: [hash_to_binary: 1]
 
   alias Explorer.Chain.Beacon.Blob, as: BeaconBlob
@@ -206,18 +204,15 @@ defmodule Indexer.Helper.BeaconBlobTest do
     :l1_beacon_requests_errors_count
   ]
 
-  # Reads the current values of all beacon counters for the endpoints used by the tested function.
+  # Reads the current values of every series of all beacon counters, so that a series with an unexpected
+  # `endpoint` label is noticed as well.
   defp counters_snapshot do
-    # the counters are declared when the instrumenter module is loaded; until then `Counter.value/1` raises
+    # the counters are declared when the instrumenter module is loaded
     Code.ensure_loaded!(EthereumJSONRPC.Prometheus.Instrumenter)
 
-    for name <- @beacon_counters, endpoint <- ["blobs", "blob_sidecars"], into: %{} do
-      value =
-        case Counter.value(name: name, labels: [endpoint]) do
-          :undefined -> 0
-          value -> value
-        end
-
+    for name <- @beacon_counters,
+        {[{_label, endpoint}], value} <- :prometheus_counter.values(:default, name),
+        into: %{} do
       {{name, endpoint}, value}
     end
   end
@@ -225,7 +220,7 @@ defmodule Indexer.Helper.BeaconBlobTest do
   # Returns the counters changed since the `before` snapshot along with their increments.
   defp counters_diff(before) do
     counters_snapshot()
-    |> Enum.map(fn {key, value} -> {key, value - Map.fetch!(before, key)} end)
+    |> Enum.map(fn {key, value} -> {key, value - Map.get(before, key, 0)} end)
     |> Enum.reject(fn {_key, diff} -> diff == 0 end)
     |> Map.new()
   end
