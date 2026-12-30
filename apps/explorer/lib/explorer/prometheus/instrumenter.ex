@@ -96,6 +96,14 @@ defmodule Explorer.Prometheus.Instrumenter do
     help: "Number of HTTP requests sent to market data sources by source, endpoint type and outcome"
   ]
 
+  # metrics of NFT metadata requests
+
+  @counter [
+    name: :nft_metadata_requests_count,
+    labels: [:resource, :status],
+    help: "Number of HTTP requests sent to external resources to get NFT metadata by resource type and outcome"
+  ]
+
   @gauge [name: :average_block_time, help: "Average block time in milliseconds"]
 
   @gauge [name: :batch_average_time, help: "L2 average batch time"]
@@ -241,6 +249,20 @@ defmodule Explorer.Prometheus.Instrumenter do
   @spec market_source_request(String.t(), atom(), String.t()) :: :ok
   def market_source_request(source, endpoint, status) do
     Counter.inc(name: :market_source_requests_count, labels: [source, endpoint, status])
+  end
+
+  @doc """
+  Increments the counter of HTTP requests sent to an external resource to get NFT metadata.
+
+  ## Parameters
+  - `resource`: The type of the requested resource: `"ipfs"`, `"arweave"`, `"swarm"`
+    or `"regular"` for any other URL. The host is not used as a label since it is
+    chosen by token contracts, so the number of its values is unbounded
+  - `status`: The outcome of the request, e.g. `"ok"` or `"404"`
+  """
+  @spec nft_metadata_request(String.t(), String.t()) :: :ok
+  def nft_metadata_request(resource, status) do
+    Counter.inc(name: :nft_metadata_requests_count, labels: [resource, status])
   end
 
   @doc """
