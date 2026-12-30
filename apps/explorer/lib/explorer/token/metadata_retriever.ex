@@ -11,6 +11,7 @@ defmodule Explorer.Token.MetadataRetriever do
   alias Explorer.Chain.Token.ScaledUIAmount
   alias Explorer.Helper, as: ExplorerHelper
   alias Explorer.HttpClient
+  alias Explorer.Prometheus.Instrumenter
   alias Explorer.SmartContract.Reader
   alias Utils.HttpClient.SafeFetch
 
@@ -1375,6 +1376,8 @@ defmodule Explorer.Token.MetadataRetriever do
         true -> @default_headers
       end
 
+    resource = resource_label(ipfs_params)
+
     case SafeFetch.request(
            uri,
            headers,
@@ -1388,7 +1391,9 @@ defmodule Explorer.Token.MetadataRetriever do
              ]
            ],
            fn request_uri, request_headers, request_opts ->
-             HttpClient.get(request_uri, request_headers, request_opts)
+             response = HttpClient.get(request_uri, request_headers, request_opts)
+             Instrumenter.nft_metadata_request(resource, request_status(response))
+             response
            end
          ) do
       {:ok, %{body: body, status_code: 200, headers: response_headers}} ->
@@ -1475,6 +1480,28 @@ defmodule Explorer.Token.MetadataRetriever do
   defp regular_url?(ipfs_params) do
     !(ipfs?(ipfs_params) || arweave?(ipfs_params) || swarm?(ipfs_params))
   end
+
+  # The `resource` label of the `nft_metadata_requests_count` metric.
+  @spec resource_label(keyword()) :: String.t()
+  defp resource_label(ipfs_params) do
+    cond do
+      ipfs?(ipfs_params) -> "ipfs"
+      arweave?(ipfs_params) -> "arweave"
+      swarm?(ipfs_params) -> "swarm"
+      true -> "regular"
+    end
+  end
+
+  # Converts an HTTP response into the `status` label of the `nft_metadata_requests_count`
+  # metric. The remote host is untrusted, so only a bounded set of values is produced: error
+  # reasons and status codes out of the known range are not used as label values.
+  @spec request_status({:ok, map()} | {:error, any()}) :: String.t()
+  defp request_status({:ok, %{status_code: 200}}), do: "ok"
+  defp request_status({:ok, %{status_code: code}}) when code in 300..599, do: to_string(code)
+  defp request_status({:ok, _response}), do: "unexpected_status"
+  defp request_status({:error, :body_too_large}), do: "body_too_large"
+  defp request_status({:error, %{reason: :body_too_large}}), do: "body_too_large"
+  defp request_status({:error, _reason}), do: "transport_error"
 
   defp check_content_type(content_type, uri, hex_token_id, body, ipfs_params) do
     image = image?(content_type)
