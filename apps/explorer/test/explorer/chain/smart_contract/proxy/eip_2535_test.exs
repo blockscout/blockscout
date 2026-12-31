@@ -4,7 +4,9 @@ defmodule Explorer.Chain.SmartContract.Proxy.EIP2535Test do
 
   import Mox
 
+  alias Explorer.Chain.SmartContract
   alias Explorer.Chain.SmartContract.Proxy
+  alias Explorer.SmartContract.Reader
   alias Explorer.TestHelper
 
   setup :verify_on_exit!
@@ -117,5 +119,85 @@ defmodule Explorer.Chain.SmartContract.Proxy.EIP2535Test do
                conflicting_address_hashes: [[^facet_1]]
              } = Proxy.try_to_get_implementation_from_known_proxy_patterns(proxy_address)
     end
+  end
+
+  describe "unverified ERC-1967 proxy with diamond facets" do
+    setup %{proxy_address: proxy_address} do
+      initial_proxy_config = Application.get_env(:explorer, :proxy)
+      on_exit(fn -> Application.put_env(:explorer, :proxy, initial_proxy_config) end)
+
+      Application.put_env(
+        :explorer,
+        :proxy,
+        Keyword.merge(initial_proxy_config,
+          fallback_cached_implementation_data_ttl: :timer.seconds(20),
+          implementation_data_fetching_timeout: :timer.seconds(20)
+        )
+      )
+
+      implementation = insert(:smart_contract, name: "implementation", abi: [getter_abi("implementationValue")])
+      facet = insert(:smart_contract, name: "facet", abi: [getter_abi("facetValue")])
+      another_facet = insert(:smart_contract, name: "another_facet", abi: [getter_abi("anotherFacetValue")])
+
+      TestHelper.mock_generic_proxy_requests(EthereumJSONRPC.Mox,
+        eip1967: implementation.address_hash,
+        eip2535: [facet.address_hash, another_facet.address_hash]
+      )
+
+      %{proxy_address_hash: proxy_address.hash, implementation_contract: implementation}
+    end
+
+    test "is represented by the smart contract of its ERC-1967 implementation", %{
+      proxy_address_hash: proxy_address_hash,
+      implementation_contract: implementation
+    } do
+      assert {%SmartContract{} = smart_contract, true} =
+               SmartContract.address_hash_to_smart_contract_with_bytecode_twin(proxy_address_hash)
+
+      assert smart_contract.address_hash == proxy_address_hash
+      assert smart_contract.name == implementation.name
+      assert smart_contract.abi == implementation.abi
+    end
+
+    test "methods of the implementation and of the facets can be called", %{proxy_address_hash: proxy_address_hash} do
+      proxy_address_hash_string = to_string(proxy_address_hash)
+
+      for {name, value} <- [{"implementationValue", 1}, {"facetValue", 2}, {"anotherFacetValue", 3}] do
+        method_id = name |> method_id()
+        call_data = "0x" <> method_id
+
+        expect(EthereumJSONRPC.Mox, :json_rpc, fn requests, _options ->
+          assert [%{id: id, method: "eth_call", params: [%{data: ^call_data, to: ^proxy_address_hash_string} | _]}] =
+                   requests
+
+          {:ok, [%{id: id, jsonrpc: "2.0", result: "0x" <> Base.encode16(<<value::256>>, case: :lower)}]}
+        end)
+
+        assert %{output: [%{"type" => "uint256", "value" => ^value}]} =
+                 Reader.query_function_with_names(
+                   proxy_address_hash,
+                   %{method_id: method_id, args: []},
+                   :proxy,
+                   nil,
+                   nil,
+                   true
+                 )
+      end
+    end
+  end
+
+  defp getter_abi(name) do
+    %{
+      "type" => "function",
+      "name" => name,
+      "inputs" => [],
+      "outputs" => [%{"name" => "", "type" => "uint256"}],
+      "stateMutability" => "view"
+    }
+  end
+
+  defp method_id(name) do
+    [%{"method_id" => method_id}] = Reader.get_abi_with_method_id([getter_abi(name)])
+    method_id
   end
 end

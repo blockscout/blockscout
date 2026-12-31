@@ -602,14 +602,27 @@ defmodule Explorer.Chain.SmartContract.Proxy do
 
   # Excludes the diamond facets appended to the ERC-1967 implementation: they are
   # listed separately under their own proxy type.
-  defp primary_implementations_info(
-         %{proxy_type: proxy_type, conflicting_proxy_types: conflicting_proxy_types} = proxy_implementation
-       )
-       when proxy_type in @diamond_compatible_proxy_types do
+  defp primary_implementations_info(proxy_implementation) do
     implementations = proxy_object_info(proxy_implementation)
 
-    if :eip2535 in conflicting_proxy_types, do: Enum.take(implementations, 1), else: implementations
+    if diamond_facets_added?(proxy_implementation), do: Enum.take(implementations, 1), else: implementations
   end
 
-  defp primary_implementations_info(proxy_implementation), do: proxy_object_info(proxy_implementation)
+  @doc """
+  Returns the implementation address hash of a proxy which has exactly one implementation, `nil` otherwise.
+
+  The diamond facets added to an ERC-1967 implementation are not counted: the ERC-1967 implementation is returned.
+  """
+  @spec single_implementation_address_hash(Implementation.t() | nil) :: Hash.Address.t() | nil
+  def single_implementation_address_hash(%{address_hashes: [address_hash]}), do: address_hash
+
+  def single_implementation_address_hash(%{address_hashes: [address_hash | _]} = proxy_implementation) do
+    if diamond_facets_added?(proxy_implementation), do: address_hash
+  end
+
+  def single_implementation_address_hash(_proxy_implementation), do: nil
+
+  defp diamond_facets_added?(%{proxy_type: proxy_type, conflicting_proxy_types: conflicting_proxy_types}) do
+    proxy_type in @diamond_compatible_proxy_types and :eip2535 in (conflicting_proxy_types || [])
+  end
 end

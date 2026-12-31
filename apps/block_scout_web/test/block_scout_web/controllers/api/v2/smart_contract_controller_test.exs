@@ -820,6 +820,16 @@ defmodule BlockScoutWeb.API.V2.SmartContractControllerTest do
   end
 
   test "returns ERC-1967 proxy with diamond facets", %{conn: conn} do
+    sourcify_config = Application.get_env(:explorer, Explorer.ThirdPartyIntegrations.Sourcify)
+
+    Application.put_env(
+      :explorer,
+      Explorer.ThirdPartyIntegrations.Sourcify,
+      Keyword.put(sourcify_config, :enabled, false)
+    )
+
+    on_exit(fn -> Application.put_env(:explorer, Explorer.ThirdPartyIntegrations.Sourcify, sourcify_config) end)
+
     proxy_smart_contract = insert(:smart_contract)
     implementation = insert(:smart_contract, name: "implementation")
     legacy_implementation = insert(:smart_contract, name: "legacy")

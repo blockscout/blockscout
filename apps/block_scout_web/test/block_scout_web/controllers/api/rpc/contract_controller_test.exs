@@ -375,6 +375,40 @@ defmodule BlockScoutWeb.API.RPC.ContractControllerTest do
       assert response["message"] == "OK"
       assert :ok = ExJsonSchema.Validator.validate(getabi_schema(), response)
     end
+
+    test "with an unverified ERC-1967 proxy which is also a diamond", %{conn: conn} do
+      sourcify_config = Application.get_env(:explorer, Explorer.ThirdPartyIntegrations.Sourcify)
+
+      Application.put_env(
+        :explorer,
+        Explorer.ThirdPartyIntegrations.Sourcify,
+        Keyword.put(sourcify_config, :enabled, false)
+      )
+
+      on_exit(fn -> Application.put_env(:explorer, Explorer.ThirdPartyIntegrations.Sourcify, sourcify_config) end)
+
+      proxy_address = insert(:address, contract_code: "0x60806040")
+      implementation = insert(:smart_contract)
+
+      TestHelper.mock_generic_proxy_requests(EthereumJSONRPC.Mox,
+        eip1967: implementation.address_hash,
+        eip2535: [insert(:smart_contract).address_hash, insert(:smart_contract).address_hash]
+      )
+
+      params = %{
+        "module" => "contract",
+        "action" => "getabi",
+        "address" => to_string(proxy_address.hash)
+      }
+
+      assert response =
+               conn
+               |> get("/api", params)
+               |> json_response(200)
+
+      assert response["result"] == Utils.JSON.encode!(implementation.abi)
+      assert response["status"] == "1"
+    end
   end
 
   describe "getsourcecode" do

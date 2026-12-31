@@ -760,15 +760,10 @@ defmodule Explorer.Chain.SmartContract do
   def compose_address_for_unverified_smart_contract(address_result, _hash, _options), do: address_result
 
   def single_implementation_smart_contract_from_proxy(proxy_hash, options) do
-    implementation = Implementation.get_implementation(proxy_hash, options)
-
-    if implementation && Enum.count(implementation.address_hashes) == 1 do
-      implementation.address_hashes
-      |> Enum.at(0)
-      |> Proxy.implementation_to_smart_contract(options)
-    else
-      nil
-    end
+    proxy_hash
+    |> Implementation.get_implementation(options)
+    |> Proxy.single_implementation_address_hash()
+    |> Proxy.implementation_to_smart_contract(options)
   end
 
   @doc """
