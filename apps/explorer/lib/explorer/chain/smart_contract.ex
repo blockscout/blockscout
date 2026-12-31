@@ -998,14 +998,16 @@ defmodule Explorer.Chain.SmartContract do
           Changeset.t()
   def limit_exceeded_changeset(address_hash, attrs, reason, verification_with_files?) do
     field = if verification_with_files?, do: :files, else: :contract_source_code
-    attrs_to_cast = @form_attrs ++ @chain_type_optional_attrs
 
-    attrs_to_cast =
-      if reason == :source_too_large, do: attrs_to_cast -- [:contract_source_code], else: attrs_to_cast
+    # `cast/3` keeps all the given attributes in the changeset, and the form reads them
+    kept_attrs =
+      if reason == :source_too_large,
+        do: Map.drop(attrs, [:contract_source_code, "contract_source_code"]),
+        else: attrs
 
     changeset =
       %__MODULE__{address_hash: address_hash}
-      |> cast(attrs, attrs_to_cast)
+      |> cast(kept_attrs, @form_attrs ++ @chain_type_optional_attrs)
       |> Changeset.add_error(field, VerificationLimits.error_message(reason))
 
     %{changeset | action: :insert}

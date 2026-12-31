@@ -12,6 +12,9 @@ defmodule Explorer.SmartContract.VerificationQueue do
   alias Explorer.SmartContract.VerificationLimits
   alias Que.Persistence
 
+  # The private data of `conn` read by `Phoenix.Router.Helpers` and the generated helpers
+  @route_helpers_keys [:phoenix_endpoint, :phoenix_router, :phoenix_router_url, :phoenix_static_url]
+
   # The number of retries takes up to a few seconds, see `:global.set_lock/3`.
   @lock_retries 5
 
@@ -60,9 +63,10 @@ defmodule Explorer.SmartContract.VerificationQueue do
   end
 
   # Removes the references to the request data which is not a part of the job, otherwise it
-  # stays in memory uncounted: the parameters in `conn`, except for the one selecting the old
-  # UI form, and the whole JSON body, which the decoded strings are parts of.
-  defp detach_from_request(%Plug.Conn{params: params} = conn) do
+  # stays in memory uncounted: `conn`, and the whole JSON body, which the decoded strings are
+  # parts of. Only the data needed to render an old UI form with the result is kept in `conn`:
+  # the parameter selecting the form and the data used by the route helpers.
+  defp detach_from_request(%Plug.Conn{params: params, private: private, script_name: script_name}) do
     # a longer value can't be a known verification type, and it wouldn't be counted
     kept_params =
       case params do
@@ -73,7 +77,11 @@ defmodule Explorer.SmartContract.VerificationQueue do
           %{}
       end
 
-    %{conn | params: kept_params, body_params: %{}}
+    %Plug.Conn{
+      params: kept_params,
+      private: private |> Map.filter(&route_helpers_data?/1) |> detach_from_request(),
+      script_name: detach_from_request(script_name)
+    }
   end
 
   defp detach_from_request(term) when is_binary(term) do
@@ -90,6 +98,11 @@ defmodule Explorer.SmartContract.VerificationQueue do
     do: Map.new(term, fn {key, value} -> {detach_from_request(key), detach_from_request(value)} end)
 
   defp detach_from_request(term), do: term
+
+  defp route_helpers_data?({key, _value}) when key in @route_helpers_keys, do: true
+  # the paths the routers are mounted on, stored by the router module
+  defp route_helpers_data?({_router, {script_name, forwards}}) when is_list(script_name) and is_map(forwards), do: true
+  defp route_helpers_data?(_), do: false
 
   @doc """
   Returns the number and the total size of the unfinished jobs stored on the current node.

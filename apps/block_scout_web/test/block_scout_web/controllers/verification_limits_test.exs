@@ -124,6 +124,8 @@ defmodule BlockScoutWeb.VerificationLimitsTest do
                        5_000
 
         assert {params["verification_type"], form =~ @source_too_large} == {params["verification_type"], true}
+        # the too large source code is not sent back
+        assert {params["verification_type"], form =~ large_source} == {params["verification_type"], false}
       end
     end
   end
@@ -155,6 +157,42 @@ defmodule BlockScoutWeb.VerificationLimitsTest do
 
     assert %{"status" => "0", "message" => "Smart-contract ABI is too large" <> _} =
              conn |> post("/api", params) |> json_response(200)
+  end
+
+  test "the old UI form rendered by a queued job has the same links as the one rendered by a request", %{
+    conn: conn,
+    address: address,
+    large_source: large_source
+  } do
+    address_hash = to_string(address.hash)
+    BlockScoutWeb.Endpoint.subscribe("addresses_old:#{address_hash}")
+
+    [rejected_form, queued_form] =
+      for source <- [large_source, ""] do
+        params = %{
+          "smart_contract" => %{"address_hash" => address_hash, "name" => "Test", "contract_source_code" => source},
+          "external_libraries" => %{}
+        }
+
+        capture_log(fn ->
+          assert conn |> post("/verify_smart_contract/contract_verifications", params) |> response(204)
+
+          assert_receive %Phoenix.Socket.Broadcast{event: "verification_result", payload: %{result: {:error, form}}},
+                         5_000
+
+          send(self(), {:form, form})
+        end)
+
+        assert_received {:form, form}
+        form
+      end
+
+    assert rejected_form =~ @source_too_large
+    refute queued_form =~ @source_too_large
+
+    links = fn form -> ~r/(?:action|href|src)="[^"]*"/ |> Regex.scan(form) |> List.flatten() end
+    assert [_ | _] = links.(rejected_form)
+    assert links.(queued_form) == links.(rejected_form)
   end
 
   test "requests are rejected when the queue is full", %{conn: conn, address: address} do

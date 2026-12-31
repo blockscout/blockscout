@@ -95,6 +95,7 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
 
     assert %Ecto.Changeset{errors: [files: _], changes: %{name: "Test"} = changes} = changeset
     refute Map.has_key?(changes, :contract_source_code)
+    refute Map.has_key?(changeset.params, "contract_source_code")
   end
 
   describe "create_or_update_smart_contract/3" do
@@ -144,15 +145,38 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
       assert :binary.referenced_byte_size(body["source"]) > 10_000
 
       params = %{"verification_type" => "vyper", "junk" => junk}
-      conn = %Plug.Conn{params: params, body_params: params, request_path: "/path"}
+
+      route_helpers_data = %{
+        :phoenix_endpoint => Endpoint,
+        :phoenix_router => Router,
+        Router => {[], %{Api => ["api"]}}
+      }
+
+      conn = %Plug.Conn{
+        params: params,
+        body_params: params,
+        query_params: params,
+        query_string: junk,
+        request_path: junk,
+        path_info: [junk],
+        req_headers: [{"x-junk", junk}],
+        cookies: params,
+        assigns: %{junk: junk},
+        adapter: {Plug.MissingAdapter, junk},
+        private: Map.put(route_helpers_data, :plug_session, params),
+        script_name: ["network"]
+      }
 
       assert VerificationQueue.add(TestWorker, {%{"source" => body["source"]}, conn}) == :ok
 
       assert [%Job{arguments: {%{"source" => ^source} = job_params, job_conn}}] = Persistence.all(TestWorker)
       assert :binary.referenced_byte_size(job_params["source"]) == byte_size(source)
-      assert %Plug.Conn{params: %{"verification_type" => "vyper"} = conn_params, request_path: "/path"} = job_conn
-      assert map_size(conn_params) == 1
-      assert job_conn.body_params == %{}
+
+      assert job_conn == %Plug.Conn{
+               params: %{"verification_type" => "vyper"},
+               private: route_helpers_data,
+               script_name: ["network"]
+             }
 
       conn = %Plug.Conn{params: %{"verification_type" => junk}}
       assert VerificationQueue.add(TestWorker, {conn}) == :ok
