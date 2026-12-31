@@ -6,6 +6,7 @@ defmodule Explorer.RepoTest do
 
   alias Ecto.Changeset
   alias Explorer.Chain.InternalTransaction
+  alias Explorer.Chain.InternalTransaction.DeleteQueue
 
   @moduletag :capture_log
 
@@ -48,5 +49,50 @@ defmodule Explorer.RepoTest do
       assert log =~
                "Exception:\n\n** (Postgrex.Error) ERROR 21000 (cardinality_violation) ON CONFLICT DO UPDATE command cannot affect row a second time\n"
     end
+
+    test "inserts all chunks" do
+      assert {501, nil} = Repo.safe_insert_all(DeleteQueue, delete_queue_params(1..501), [])
+      assert Repo.aggregate(DeleteQueue, :count) == 501
+    end
+
+    test "returns the rows of all chunks" do
+      assert {501, inserted} =
+               Repo.safe_insert_all(DeleteQueue, delete_queue_params(1..501), returning: true, timeout: :infinity)
+
+      assert Enum.map(inserted, & &1.block_number) == Enum.to_list(1..501)
+    end
+
+    test "stores nothing when a later chunk fails" do
+      params = Enum.concat(delete_queue_params(1..500), delete_queue_params([1]))
+
+      assert_raise Postgrex.Error, fn -> Repo.safe_insert_all(DeleteQueue, params, []) end
+
+      assert Repo.aggregate(DeleteQueue, :count) == 0
+    end
+
+    test "leaves the transaction of the caller usable when an exception is raised before reaching the database" do
+      params = Enum.concat(delete_queue_params(1..500), delete_queue_params(["invalid"]))
+
+      assert {:ok, :rescued} =
+               Repo.transaction(fn ->
+                 assert_raise Ecto.ChangeError, fn -> Repo.safe_insert_all(DeleteQueue, params, []) end
+                 :rescued
+               end)
+    end
+  end
+
+  describe "run_atomically/3" do
+    test "opens a transaction only for several statements" do
+      refute Repo.run_atomically(0, &Repo.in_transaction?/0)
+      refute Repo.run_atomically(1, &Repo.in_transaction?/0)
+      assert Repo.run_atomically(2, &Repo.in_transaction?/0)
+      assert Repo.run_atomically(2, &Repo.in_transaction?/0, timeout: :infinity)
+    end
+  end
+
+  defp delete_queue_params(block_numbers) do
+    now = DateTime.utc_now()
+
+    Enum.map(block_numbers, &%{block_number: &1, inserted_at: now, updated_at: now})
   end
 end

@@ -5,7 +5,14 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearchTest do
   import Mox
 
   alias Explorer.Chain.Cache.ChainId
-  alias Explorer.Chain.MultichainSearchDb.{BalancesExportQueue, MainExportQueue, TokenInfoExportQueue}
+
+  alias Explorer.Chain.MultichainSearchDb.{
+    BalancesExportQueue,
+    CountersExportQueue,
+    MainExportQueue,
+    TokenInfoExportQueue
+  }
+
   alias Explorer.Chain.{Hash, Token, Wei}
   alias Explorer.MicroserviceInterfaces.MultichainSearch
   alias Explorer.{Repo, TestHelper}
@@ -1128,6 +1135,96 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearchTest do
     end
   end
 
+  describe "send_token_info_to_queue/2 with several chunks" do
+    setup do
+      set_multichain_env(token_info_chunk_size: 1)
+    end
+
+    test "queues nothing when one of the chunks fails" do
+      entries = %{
+        Base.decode16!("000102030405060708090a0b0c0d0e0f10111213", case: :mixed) => %{total_supply: "123"},
+        Base.decode16!("000102030405060708090a0b0c0d0e0f10111214", case: :mixed) => "invalid"
+      }
+
+      assert_raise Ecto.ChangeError, fn -> MultichainSearch.send_token_info_to_queue(entries, :total_supply) end
+
+      assert Repo.aggregate(TokenInfoExportQueue, :count) == 0
+    end
+  end
+
+  describe "send_counters_to_queue/2" do
+    setup do
+      set_multichain_env(counters_chunk_size: 1)
+    end
+
+    test "queues the counters of all chunks" do
+      entries = %{
+        ~U[2025-01-01 00:00:00.000000Z] => %{daily_transactions_number: "1"},
+        ~U[2025-01-02 00:00:00.000000Z] => %{daily_transactions_number: "2"}
+      }
+
+      assert MultichainSearch.send_counters_to_queue(entries, :global) == :ok
+      assert Repo.aggregate(CountersExportQueue, :count) == 2
+    end
+
+    test "queues nothing when one of the chunks fails" do
+      entries = %{
+        ~U[2025-01-01 00:00:00.000000Z] => %{daily_transactions_number: "1"},
+        ~U[2025-01-02 00:00:00.000000Z] => "invalid"
+      }
+
+      assert_raise Ecto.ChangeError, fn -> MultichainSearch.send_counters_to_queue(entries, :global) end
+
+      assert Repo.aggregate(CountersExportQueue, :count) == 0
+    end
+  end
+
+  describe "send_data_to_queue/1" do
+    setup do
+      TestHelper.get_chain_id_mock()
+      Supervisor.terminate_child(Explorer.Supervisor, ChainId.child_id())
+      Supervisor.restart_child(Explorer.Supervisor, ChainId.child_id())
+
+      set_multichain_env(addresses_chunk_size: 1)
+    end
+
+    test "queues the data of all chunks" do
+      addresses = insert_list(3, :address)
+
+      assert MultichainSearch.send_data_to_queue(%{
+               addresses: addresses,
+               blocks: [insert(:block, miner: hd(addresses))],
+               transactions: [],
+               address_coin_balances:
+                 Enum.map(addresses, &%{address_hash: &1.hash, value: %Wei{value: Decimal.new(1)}}),
+               address_current_token_balances: []
+             }) == :ok
+
+      assert Repo.aggregate(MainExportQueue, :count) == 4
+      assert Repo.aggregate(BalancesExportQueue, :count) == 3
+    end
+
+    test "queues nothing when one of the balances can't be stored" do
+      [first, second] = addresses = insert_list(2, :address)
+
+      assert_raise Ecto.ChangeError, fn ->
+        MultichainSearch.send_data_to_queue(%{
+          addresses: addresses,
+          blocks: [],
+          transactions: [],
+          address_coin_balances: [
+            %{address_hash: first.hash, value: %Wei{value: Decimal.new(1)}},
+            %{address_hash: second.hash, value: "invalid"}
+          ],
+          address_current_token_balances: []
+        })
+      end
+
+      assert Repo.aggregate(MainExportQueue, :count) == 0
+      assert Repo.aggregate(BalancesExportQueue, :count) == 0
+    end
+  end
+
   describe "extract_batch_import_params_into_chunks/1" do
     setup do
       TestHelper.get_chain_id_mock()
@@ -1487,6 +1584,18 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearchTest do
   end
 
   # Chunks are sent concurrently, so the response is chosen by the size of the chunk, not by the order of requests.
+  defp set_multichain_env(options) do
+    initial = Application.get_env(:explorer, MultichainSearch)
+
+    Application.put_env(
+      :explorer,
+      MultichainSearch,
+      Keyword.merge(initial || [], [service_url: "http://localhost:1234", api_key: "12345"] ++ options)
+    )
+
+    on_exit(fn -> Application.put_env(:explorer, MultichainSearch, initial) end)
+  end
+
   defp expect_import_with_failed_chunk(items_key, failed_chunk_size) do
     Tesla.Test.expect_tesla_call(
       times: 2,

@@ -9,6 +9,9 @@ defmodule Explorer.Repo do
   alias Explorer.Repo.ConfigHelper
   alias Explorer.Utility.AddressIdToAddressHash.Cache, as: AddressIdToAddressHashCache
 
+  # Default timeout of `DBConnection`
+  @default_timeout :timer.seconds(15)
+
   @doc """
   Dynamically loads the repository url from the
   DATABASE_URL environment variable.
@@ -36,16 +39,64 @@ defmodule Explorer.Repo do
   end
 
   @doc """
+  Runs `fun`, which executes `statements_count` statements, so that either all of
+  them take effect or none.
+
+  A transaction is opened only when it is needed: a single statement is atomic on
+  its own, and a caller that is already in a transaction keeps control over it. In
+  particular, such a caller can still rescue an exception raised by `fun` before the
+  database is reached, which a nested transaction would turn into a rollback of the
+  outer one.
+
+  ## Parameters
+  - `statements_count`: The number of statements `fun` executes.
+  - `fun`: The function to run.
+  - `opts`: Accepts `:timeout`, the timeout of one statement. The timeout of a
+    transaction covers all its statements, so it is multiplied by `statements_count`.
+    Defaults to the timeout configured for the repo.
+
+  ## Returns
+  - The result of `fun`. An exception raised by `fun` rolls everything back and reaches the caller.
+  """
+  @spec run_atomically(non_neg_integer(), (-> result), Keyword.t()) :: result when result: any()
+  def run_atomically(statements_count, fun, opts \\ []) when is_function(fun, 0) do
+    if statements_count <= 1 or in_transaction?() do
+      fun.()
+    else
+      {:ok, result} = transaction(fun, timeout: transaction_timeout(statements_count, opts))
+
+      result
+    end
+  end
+
+  defp transaction_timeout(statements_count, opts) do
+    repo_timeout = :explorer |> Application.get_env(__MODULE__, []) |> Keyword.get(:timeout, @default_timeout)
+
+    case Keyword.get(opts, :timeout, repo_timeout) do
+      :infinity -> :infinity
+      timeout -> timeout * statements_count
+    end
+  end
+
+  @doc """
   Chunks elements into multiple `insert_all`'s to avoid DB driver param limits.
 
-  *Note:* Should always be run within a transaction as multiple inserts may occur.
+  The chunks are inserted atomically: if one of them fails, none is stored, see
+  `run_atomically/3`. The locks taken by a chunk are therefore held until the last one
+  is inserted, so `elements` should be sorted in the lock order of the table.
   """
   def safe_insert_all(kind, elements, opts) do
+    chunks = Enum.chunk_every(elements, 500)
+
+    chunks
+    |> length()
+    |> run_atomically(fn -> insert_chunks(kind, chunks, opts) end, Keyword.take(opts, [:timeout]))
+  end
+
+  defp insert_chunks(kind, chunks, opts) do
     returning = opts[:returning]
 
-    elements
-    |> Enum.chunk_every(500)
-    |> Enum.reduce({0, []}, fn chunk, {total_count, acc} ->
+    Enum.reduce(chunks, {0, []}, fn chunk, {total_count, acc} ->
       {count, inserted} =
         try do
           insert_all(kind, chunk, opts)

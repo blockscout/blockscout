@@ -352,20 +352,14 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
 
     {prepared_main_data, prepared_balances_data} = prepare_export_data_for_queue(data_to_retry)
 
-    insert_all_in_chunks(
-      MainExportQueue,
-      Helper.add_timestamps(prepared_main_data),
-      on_conflict: MainExportQueue.default_on_conflict(),
-      conflict_target: [:hash, :hash_type]
-    )
-
-    insert_all_in_chunks(
-      BalancesExportQueue,
-      Helper.add_timestamps(prepared_balances_data),
-      on_conflict: BalancesExportQueue.default_on_conflict(),
-      conflict_target:
-        {:unsafe_fragment, ~s<(address_hash, token_contract_address_hash_or_native, COALESCE(token_id, -1))>}
-    )
+    insert_all_in_chunks([
+      {MainExportQueue, prepared_main_data,
+       on_conflict: MainExportQueue.default_on_conflict(), conflict_target: [:hash, :hash_type]},
+      {BalancesExportQueue, prepared_balances_data,
+       on_conflict: BalancesExportQueue.default_on_conflict(),
+       conflict_target:
+         {:unsafe_fragment, ~s<(address_hash, token_contract_address_hash_or_native, COALESCE(token_id, -1))>}}
+    ])
   end
 
   defp on_error(_), do: :ignore
@@ -388,6 +382,8 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
     prepared_token_info_data =
       data_to_retry.tokens
       |> Enum.map(&token_info_http_item_to_queue_item(&1))
+      # Keep the lock order of `send_token_info_to_queue/2`
+      |> Enum.sort_by(&{&1.address_hash, &1.data_type})
       |> Helper.add_timestamps()
 
     Repo.insert_all(
@@ -556,7 +552,8 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
 
   Accepts a map containing lists of addresses, blocks, transactions, and address current token balances.
   If all lists are empty, returns `:ignore`. Otherwise, if the export functionality is enabled,
-  the data is split into chunks, prepared, and inserted into the `MainExportQueue` and `BalancesExportQueue` tables.
+  the data is split into chunks, prepared, and inserted into the `MainExportQueue` and `BalancesExportQueue` tables
+  atomically: either all the data is queued or none of it.
   If the export functionality is disabled, returns `:ignore`.
 
   ## Parameters
@@ -582,36 +579,53 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
 
   def send_data_to_queue(data) do
     if enabled?() do
-      data
-      |> extract_batch_import_params_into_chunks()
-      |> Enum.each(fn data_chunk ->
-        {prepared_main_data, prepared_balances_data} = prepare_export_data_for_queue(data_chunk)
+      {main_data_chunks, balances_data_chunks} =
+        data
+        |> extract_batch_import_params_into_chunks()
+        |> Enum.map(&prepare_export_data_for_queue/1)
+        |> Enum.unzip()
 
-        insert_all_in_chunks(MainExportQueue, Helper.add_timestamps(prepared_main_data), on_conflict: :nothing)
-
-        insert_all_in_chunks(BalancesExportQueue, Helper.add_timestamps(prepared_balances_data),
-          on_conflict: {:replace, [:value, :updated_at]},
-          conflict_target:
-            {:unsafe_fragment,
-             ~s<(address_hash, token_contract_address_hash_or_native, COALESCE(token_id, -1::integer::numeric))>}
-        )
-      end)
-
-      :ok
+      # The rows of all chunks are written in one transaction, so they are sorted as a
+      # whole: the order within each chunk alone would not prevent deadlocks between
+      # concurrent calls.
+      insert_all_in_chunks([
+        {MainExportQueue, main_data_chunks |> Enum.concat() |> sort_and_dedup_main_queue(), on_conflict: :nothing},
+        {BalancesExportQueue, balances_data_chunks |> Enum.concat() |> sort_and_dedup_balances_queue(),
+         on_conflict: {:replace, [:value, :updated_at]},
+         conflict_target:
+           {:unsafe_fragment,
+            ~s<(address_hash, token_contract_address_hash_or_native, COALESCE(token_id, -1::integer::numeric))>}}
+      ])
     else
       :ignore
     end
   end
 
-  # Inserts already-timestamped export-queue rows in sub-batches bounded by
+  # Adds timestamps to export-queue rows and inserts them in sub-batches bounded by
   # `@export_queue_insert_chunk_size`, so a large list never exceeds the Postgres
   # bind-parameter limit in a single `insert_all`. `opts` (e.g. `:on_conflict`,
   # `:conflict_target`) are passed through unchanged to each `Repo.insert_all/3` call.
-  @spec insert_all_in_chunks(module(), [map()], keyword()) :: :ok
-  defp insert_all_in_chunks(queue_schema, entries, opts) do
-    entries
-    |> Enum.chunk_every(@export_queue_insert_chunk_size)
-    |> Enum.each(&Repo.insert_all(queue_schema, &1, opts))
+  # The sub-batches of all given queues are inserted atomically.
+  @spec insert_all_in_chunks([{module(), [map()], keyword()}]) :: :ok
+  defp insert_all_in_chunks(inserts) do
+    inserts
+    |> Enum.flat_map(fn {queue_schema, entries, opts} ->
+      entries
+      |> Helper.add_timestamps()
+      |> Enum.chunk_every(@export_queue_insert_chunk_size)
+      |> Enum.map(&{queue_schema, &1, opts})
+    end)
+    |> insert_chunks()
+  end
+
+  # Inserts chunks of export-queue rows atomically, one `insert_all` per chunk.
+  @spec insert_chunks([{module(), [map()], keyword()}]) :: :ok
+  defp insert_chunks(chunks) do
+    chunks
+    |> length()
+    |> Repo.run_atomically(fn ->
+      Enum.each(chunks, fn {queue_schema, chunk, opts} -> Repo.insert_all(queue_schema, chunk, opts) end)
+    end)
   end
 
   @doc """
@@ -849,16 +863,11 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
     if enabled?() do
       entries
       |> extract_token_info_entries_into_chunks(entries_type)
-      |> Enum.each(fn chunk ->
-        Repo.insert_all(
-          TokenInfoExportQueue,
-          Helper.add_timestamps(chunk),
-          on_conflict: {:replace, [:data, :updated_at]},
-          conflict_target: [:address_hash, :data_type]
-        )
-      end)
-
-      :ok
+      |> Enum.map(
+        &{TokenInfoExportQueue, Helper.add_timestamps(&1),
+         on_conflict: {:replace, [:data, :updated_at]}, conflict_target: [:address_hash, :data_type]}
+      )
+      |> insert_chunks()
     else
       :ignore
     end
@@ -877,6 +886,8 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
         data: data
       }
     end)
+    # All chunks are written in one transaction, so keep a stable lock order across them
+    |> Enum.sort_by(& &1.address_hash)
     |> Enum.chunk_every(token_info_chunk_size())
   end
 
@@ -903,16 +914,11 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
     if enabled?() do
       entries
       |> extract_counter_entries_into_chunks(entries_type)
-      |> Enum.each(fn chunk ->
-        Repo.insert_all(
-          CountersExportQueue,
-          Helper.add_timestamps(chunk),
-          on_conflict: {:replace, [:data, :updated_at]},
-          conflict_target: [:timestamp, :counter_type]
-        )
-      end)
-
-      :ok
+      |> Enum.map(
+        &{CountersExportQueue, Helper.add_timestamps(&1),
+         on_conflict: {:replace, [:data, :updated_at]}, conflict_target: [:timestamp, :counter_type]}
+      )
+      |> insert_chunks()
     else
       :ignore
     end
@@ -937,6 +943,8 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
         data: data
       }
     end)
+    # All chunks are written in one transaction, so keep a stable lock order across them
+    |> Enum.sort_by(& &1.timestamp, DateTime)
     |> Enum.chunk_every(counters_chunk_size())
   end
 
@@ -985,12 +993,7 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
         }
       end)
 
-    # `ON CONFLICT DO UPDATE` fails with a cardinality violation if one `insert_all`
-    # statement carries two rows with the same conflict key, so dedupe on it here.
-    main_queue =
-      (hashes_to_queue ++ addresses_to_queue)
-      |> Enum.sort_by(&{&1.hash, &1.hash_type})
-      |> Enum.uniq_by(&{&1.hash, &1.hash_type})
+    main_queue = sort_and_dedup_main_queue(hashes_to_queue ++ addresses_to_queue)
 
     balances_queue = compose_balances_queue(address_coin_balances, address_token_balances)
 
@@ -1035,10 +1038,22 @@ defmodule Explorer.MicroserviceInterfaces.MultichainSearch do
         }
       end)
 
-    # Conflict target of the balances queue is
-    # `(address_hash, token_contract_address_hash_or_native, COALESCE(token_id, -1))`;
-    # duplicates within one `insert_all` would raise a cardinality violation.
-    (coin_balances_queue ++ token_balances_queue)
+    sort_and_dedup_balances_queue(coin_balances_queue ++ token_balances_queue)
+  end
+
+  # `ON CONFLICT DO UPDATE` fails with a cardinality violation if one `insert_all`
+  # statement carries two rows with the same conflict key, so dedupe on it here.
+  defp sort_and_dedup_main_queue(main_queue) do
+    main_queue
+    |> Enum.sort_by(&{&1.hash, &1.hash_type})
+    |> Enum.uniq_by(&{&1.hash, &1.hash_type})
+  end
+
+  # Conflict target of the balances queue is
+  # `(address_hash, token_contract_address_hash_or_native, COALESCE(token_id, -1))`;
+  # duplicates within one `insert_all` would raise a cardinality violation.
+  defp sort_and_dedup_balances_queue(balances_queue) do
+    balances_queue
     |> Enum.sort_by(&{&1.address_hash, &1.token_contract_address_hash_or_native, &1[:token_id]})
     |> Enum.uniq_by(&{&1.address_hash, &1.token_contract_address_hash_or_native, &1[:token_id]})
   end
