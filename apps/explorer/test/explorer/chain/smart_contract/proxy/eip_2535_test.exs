@@ -129,7 +129,7 @@ defmodule Explorer.Chain.SmartContract.Proxy.EIP2535Test do
       Application.put_env(
         :explorer,
         :proxy,
-        Keyword.merge(initial_proxy_config,
+        Keyword.merge(initial_proxy_config || [],
           fallback_cached_implementation_data_ttl: :timer.seconds(20),
           implementation_data_fetching_timeout: :timer.seconds(20)
         )
