@@ -137,8 +137,15 @@ defmodule Explorer.SmartContract.Solidity.PublishHelper do
 
   def prepare_verification_error(msg, address_hash_string, conn, api_v2? \\ false)
 
-  def prepare_verification_error(msg, address_hash_string, conn, false),
-    do: prepare_old_ui_verification_error(msg, :files, address_hash_string, conn)
+  def prepare_verification_error(msg, address_hash_string, conn, false) do
+    # The forms can be rendered only with a changeset aware of the field types
+    changeset =
+      %SmartContract{address_hash: address_hash_string}
+      |> Changeset.change()
+      |> Changeset.add_error(:files, msg)
+
+    [{:contract_verification_result, {address_hash_string, {:error, %{changeset | action: :insert}}, conn}}]
+  end
 
   def prepare_verification_error(msg, address_hash_string, _conn, true) do
     changeset =
@@ -149,28 +156,26 @@ defmodule Explorer.SmartContract.Solidity.PublishHelper do
     ]
   end
 
-  defp prepare_old_ui_verification_error(msg, field, address_hash_string, conn) do
-    # The forms can be rendered only with a changeset aware of the field types
-    changeset =
-      %SmartContract{address_hash: address_hash_string}
-      |> Changeset.change()
-      |> Changeset.add_error(field, msg)
-
-    [{:contract_verification_result, {address_hash_string, {:error, %{changeset | action: :insert}}, conn}}]
-  end
-
   @doc """
   Reports to the old UI that the verification request exceeds the limits.
   """
   @spec broadcast_limits_error(VerificationLimits.reason(), String.t() | nil, Plug.Conn.t()) :: any()
   def broadcast_limits_error(reason, address_hash_string, conn) do
     # The forms without files show the errors of the source code field only
-    field = if conn.params["verification_type"] in @file_verification_types, do: :files, else: :contract_source_code
+    with_files? = conn.params["verification_type"] in @file_verification_types
 
-    reason
-    |> VerificationLimits.error_message()
-    |> prepare_old_ui_verification_error(field, address_hash_string, conn)
-    |> EventsPublisher.broadcast(:on_demand)
+    form_params =
+      case conn.params do
+        %{"smart_contract" => %{} = smart_contract} -> smart_contract
+        _ -> %{}
+      end
+
+    changeset = SmartContract.limit_exceeded_changeset(address_hash_string, form_params, reason, with_files?)
+
+    EventsPublisher.broadcast(
+      [{:contract_verification_result, {address_hash_string, {:error, changeset}, conn}}],
+      :on_demand
+    )
   end
 
   def check_and_verify(address_hash_string, options \\ []) do

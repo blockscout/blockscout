@@ -153,6 +153,9 @@ defmodule Explorer.Chain.SmartContract do
                                   ~w()a
                               end)
 
+  # The attributes which can be entered in the verification forms
+  @form_attrs ~w(name contract_source_code compiler_version evm_version optimization optimization_runs constructor_arguments autodetect_constructor_args language)a
+
   @chain_type_attrs_for_validation ~w(contract_source_code name)a
 
   @create_zksync_abi [
@@ -948,7 +951,7 @@ defmodule Explorer.Chain.SmartContract do
         do_create_or_update_smart_contract(address_hash, attrs, verification_with_files?)
 
       {:error, reason} ->
-        {:error, limit_exceeded_changeset(address_hash, reason, verification_with_files?)}
+        {:error, limit_exceeded_changeset(address_hash, attrs, reason, verification_with_files?)}
     end
   end
 
@@ -976,12 +979,33 @@ defmodule Explorer.Chain.SmartContract do
     result
   end
 
-  defp limit_exceeded_changeset(address_hash, reason, verification_with_files?) do
+  @doc """
+  Builds the changeset reporting that a verification request exceeds the limits.
+
+  The submitted values are kept, so the verification form rendered with the changeset is
+  not cleared. The only exception is a too large source code, which is not sent back.
+
+  ## Parameters
+  - `address_hash`: The hash of the address of the smart contract.
+  - `attrs`: The attributes of the contract or the parameters of the verification form.
+  - `reason`: The exceeded limit.
+  - `verification_with_files?`: Whether the source code was submitted as files.
+
+  ## Returns
+  - The changeset with the error.
+  """
+  @spec limit_exceeded_changeset(Hash.t() | binary() | nil, map(), VerificationLimits.reason(), boolean()) ::
+          Changeset.t()
+  def limit_exceeded_changeset(address_hash, attrs, reason, verification_with_files?) do
     field = if verification_with_files?, do: :files, else: :contract_source_code
+    attrs_to_cast = @form_attrs ++ @chain_type_optional_attrs
+
+    attrs_to_cast =
+      if reason == :source_too_large, do: attrs_to_cast -- [:contract_source_code], else: attrs_to_cast
 
     changeset =
       %__MODULE__{address_hash: address_hash}
-      |> Changeset.change()
+      |> cast(attrs, attrs_to_cast)
       |> Changeset.add_error(field, VerificationLimits.error_message(reason))
 
     %{changeset | action: :insert}

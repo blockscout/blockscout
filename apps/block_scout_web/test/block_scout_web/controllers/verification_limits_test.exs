@@ -167,6 +167,30 @@ defmodule BlockScoutWeb.VerificationLimitsTest do
       assert conn
              |> post("/api/v2/smart-contracts/#{address.hash}/verification/via/flattened-code", params)
              |> json_response(503) == %{"message" => @queue_full}
+
+      address_hash = to_string(address.hash)
+      BlockScoutWeb.Endpoint.subscribe("addresses_old:#{address_hash}")
+
+      contract = %{
+        "address_hash" => address_hash,
+        "name" => "TestName",
+        "optimization" => "true",
+        "optimization_runs" => "345",
+        "contract_source_code" => "contract SubmittedSource {}"
+      }
+
+      for {params, kept_values} <- [
+            {%{"external_libraries" => %{}}, ["TestName", "345", "contract SubmittedSource {}"]},
+            {%{"verification_type" => "vyper"}, ["TestName", "contract SubmittedSource {}"]}
+          ] do
+        params = Map.put(params, "smart_contract", contract)
+        assert conn |> post("/verify_smart_contract/contract_verifications", params) |> response(204)
+
+        assert_receive %Phoenix.Socket.Broadcast{event: "verification_result", payload: %{result: {:error, form}}},
+                       5_000
+
+        for value <- [@queue_full | kept_values], do: assert(form =~ value)
+      end
     end)
   end
 

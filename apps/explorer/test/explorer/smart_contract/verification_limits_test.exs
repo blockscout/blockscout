@@ -15,10 +15,24 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
     def perform(_args), do: :ok
   end
 
-  defmodule SlowWorker do
+  # Its jobs are inserted to the storage directly, so they are never started
+  defmodule IdleWorker do
     use Que.Worker
 
-    def perform(_args), do: Process.sleep(1_000)
+    def perform(_args), do: :ok
+  end
+
+  defmodule BlockedWorker do
+    use Que.Worker
+
+    # A job is unfinished until the given process exits
+    def perform({_source, blocker}) do
+      ref = Process.monitor(blocker)
+
+      receive do
+        {:DOWN, ^ref, _, _, _} -> :ok
+      end
+    end
   end
 
   setup do
@@ -59,6 +73,30 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
     assert VerificationLimits.check_files([upload, upload]) == {:error, :source_too_large}
   end
 
+  test "limit_exceeded_changeset/4 keeps the submitted values, except for a too large source code" do
+    params = %{
+      "name" => "Test",
+      "compiler_version" => "v0.8.28",
+      "evm_version" => "cancun",
+      "optimization" => "true",
+      "optimization_runs" => "300",
+      "autodetect_constructor_args" => "false",
+      "contract_source_code" => "contract Test {}"
+    }
+
+    changeset = SmartContract.limit_exceeded_changeset("0x01", params, :queue_full, false)
+
+    assert %Ecto.Changeset{action: :insert, errors: [contract_source_code: {"Too many" <> _, _}]} = changeset
+    assert %{name: "Test", evm_version: "cancun", optimization: true} = changeset.changes
+    assert %{autodetect_constructor_args: false, contract_source_code: "contract Test {}"} = changeset.changes
+    assert to_string(changeset.changes.optimization_runs) == "300"
+
+    changeset = SmartContract.limit_exceeded_changeset("0x01", params, :source_too_large, true)
+
+    assert %Ecto.Changeset{errors: [files: _], changes: %{name: "Test"} = changes} = changeset
+    refute Map.has_key?(changes, :contract_source_code)
+  end
+
   describe "create_or_update_smart_contract/3" do
     test "stores a contract within the limits" do
       assert {:ok, %SmartContract{}} = create_contract(%{})
@@ -82,7 +120,12 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
   describe "VerificationQueue.add/2" do
     setup do
       delete_jobs = fn ->
-        [TestWorker, SlowWorker] |> Enum.flat_map(&Persistence.all/1) |> Enum.each(&Persistence.destroy(&1.id))
+        # a running job would be stored again when it finishes
+        Enum.each([TestWorker, BlockedWorker], &wait_until_finished/1)
+
+        [TestWorker, IdleWorker, BlockedWorker]
+        |> Enum.flat_map(&Persistence.all/1)
+        |> Enum.each(&Persistence.destroy(&1.id))
       end
 
       delete_jobs.()
@@ -122,15 +165,19 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
 
     test "concurrent requests don't exceed the limit" do
       source = String.duplicate("a", 100)
+      blocker = start_supervised!({Agent, fn -> nil end})
 
       capture_log(fn ->
         results =
           1..10
-          |> Enum.map(fn _ -> Task.async(fn -> VerificationQueue.add(SlowWorker, {source}) end) end)
+          |> Enum.map(fn _ -> Task.async(fn -> VerificationQueue.add(BlockedWorker, {source, blocker}) end) end)
           |> Task.await_many(30_000)
 
         assert Enum.count(results, &(&1 == :ok)) == 2
         assert Enum.count(results, &(&1 == {:error, :queue_full})) == 8
+
+        stop_supervised!(Agent)
+        wait_until_finished(BlockedWorker)
       end)
     end
 
@@ -141,7 +188,7 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
 
     test "rejects a job when the unfinished ones take up too much memory" do
       source = String.duplicate("a", 100)
-      jobs = for _ <- 1..2, do: TestWorker |> Job.new({source}) |> Persistence.insert()
+      jobs = for _ <- 1..2, do: IdleWorker |> Job.new({source}) |> Persistence.insert()
 
       assert capture_log(fn ->
                assert VerificationQueue.add(TestWorker, {source}) == {:error, :queue_full}
@@ -166,6 +213,14 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
     ContractMethod.upsert_from_abi(abi, insert(:address).hash)
 
     assert Repo.aggregate(ContractMethod, :count) == count
+  end
+
+  defp wait_until_finished(worker, retries \\ 50) do
+    if Persistence.incomplete(worker) != [] do
+      assert retries > 0, "the jobs are not finished"
+      Process.sleep(100)
+      wait_until_finished(worker, retries - 1)
+    end
   end
 
   defp put_limits(limits) do
@@ -198,8 +253,10 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
   end
 
   defp assert_rejected(attrs, message) do
-    assert {:error, %Ecto.Changeset{action: :insert, errors: [contract_source_code: {error, _}]}} =
+    assert {:error, %Ecto.Changeset{action: :insert, errors: [contract_source_code: {error, _}], changes: changes}} =
              create_contract(attrs)
+
+    assert %{name: "Test", compiler_version: "0.8.28"} = changes
 
     assert error =~ message
     assert Repo.aggregate(SmartContract, :count) == 0
