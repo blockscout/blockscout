@@ -61,6 +61,13 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
       too_large_json = JSON.encode!(%{"content" => source <> source})
       assert VerificationLimits.check_payload({"json_api", %{}, too_large_json}) == {:error, :source_too_large}
     end
+
+    test "rejects a large JSON without strings" do
+      for padded_json <- [JSON.encode!(List.duplicate(0, 150)), "{}" <> String.duplicate(" ", 300)] do
+        assert VerificationLimits.check_payload({"flattened", %{"contract_source_code" => padded_json}}) ==
+                 {:error, :source_too_large}
+      end
+    end
   end
 
   test "check_files/1 checks the total size of the files" do

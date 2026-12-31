@@ -16,12 +16,17 @@ defmodule Explorer.SmartContract.VerificationLimits do
 
   @type reason :: :source_too_large | :abi_too_large | :queue_full
 
+  # How many times a JSON can exceed the source size limit because of the escaping
+  @max_escaping_overhead 2
+
   @doc """
   Checks the size of the data submitted for verification, before it is processed.
 
   ## Parameters
   - `payload`: Any term holding the submitted data. A text exceeding the limit is measured
-    without the JSON escaping if it is a valid JSON, such as a standard JSON input.
+    without the JSON escaping if it is a valid JSON, such as a standard JSON input. Only
+    the strings of a decoded JSON are counted, so the size of the submitted data itself
+    can't exceed the limit more than twice: escaping doesn't take up more in a source code.
 
   ## Returns
   - `:ok` or `{:error, :source_too_large}`
@@ -29,11 +34,13 @@ defmodule Explorer.SmartContract.VerificationLimits do
   @spec check_payload(term()) :: :ok | {:error, :source_too_large}
   def check_payload(payload) do
     limit = limit(:max_source_size)
+    size = payload_size(payload)
 
-    if payload_size(payload) <= limit or payload |> unescape(limit) |> payload_size() <= limit do
-      :ok
-    else
-      {:error, :source_too_large}
+    cond do
+      size <= limit -> :ok
+      size > limit * @max_escaping_overhead -> {:error, :source_too_large}
+      payload |> unescape(limit) |> payload_size() <= limit -> :ok
+      true -> {:error, :source_too_large}
     end
   end
 

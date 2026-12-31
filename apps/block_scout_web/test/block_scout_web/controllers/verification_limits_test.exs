@@ -250,6 +250,8 @@ defmodule BlockScoutWeb.VerificationLimitsTest do
       Application.put_env(:block_scout_web, :recaptcha, Keyword.put(recaptcha, :is_disabled, false))
 
       assert config[:static_match]["smart-contract-verification"][:ip] == %{limit: 30, period: 60_000}
+      # a key of an account doesn't lift the limit
+      assert config[:static_match]["smart-contract-verification"][:account_api_key] == %{limit: 30, period: 60_000}
 
       :persistent_term.put(
         :rate_limit_config,
@@ -267,6 +269,12 @@ defmodule BlockScoutWeb.VerificationLimitsTest do
 
       assert %{"message" => "Too many requests" <> _} = conn |> post(v2_path, v2_params) |> json_response(429)
       assert %{"message" => "Too many requests" <> _} = conn |> post("/api", rpc_params) |> json_response(429)
+
+      # the old UI forms read the message from the JSON response
+      old_ui_params = %{"smart_contract" => %{"address_hash" => to_string(contract.address_hash)}}
+
+      assert %{"message" => "Too many requests" <> _} =
+               conn |> post("/verify_smart_contract/contract_verifications", old_ui_params) |> json_response(429)
 
       assert conn |> get("/api/v2/smart-contracts/verification/config") |> json_response(200)
       getabi_params = %{"module" => "contract", "action" => "getabi", "address" => to_string(contract.address_hash)}

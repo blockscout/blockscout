@@ -51,8 +51,13 @@ defmodule Explorer.SmartContract.VerificationQueue do
 
   defp add_under_lock(worker, args, node) do
     case :global.trans({__MODULE__, self()}, fn -> check_and_add(worker, args, node) end, [node], @lock_retries) do
-      :aborted -> {:error, :queue_full}
-      result -> result
+      :aborted ->
+        # not a full queue, but the request has to be repeated as well
+        Logger.warning("Smart-contract verification request is rejected: the lock of the queue is not released")
+        {:error, :queue_full}
+
+      result ->
+        result
     end
   end
 
