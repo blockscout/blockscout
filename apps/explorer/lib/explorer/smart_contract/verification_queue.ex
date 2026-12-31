@@ -28,7 +28,8 @@ defmodule Explorer.SmartContract.VerificationQueue do
 
   The size of the queue is checked and the job is added under a lock shared by all the
   workers storing jobs on the same node, so concurrent requests can't exceed the limit. If
-  the lock can't be taken in a few seconds, the queue is considered full.
+  the lock can't be taken in a few seconds, or the size can't be read from the node storing
+  the jobs, the queue is considered full.
 
   The rest of the request is not kept with the job, see `detach_from_request/1`.
 
@@ -114,17 +115,25 @@ defmodule Explorer.SmartContract.VerificationQueue do
     end)
   end
 
-  defp check_capacity(node, size) do
-    {jobs_count, jobs_size} = usage_on_node(node)
+  @doc false
+  # Public only to be tested with an unavailable node
+  @spec check_capacity(node(), non_neg_integer()) :: :ok | {:error, :queue_full}
+  def check_capacity(node, size) do
+    max_size = VerificationLimits.limit(:max_queue_size)
 
-    if jobs_count < @max_jobs and jobs_size + size <= VerificationLimits.limit(:max_queue_size) do
-      :ok
-    else
-      Logger.warning(
-        "Smart-contract verification request is rejected: #{jobs_count} unfinished jobs take up #{jobs_size} bytes"
-      )
+    case usage_on_node(node) do
+      {:ok, {jobs_count, jobs_size}} when jobs_count < @max_jobs and jobs_size + size <= max_size ->
+        :ok
 
-      {:error, :queue_full}
+      {:ok, {jobs_count, jobs_size}} ->
+        Logger.warning(
+          "Smart-contract verification request is rejected: #{jobs_count} unfinished jobs take up #{jobs_size} bytes"
+        )
+
+        {:error, :queue_full}
+
+      :error ->
+        {:error, :queue_full}
     end
   end
 
@@ -136,14 +145,19 @@ defmodule Explorer.SmartContract.VerificationQueue do
     end
   end
 
-  defp usage_on_node(node) when node == node(), do: usage()
+  defp usage_on_node(node) when node == node(), do: {:ok, usage()}
 
   defp usage_on_node(node) do
-    :erpc.call(node, __MODULE__, :usage, [], @remote_call_timeout)
+    {:ok, :erpc.call(node, __MODULE__, :usage, [], @remote_call_timeout)}
   rescue
-    # e.g. the other node runs the previous version, which has no such function
     error in ErlangError ->
       Logger.warning("Failed to get the size of the verification queue on #{node}: #{inspect(error)}")
-      {0, 0}
+
+      case error.original do
+        # During a rolling update the other node can run the previous version, which has no
+        # such function. The requests should not be rejected until it is updated.
+        {:exception, :undef, [{__MODULE__, :usage, [], _} | _]} -> {:ok, {0, 0}}
+        _ -> :error
+      end
   end
 end

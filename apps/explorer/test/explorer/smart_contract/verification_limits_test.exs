@@ -210,6 +210,14 @@ defmodule Explorer.SmartContract.VerificationLimitsTest do
       assert Persistence.all(TestWorker) == []
     end
 
+    test "rejects a job when the size of the queue can't be read from the node storing it" do
+      assert capture_log(fn ->
+               assert VerificationQueue.check_capacity(:"unavailable@127.0.0.1", 1) == {:error, :queue_full}
+             end) =~ "Failed to get the size of the verification queue"
+
+      assert VerificationQueue.check_capacity(node(), 1) == :ok
+    end
+
     test "rejects a job when the unfinished ones take up too much memory" do
       source = String.duplicate("a", 100)
       jobs = for _ <- 1..2, do: IdleWorker |> Job.new({source}) |> Persistence.insert()
