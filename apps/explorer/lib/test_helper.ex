@@ -272,7 +272,7 @@ defmodule Explorer.TestHelper do
          mocks |> Keyword.get(:eip1967, @zero_address_hash) |> encode_in_batch_response(id1),
          mocks |> Keyword.get(:eip1822, @zero_address_hash) |> encode_in_batch_response(id2),
          mocks |> Keyword.get(:eip1967_beacon, @zero_address_hash) |> encode_in_batch_response(id3),
-         %{id: id4, error: %{code: 3, message: "execution reverted"}},
+         mocks |> Keyword.get(:eip2535) |> encode_facet_addresses_response(id4),
          %{id: id5, error: %{code: 3, message: "execution reverted"}},
          mocks |> Keyword.get(:eip1967_oz, @zero_address_hash) |> encode_in_batch_response(id6)
        ] ++
@@ -307,6 +307,16 @@ defmodule Explorer.TestHelper do
 
   defp encode_in_batch_response(:error, id),
     do: %{id: id, error: "error"}
+
+  defp encode_facet_addresses_response(nil, id),
+    do: %{id: id, error: %{code: 3, message: "execution reverted"}}
+
+  defp encode_facet_addresses_response(address_hashes, id) do
+    words = Enum.map(address_hashes, fn %Hash{byte_count: 20, bytes: bytes} -> <<0::96, bytes::binary>> end)
+    encoded = IO.iodata_to_binary([<<32::256, Enum.count(words)::256>> | words])
+
+    %{id: id, result: "0x" <> Base.encode16(encoded, case: :lower)}
+  end
 
   defp address_hash_to_full_hash_string(%Hash{byte_count: 20, bytes: bytes}) do
     to_string(%Hash{byte_count: 32, bytes: <<0::96, bytes::binary>>})

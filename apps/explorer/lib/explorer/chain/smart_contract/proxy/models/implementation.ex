@@ -59,6 +59,9 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
   * `proxy_type` - type of the proxy.
   * `address_hashes` - array of implementation `smart_contract` address hashes. Proxy can contain multiple implementations at once.
   * `names` - array of implementation `smart_contract` names.
+  * `conflicting_proxy_types` - other proxy types detected at the same address.
+  * `conflicting_address_hashes` - arrays of implementation address hashes, one per conflicting proxy type. The shorter
+    ones are padded with `nil`s, because a multidimensional array in the DB must be rectangular.
   """
   @primary_key false
   typed_schema "proxy_implementations" do
@@ -429,9 +432,22 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
         }) :: {:ok, Ecto.Schema.t()} | {:error, Ecto.Changeset.t()}
   defp upsert_implementations(proxy_implementations) do
     %__MODULE__{}
-    |> changeset(proxy_implementations)
+    |> changeset(pad_conflicting_address_hashes(proxy_implementations))
     |> Repo.insert(on_conflict: on_conflict(), conflict_target: [:proxy_address_hash], allow_stale: true)
   end
+
+  defp pad_conflicting_address_hashes(%{conflicting_address_hashes: [_ | _] = nested_address_hashes} = params) do
+    max_length = nested_address_hashes |> Enum.map(&Enum.count/1) |> Enum.max()
+
+    padded_address_hashes =
+      Enum.map(nested_address_hashes, fn address_hashes ->
+        address_hashes ++ List.duplicate(nil, max_length - Enum.count(address_hashes))
+      end)
+
+    %{params | conflicting_address_hashes: padded_address_hashes}
+  end
+
+  defp pad_conflicting_address_hashes(params), do: params
 
   # The update deliberately runs even when the data is unchanged: a successful
   # re-probe must bump `updated_at`, otherwise cached results (including empty
@@ -776,7 +792,9 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation do
       - A list of associated addresses for the given nested IDs.
     """
     def addresses_association_for_filecoin(nested_ids) do
-      query = from(address in Address, where: address.hash in ^List.flatten(nested_ids))
+      # conflicting address hashes are padded with `nil`s
+      address_hashes = nested_ids |> List.flatten() |> Enum.reject(&is_nil/1)
+      query = from(address in Address, where: address.hash in ^address_hashes)
 
       addresses_map =
         query
