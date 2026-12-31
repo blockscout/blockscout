@@ -5,9 +5,13 @@ defmodule BlockScoutWeb.API.V1.VerifiedSmartContractController do
   alias Explorer.Chain.{Address, SmartContract}
   alias Explorer.Chain.Hash.Address, as: AddressHash
   alias Explorer.SmartContract.Solidity.Publisher
+  alias Explorer.SmartContract.VerificationLimits
+
+  plug(BlockScoutWeb.Plug.RateLimit, config_key: "smart-contract-verification")
 
   def create(conn, params) do
-    with {:ok, hash} <- validate_address_hash(params["address_hash"]),
+    with {:limits, :ok} <- {:limits, VerificationLimits.check_payload(params)},
+         {:ok, hash} <- validate_address_hash(params["address_hash"]),
          :ok <- Address.check_address_exists(hash),
          {:contract, :not_found} <- {:contract, SmartContract.check_verified_smart_contract_exists(hash)} do
       external_libraries = fetch_external_libraries(params)
@@ -20,6 +24,9 @@ defmodule BlockScoutWeb.API.V1.VerifiedSmartContractController do
           send_resp(conn, :unprocessable_entity, encode(format_changeset_errors(changeset)))
       end
     else
+      {:limits, {:error, reason}} ->
+        send_resp(conn, :request_entity_too_large, encode(%{error: VerificationLimits.error_message(reason)}))
+
       :invalid_address ->
         send_resp(conn, :unprocessable_entity, encode(%{error: "address_hash is invalid"}))
 

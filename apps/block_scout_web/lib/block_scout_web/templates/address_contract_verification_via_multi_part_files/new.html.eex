@@ -49,7 +49,7 @@
           </div>
         </div>
 
-        <div class="smart-contract-form-group optimization-runs" style="<%= if !changeset.changes.optimization, do: "display: none;"%>">
+        <div class="smart-contract-form-group optimization-runs" style="<%= if !Map.get(changeset.changes, :optimization), do: "display: none;"%>">
           <div class="smart-contract-form-group-inner-wrapper">
             <%= label f, :optimization_runs, gettext("Optimization runs") %>
             <div class="center-column">

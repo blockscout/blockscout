@@ -682,6 +682,7 @@
         "seindexed",
         "selfdestruct",
         "selfdestructed",
+        "sendingmultiple",
         "SENDGRID",
         "Sepolia",
         "SERVFAIL",

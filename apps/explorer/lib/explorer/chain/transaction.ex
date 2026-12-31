@@ -2560,7 +2560,7 @@ defmodule Explorer.Chain.Transaction do
   defp put_preloaded_abi(acc, hash, nil), do: Map.put(acc, hash, [])
 
   # `abi` is a list only when the smart contract was loaded with its ABI; the
-  # ABI-less preload (`SmartContract.association_without_abi/0`) leaves it `nil`
+  # ABI-less preload (`SmartContract.association_without_large_fields/0`) leaves it `nil`
   # and falls through to the fetch below
   defp put_preloaded_abi(acc, hash, %SmartContract{abi: abi}) when is_list(abi), do: Map.put(acc, hash, abi)
 

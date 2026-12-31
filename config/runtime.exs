@@ -798,6 +798,13 @@ config :explorer, Explorer.SmartContract.RustVerifierInterfaceBehaviour,
   eth_bytecode_db?: enabled? && type == "eth_bytecode_db",
   api_key: System.get_env("MICROSERVICE_SC_VERIFIER_API_KEY")
 
+config :explorer, Explorer.SmartContract.VerificationLimits,
+  max_source_size:
+    ConfigHelper.parse_integer_env_var("CONTRACT_VERIFICATION_MAX_SOURCE_SIZE_BYTES", 10_000_000, min: 1),
+  max_abi_entries: ConfigHelper.parse_integer_env_var("CONTRACT_VERIFICATION_MAX_ABI_ENTRIES", 2_000, min: 1),
+  max_abi_size: ConfigHelper.parse_integer_env_var("CONTRACT_VERIFICATION_MAX_ABI_SIZE_BYTES", 2_000_000, min: 1),
+  max_queue_size: ConfigHelper.parse_integer_env_var("CONTRACT_VERIFICATION_MAX_QUEUE_SIZE_BYTES", 200_000_000, min: 1)
+
 config :explorer, Explorer.SmartContract.CreationDataResolver,
   enabled: ConfigHelper.parse_bool_env_var("CONTRACT_VERIFICATION_ON_DEMAND_CREATION_DATA_ENABLED", "true"),
   max_wait: ConfigHelper.parse_time_env_var("CONTRACT_VERIFICATION_ON_DEMAND_CREATION_DATA_MAX_WAIT", "20s"),

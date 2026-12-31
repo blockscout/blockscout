@@ -93,7 +93,7 @@ defmodule Explorer.SmartContract.RustVerifierInterfaceBehaviour do
 
             Logger.debug(fn ->
               [
-                "Error while sending request to verification microservice url: #{url}, body: #{inspect(body, limit: :infinity, printable_limit: :infinity)}: ",
+                "Error while sending request to verification microservice url: #{url}, body: #{inspect(body)}: ",
                 inspect(error)
               ]
             end)

@@ -115,6 +115,19 @@
     },
     "isolate_rate_limit?": true
   },
+  "smart-contract-verification": {
+    "static_api_key": true,
+    "account_api_key": {
+      "period": "1m",
+      "limit": 30
+    },
+    "whitelisted_ip": true,
+    "ip": {
+      "period": "1m",
+      "limit": 30
+    },
+    "isolate_rate_limit?": true
+  },
   "api/health/*": {
     "ip": {
       "period": "1s",

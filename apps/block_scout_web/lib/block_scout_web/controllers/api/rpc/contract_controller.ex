@@ -16,6 +16,7 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
   alias Explorer.SmartContract.Helper, as: SmartContractHelper
   alias Explorer.SmartContract.Solidity.{Publisher, PublishHelper}
   alias Explorer.SmartContract.Solidity.PublisherWorker, as: SolidityPublisherWorker
+  alias Explorer.SmartContract.{VerificationLimits, VerificationQueue}
   alias Explorer.SmartContract.Vyper.Publisher, as: VyperPublisher
   alias Explorer.ThirdPartyIntegrations.Sourcify
   alias Indexer.Fetcher.OnDemand.ContractCode
@@ -25,6 +26,12 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
   else
     @optimization_runs 200
   end
+
+  plug(
+    BlockScoutWeb.Plug.RateLimit,
+    [config_key: "smart-contract-verification"]
+    when action in [:verify, :verify_via_sourcify, :verify_vyper_contract, :verifysourcecode]
+  )
 
   @smth_went_wrong "Something went wrong while publishing the contract"
   @verified "Smart-contract already verified."
@@ -75,6 +82,7 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
 
   def verify(conn, %{"addressHash" => address_hash} = params) do
     with {:params, {:ok, fetched_params}} <- {:params, fetch_verify_params(params)},
+         {:limits, :ok} <- {:limits, VerificationLimits.check_payload(fetched_params)},
          {:format, {:ok, casted_address_hash}} <- to_address_hash(address_hash),
          {:check_verified_status, false} <-
            {:check_verified_status, SmartContract.verified_with_full_match?(casted_address_hash)},
@@ -127,6 +135,9 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
 
       {:not_a_smart_contract, _} ->
         render(conn, :error, error: @not_a_smart_contract, data: @not_a_smart_contract)
+
+      {:limits, {:error, reason}} ->
+        render_limits_error(conn, reason)
     end
   end
 
@@ -144,12 +155,21 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
 
   defp verify_via_sourcify_with_files(conn, address_hash, files) do
     with {:ok, files_array} <- prepare_params(files),
-         {:ok, validated_files} <- validate_files(files_array) do
+         {:ok, validated_files} <- validate_files(files_array),
+         {:limits, :ok} <- {:limits, VerificationLimits.check_files(validated_files)} do
       verify_and_publish(address_hash, validated_files, conn)
     else
+      {:limits, {:error, reason}} ->
+        render_limits_error(conn, reason)
+
       {:error, error} ->
         render(conn, :error, error: error)
     end
+  end
+
+  defp render_limits_error(conn, reason) do
+    message = VerificationLimits.error_message(reason)
+    render(conn, :error, error: message, data: message)
   end
 
   defp sourcify_files(input) do
@@ -177,9 +197,9 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
             conn
             |> AccessHelper.conn_to_ip_string()
             |> ContractCode.get_or_fetch_bytecode(casted_address_hash)},
-         uid <- VerificationStatus.generate_uid(address_hash) do
-      Que.add(SolidityPublisherWorker, {"json_api", fetched_params, json_input, uid})
-
+         uid <- VerificationStatus.generate_uid(address_hash),
+         {:limits, :ok} <-
+           {:limits, VerificationQueue.add(SolidityPublisherWorker, {"json_api", fetched_params, json_input, uid})} do
       render(conn, :show, %{result: uid})
     else
       {:check_verified_status, true} ->
@@ -193,6 +213,9 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
 
       {:not_a_smart_contract, _} ->
         render(conn, :error, error: @not_a_smart_contract, data: @not_a_smart_contract)
+
+      {:limits, {:error, reason}} ->
+        render_limits_error(conn, reason)
     end
   end
 
@@ -217,9 +240,13 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
             |> AccessHelper.conn_to_ip_string()
             |> ContractCode.get_or_fetch_bytecode(casted_address_hash)},
          external_libraries <- fetch_external_libraries_for_verifysourcecode(params),
-         uid <- VerificationStatus.generate_uid(address_hash) do
-      Que.add(SolidityPublisherWorker, {"flattened_api", fetched_params, external_libraries, uid})
-
+         uid <- VerificationStatus.generate_uid(address_hash),
+         {:limits, :ok} <-
+           {:limits,
+            VerificationQueue.add(
+              SolidityPublisherWorker,
+              {"flattened_api", fetched_params, external_libraries, uid}
+            )} do
       render(conn, :show, %{result: uid})
     else
       {:check_verified_status, true} ->
@@ -233,6 +260,9 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
 
       {:not_a_smart_contract, _} ->
         render(conn, :error, error: @not_a_smart_contract, data: @not_a_smart_contract)
+
+      {:limits, {:error, reason}} ->
+        render_limits_error(conn, reason)
     end
   end
 
@@ -422,10 +452,15 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
         address = Contracts.address_hash_to_address_with_source_code(address_hash)
         render(conn, :verify, %{contract: address})
 
-      {:error, changeset} ->
-        render(conn, :error, error: changeset)
+      {:error, error} ->
+        render(conn, :error, error: publish_error_message(error))
     end
   end
+
+  defp publish_error_message(%Ecto.Changeset{errors: errors}),
+    do: Enum.map_join(errors, "; ", fn {_field, {message, _opts}} -> message end)
+
+  defp publish_error_message(error), do: error
 
   defp verify_and_publish(address_hash_string, files_array, conn) do
     case Sourcify.verify(address_hash_string, files_array, nil) do
@@ -451,6 +486,7 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
 
   def verify_vyper_contract(conn, %{"addressHash" => address_hash} = params) do
     with {:params, {:ok, fetched_params}} <- {:params, fetch_vyper_verify_params(params)},
+         {:limits, :ok} <- {:limits, VerificationLimits.check_payload(fetched_params)},
          {:format, {:ok, casted_address_hash}} <- to_address_hash(address_hash),
          {:check_verified_status, false} <-
            {:check_verified_status, SmartContract.verified_with_full_match?(casted_address_hash)},
@@ -493,6 +529,9 @@ defmodule BlockScoutWeb.API.RPC.ContractController do
 
       {:not_a_smart_contract, _} ->
         render(conn, :error, error: @not_a_smart_contract, data: @not_a_smart_contract)
+
+      {:limits, {:error, reason}} ->
+        render_limits_error(conn, reason)
     end
   end
 

@@ -26,7 +26,7 @@ defmodule Explorer.SmartContract.Vyper.Verifier do
       exception ->
         Logger.error(fn ->
           [
-            "Error while verifying smart-contract address: #{address_hash}, params: #{inspect(params, limit: :infinity, printable_limit: :infinity)}: ",
+            "Error while verifying smart-contract address: #{address_hash}, params: #{inspect(params)}: ",
             Exception.format(:error, exception, __STACKTRACE__)
           ]
         end)
@@ -42,7 +42,7 @@ defmodule Explorer.SmartContract.Vyper.Verifier do
       exception ->
         Logger.error(fn ->
           [
-            "Error while verifying multi-part vyper smart-contract address: #{address_hash}, params: #{inspect(params, limit: :infinity, printable_limit: :infinity)}: ",
+            "Error while verifying multi-part vyper smart-contract address: #{address_hash}, params: #{inspect(params)}: ",
             Exception.format(:error, exception)
           ]
         end)
@@ -58,7 +58,7 @@ defmodule Explorer.SmartContract.Vyper.Verifier do
       exception ->
         Logger.error(fn ->
           [
-            "Error while verifying standard-json vyper smart-contract address: #{address_hash}, params: #{inspect(params, limit: :infinity, printable_limit: :infinity)}: ",
+            "Error while verifying standard-json vyper smart-contract address: #{address_hash}, params: #{inspect(params)}: ",
             Exception.format(:error, exception)
           ]
         end)

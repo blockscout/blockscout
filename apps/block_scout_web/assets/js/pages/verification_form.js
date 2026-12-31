@@ -191,8 +191,9 @@ if ($contractVerificationPage.length) {
       // submit form without page updating in order to avoid websocket reconnecting
       event.preventDefault()
       const $form = $('form')[0]
+      $('[data-selector="submit-error"]').remove()
       // @ts-ignore
-      $.post($form.action, convertFormToJSON($form))
+      $.post($form.action, convertFormToJSON($form)).fail((xhr) => showSubmitError(xhr.responseJSON))
     })
 
     $('body').on('click', '#verify-via-metadata-json-submit', (event) => {
@@ -252,6 +253,27 @@ if ($contractVerificationPage.length) {
       $('#verify_vyper_contract_button').hide()
       $('#verify_via_standard_json_input_button').hide()
       $('#verify_via_multi_part_files_button').show()
+    }
+  })
+}
+
+// The request is rejected, e.g. by the rate limit, so no result comes through the channel
+function showSubmitError (response) {
+  const message = (response && response.message) || 'Something went wrong, please try again later.'
+
+  $('[data-selector="submit-error"]').remove()
+  $('<span class="text-danger form-error" data-selector="submit-error"></span>').text(message).insertAfter('#loading')
+  $('#loading').addClass('d-none')
+}
+
+function dropzoneErrorBehavior (dropzone) {
+  dropzone.on('sendingmultiple', () => $('[data-selector="submit-error"]').remove())
+
+  dropzone.on('error', (file, response, xhr) => {
+    // there is no request if the file itself is not accepted
+    if (xhr) {
+      showSubmitError(response)
+      file.status = Dropzone.QUEUED
     }
   })
 }
@@ -344,6 +366,7 @@ function initializeDropzone () {
       params: { address_hash: $('#smart_contract_address_hash').val(), verification_type: jsonVerificationType },
       init: func
     })
+    dropzoneErrorBehavior(dropzone)
   }
 
   const $dropzoneMultiPartFiles = $('#multi-part-dropzone-form')
@@ -367,5 +390,6 @@ function initializeDropzone () {
       params: { address_hash: $('#smart_contract_address_hash').val(), verification_type: jsonVerificationType },
       init: func
     })
+    dropzoneErrorBehavior(dropzone)
   }
 }
