@@ -64,6 +64,9 @@ defmodule Explorer.Chain.Cache.BackgroundMigrations do
     key: :heavy_indexes_drop_token_instances_token_id_index_finished,
     key: :heavy_indexes_drop_internal_transactions_created_contract_address_hash_partial_index_finished,
     key: :heavy_indexes_create_tokens_name_partial_fts_index_finished,
+    key: :heavy_indexes_create_smart_contracts_name_simple_fts_index_finished,
+    key: :heavy_indexes_create_tokens_symbol_name_simple_fts_index_finished,
+    key: :heavy_indexes_create_tokens_name_partial_simple_fts_index_finished,
     key: :heavy_indexes_create_tokens_no_market_data_holder_count_name_hash_index_finished,
     key: :heavy_indexes_create_tokens_market_data_partial_index_finished,
     key: :heavy_indexes_update_internal_transactions_primary_key_finished,
@@ -124,9 +127,12 @@ defmodule Explorer.Chain.Cache.BackgroundMigrations do
     CreateLogsDepositsWithdrawalsIndexWithUpdatedPk,
     CreateLogsFirstTopicIdIndex,
     CreateSmartContractsLanguageIndex,
+    CreateSmartContractsNameSimpleFtsIndex,
     CreateTokensMarketDataPartialIndex,
     CreateTokensNamePartialFtsIndex,
+    CreateTokensNamePartialSimpleFtsIndex,
     CreateTokensNoMarketDataHolderCountNameHashIndex,
+    CreateTokensSymbolNameSimpleFtsIndex,
     CreateTransactionsCreatedContractAddressHashWPendingIndex,
     CreateTransactionsTokenTransferMethodIdOrderedIndex,
     DropInternalTransactionsCreatedContractAddressHashPartialIndex,
@@ -428,6 +434,27 @@ defmodule Explorer.Chain.Cache.BackgroundMigrations do
     set_and_return_migration_status(
       CreateTokensNamePartialFtsIndex,
       &set_heavy_indexes_create_tokens_name_partial_fts_index_finished/1
+    )
+  end
+
+  defp handle_fallback(:heavy_indexes_create_smart_contracts_name_simple_fts_index_finished) do
+    set_and_return_migration_status(
+      CreateSmartContractsNameSimpleFtsIndex,
+      &set_heavy_indexes_create_smart_contracts_name_simple_fts_index_finished/1
+    )
+  end
+
+  defp handle_fallback(:heavy_indexes_create_tokens_symbol_name_simple_fts_index_finished) do
+    set_and_return_migration_status(
+      CreateTokensSymbolNameSimpleFtsIndex,
+      &set_heavy_indexes_create_tokens_symbol_name_simple_fts_index_finished/1
+    )
+  end
+
+  defp handle_fallback(:heavy_indexes_create_tokens_name_partial_simple_fts_index_finished) do
+    set_and_return_migration_status(
+      CreateTokensNamePartialSimpleFtsIndex,
+      &set_heavy_indexes_create_tokens_name_partial_simple_fts_index_finished/1
     )
   end
 

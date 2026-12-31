@@ -6,6 +6,7 @@ defmodule BlockScoutWeb.API.V2.SearchControllerTest do
   import ExUnit.CaptureLog
 
   alias Explorer.Chain.{Address, Block}
+  alias Explorer.Chain.Cache.BackgroundMigrations
   alias Explorer.Tags.AddressTag
   alias Plug.Conn.Query
 
@@ -209,6 +210,58 @@ defmodule BlockScoutWeb.API.V2.SearchControllerTest do
       assert item["address_hash"] == Address.checksum(contract.address_hash)
       assert item["url"] =~ Address.checksum(contract.address_hash)
       assert item["is_smart_contract_verified"] == true
+    end
+
+    test "finds a contract by any prefix of its name once the simple FTS index is built", %{conn: conn} do
+      set_simple_fts_indexes_finished(true)
+      on_exit(fn -> set_simple_fts_indexes_finished(false) end)
+
+      contract = insert(:smart_contract, name: "EntityManager")
+
+      # The `english` text search configuration stems "entity" to a lexeme which is
+      # not a prefix of the stemmed "EntityManager"
+      for query <- prefixes("EntityManager", [5, 6, 7, 13]) do
+        response = conn |> get("/api/v2/search?q=#{query}") |> json_response(200)
+
+        assert [item] = response["items"], "no results for #{query}"
+        assert item["type"] == "contract"
+        assert item["address_hash"] == Address.checksum(contract.address_hash)
+      end
+    end
+
+    test "finds a token by any prefix of its name or symbol once the simple FTS indexes are built", %{conn: conn} do
+      set_simple_fts_indexes_finished(true)
+      on_exit(fn -> set_simple_fts_indexes_finished(false) end)
+
+      token = insert(:token, name: "PolicyRegistry", symbol: "FACTORY")
+      token_without_symbol = insert(:token, name: "LibraryParty", symbol: nil)
+
+      for query <- prefixes("PolicyRegistry", [5, 6, 7]) ++ prefixes("FACTORY", [6, 7]) do
+        response = conn |> get("/api/v2/search?q=#{query}") |> json_response(200)
+
+        assert [item] = response["items"], "no results for #{query}"
+        assert item["type"] == "token"
+        assert item["address_hash"] == Address.checksum(token.contract_address_hash)
+      end
+
+      for query <- prefixes("LibraryParty", [6, 7, 8]) do
+        response = conn |> get("/api/v2/search?q=#{query}") |> json_response(200)
+
+        assert [item] = response["items"], "no results for #{query}"
+        assert item["address_hash"] == Address.checksum(token_without_symbol.contract_address_hash)
+      end
+    end
+
+    test "finds a label by any prefix of its name", %{conn: conn} do
+      label = insert(:address_to_tag, tag: build(:address_tag, display_name: "ProxyFactory"))
+
+      for query <- prefixes("ProxyFactory", [4, 5, 6]) do
+        response = conn |> get("/api/v2/search?q=#{query}") |> json_response(200)
+
+        assert [item] = response["items"], "no results for #{query}"
+        assert item["type"] == "label"
+        assert item["address_hash"] == Address.checksum(label.address_hash)
+      end
     end
 
     test "check pagination", %{conn: conn} do
@@ -2004,6 +2057,14 @@ defmodule BlockScoutWeb.API.V2.SearchControllerTest do
 
       assert log =~ "chain specifier is not configured"
     end
+  end
+
+  defp prefixes(word, lengths), do: Enum.map(lengths, &String.slice(word, 0, &1))
+
+  defp set_simple_fts_indexes_finished(finished?) do
+    BackgroundMigrations.set_heavy_indexes_create_smart_contracts_name_simple_fts_index_finished(finished?)
+    BackgroundMigrations.set_heavy_indexes_create_tokens_symbol_name_simple_fts_index_finished(finished?)
+    BackgroundMigrations.set_heavy_indexes_create_tokens_name_partial_simple_fts_index_finished(finished?)
   end
 
   describe "/search/check-redirect" do
