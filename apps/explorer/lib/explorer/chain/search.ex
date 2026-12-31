@@ -15,6 +15,7 @@ defmodule Explorer.Chain.Search do
   import Explorer.SortingHelper, only: [apply_sorting: 3, page_with_sorting: 4]
 
   alias Explorer.{Chain, PagingOptions}
+  alias Explorer.Chain.Cache.BackgroundMigrations
   alias Explorer.Helper, as: ExplorerHelper
   alias Explorer.Tags.{AddressTag, AddressToTag}
 
@@ -554,7 +555,7 @@ defmodule Explorer.Chain.Search do
 
     inner_query =
       from(tag in AddressTag,
-        where: fragment("to_tsvector('english', ?) @@ to_tsquery(?)", tag.display_name, ^term),
+        where: fragment("to_tsvector('simple', ?) @@ to_tsquery('simple', ?)", tag.display_name, ^term),
         select: tag
       )
 
@@ -622,6 +623,31 @@ defmodule Explorer.Chain.Search do
     |> select(^(token_search_fields() |> add_reputation_to_search_fields(options)))
   end
 
+  # Filters smart contracts by name with a prefix full-text search.
+  #
+  # The `simple` text search configuration is used once the corresponding index is
+  # built: it doesn't stem the words, so a longer prefix of a word never matches
+  # less than a shorter one (the `english` configuration stems the searched term
+  # and the indexed words independently, so the stem of `entity` is not a prefix of
+  # the stem of `EntityManager`). Until then, the `english` configuration is used
+  # in order to utilize the legacy index.
+  @spec apply_contract_name_fts_filter(Ecto.Query.t(), String.t()) :: Ecto.Query.t()
+  defp apply_contract_name_fts_filter(query, term) do
+    if BackgroundMigrations.get_heavy_indexes_create_smart_contracts_name_simple_fts_index_finished() do
+      where(
+        query,
+        [smart_contract: smart_contract],
+        fragment("to_tsvector('simple', ?) @@ to_tsquery('simple', ?)", smart_contract.name, ^term)
+      )
+    else
+      where(
+        query,
+        [smart_contract: smart_contract],
+        fragment("to_tsvector('english', ?) @@ to_tsquery(?)", smart_contract.name, ^term)
+      )
+    end
+  end
+
   defp search_contract_query(term, paging_options, options) do
     contract_search_fields =
       search_fields()
@@ -635,13 +661,10 @@ defmodule Explorer.Chain.Search do
       |> Map.put(:priority, 0)
       |> add_reputation_to_search_fields(options)
 
-    base_query =
-      from(smart_contract in SmartContract,
-        as: :smart_contract,
-        where: fragment("to_tsvector('english', ?) @@ to_tsquery(?)", smart_contract.name, ^term)
-      )
+    base_query = from(smart_contract in SmartContract, as: :smart_contract)
 
     base_query
+    |> apply_contract_name_fts_filter(term)
     |> ExplorerHelper.maybe_hide_scam_addresses_for_search(:address_hash, options)
     |> select(^contract_search_fields)
     |> apply_sorting([], @contract_sorting)

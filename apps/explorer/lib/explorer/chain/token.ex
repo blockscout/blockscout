@@ -687,6 +687,13 @@ defmodule Explorer.Chain.Token do
   - For tokens with a symbol, it searches across both symbol and name.
   - For tokens without a symbol (e.g., ERC-1155), it searches only the name field.
 
+  The `simple` text search configuration is used once the corresponding indexes
+  are built: it doesn't stem the words, so a longer prefix of a word never matches
+  less than a shorter one (the `english` configuration stems the searched term
+  and the indexed words independently, so the stem of `entity` is not a prefix of
+  the stem of `EntityManager`). Until then, the `english` configuration is used
+  in order to utilize the legacy indexes.
+
   ## Parameters
   - `query`: The Ecto query to filter.
   - `filter_term`: The prepared search term (from Search.prepare_search_term/1).
@@ -696,31 +703,52 @@ defmodule Explorer.Chain.Token do
   """
   @spec apply_fts_filter(Ecto.Query.t(), String.t()) :: Ecto.Query.t()
   def apply_fts_filter(query, filter_term) do
-    if BackgroundMigrations.get_heavy_indexes_create_tokens_name_partial_fts_index_finished() do
-      query
-      |> where(
-        [token],
-        (not is_nil(token.symbol) and
-           fragment(
-             "to_tsvector('english', ? || ' ' || ?) @@ to_tsquery(?)",
-             token.symbol,
-             token.name,
-             ^filter_term
-           )) or
-          (is_nil(token.symbol) and
-             fragment(
-               "to_tsvector('english', ?) @@ to_tsquery(?)",
-               token.name,
-               ^filter_term
-             ))
-      )
-    else
-      query
-      |> where(
-        [token],
-        fragment("to_tsvector('english', ? || ' ' || ?) @@ to_tsquery(?)", token.symbol, token.name, ^filter_term)
-      )
+    cond do
+      BackgroundMigrations.get_heavy_indexes_create_tokens_symbol_name_simple_fts_index_finished() and
+          BackgroundMigrations.get_heavy_indexes_create_tokens_name_partial_simple_fts_index_finished() ->
+        apply_simple_fts_filter(query, filter_term)
+
+      BackgroundMigrations.get_heavy_indexes_create_tokens_name_partial_fts_index_finished() ->
+        apply_english_fts_filter(query, filter_term)
+
+      true ->
+        where(
+          query,
+          [token],
+          fragment("to_tsvector('english', ? || ' ' || ?) @@ to_tsquery(?)", token.symbol, token.name, ^filter_term)
+        )
     end
+  end
+
+  defp apply_simple_fts_filter(query, filter_term) do
+    where(
+      query,
+      [token],
+      (not is_nil(token.symbol) and
+         fragment(
+           "to_tsvector('simple', ? || ' ' || ?) @@ to_tsquery('simple', ?)",
+           token.symbol,
+           token.name,
+           ^filter_term
+         )) or
+        (is_nil(token.symbol) and
+           fragment("to_tsvector('simple', ?) @@ to_tsquery('simple', ?)", token.name, ^filter_term))
+    )
+  end
+
+  defp apply_english_fts_filter(query, filter_term) do
+    where(
+      query,
+      [token],
+      (not is_nil(token.symbol) and
+         fragment(
+           "to_tsvector('english', ? || ' ' || ?) @@ to_tsquery(?)",
+           token.symbol,
+           token.name,
+           ^filter_term
+         )) or
+        (is_nil(token.symbol) and fragment("to_tsvector('english', ?) @@ to_tsquery(?)", token.name, ^filter_term))
+    )
   end
 
   defp apply_filter(query, empty_type) when empty_type in [nil, []], do: query
