@@ -438,21 +438,21 @@ defmodule Explorer.Chain.Cache.BackgroundMigrations do
   end
 
   defp handle_fallback(:heavy_indexes_create_smart_contracts_name_simple_fts_index_finished) do
-    set_and_return_migration_status(
+    set_and_return_finished_migration_status(
       CreateSmartContractsNameSimpleFtsIndex,
       &set_heavy_indexes_create_smart_contracts_name_simple_fts_index_finished/1
     )
   end
 
   defp handle_fallback(:heavy_indexes_create_tokens_symbol_name_simple_fts_index_finished) do
-    set_and_return_migration_status(
+    set_and_return_finished_migration_status(
       CreateTokensSymbolNameSimpleFtsIndex,
       &set_heavy_indexes_create_tokens_symbol_name_simple_fts_index_finished/1
     )
   end
 
   defp handle_fallback(:heavy_indexes_create_tokens_name_partial_simple_fts_index_finished) do
-    set_and_return_migration_status(
+    set_and_return_finished_migration_status(
       CreateTokensNamePartialSimpleFtsIndex,
       &set_heavy_indexes_create_tokens_name_partial_simple_fts_index_finished/1
     )
@@ -588,6 +588,18 @@ defmodule Explorer.Chain.Cache.BackgroundMigrations do
   defp handle_fallback(:sanitize_verified_addresses_finished) do
     if SanitizeVerifiedAddresses.migration_finished?() do
       set_sanitize_verified_addresses_finished(true)
+      {:return, true}
+    else
+      {:return, false}
+    end
+  end
+
+  # A negative answer is not cached: the status is a primary key lookup, and a cached `false` would outlive the
+  # migration on an API node which missed the propagation from the indexer. That matters for the migrations
+  # followed by the drop of the index used until they are finished.
+  defp set_and_return_finished_migration_status(migration_module, status_setter) do
+    if migration_module.migration_finished?() do
+      status_setter.(true)
       {:return, true}
     else
       {:return, false}

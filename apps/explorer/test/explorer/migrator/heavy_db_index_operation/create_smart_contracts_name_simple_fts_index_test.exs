@@ -14,10 +14,13 @@ defmodule Explorer.Migrator.CreateSmartContractsNameSimpleFtsIndexTest do
   describe "Replaces `smart_contracts_trgm_idx` with `smart_contracts_name_simple_fts_index`" do
     setup do
       configuration = Application.get_env(:explorer, HeavyDbIndexOperation)
-      Application.put_env(:explorer, HeavyDbIndexOperation, check_interval: 200)
+      Application.put_env(:explorer, HeavyDbIndexOperation, Keyword.merge(configuration || [], check_interval: 200))
+
+      index_finished? = BackgroundMigrations.get_heavy_indexes_create_smart_contracts_name_simple_fts_index_finished()
 
       on_exit(fn ->
         Application.put_env(:explorer, HeavyDbIndexOperation, configuration)
+        BackgroundMigrations.set_heavy_indexes_create_smart_contracts_name_simple_fts_index_finished(index_finished?)
       end)
 
       :ok

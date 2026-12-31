@@ -4,13 +4,18 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropTokensTrgmIdx do
   Drops index "tokens_trgm_idx" on the `tokens` table.
 
   The index is built with the `english` text search configuration and is replaced by
-  "tokens_symbol_name_simple_fts_index".
+  "tokens_symbol_name_simple_fts_index". The token search switches to the `simple` configuration
+  only when both `simple` indexes on the table are built, so the operation waits for both of them.
   """
 
   use Explorer.Migrator.HeavyDbIndexOperation
 
   alias Explorer.Migrator.HeavyDbIndexOperation
-  alias Explorer.Migrator.HeavyDbIndexOperation.CreateTokensSymbolNameSimpleFtsIndex
+
+  alias Explorer.Migrator.HeavyDbIndexOperation.{
+    CreateTokensNamePartialSimpleFtsIndex,
+    CreateTokensSymbolNameSimpleFtsIndex
+  }
 
   @table_name :tokens
   @index_name "tokens_trgm_idx"
@@ -18,6 +23,9 @@ defmodule Explorer.Migrator.HeavyDbIndexOperation.DropTokensTrgmIdx do
 
   @impl HeavyDbIndexOperation
   def dependent_from_migrations do
-    [CreateTokensSymbolNameSimpleFtsIndex.migration_name()]
+    [
+      CreateTokensSymbolNameSimpleFtsIndex.migration_name(),
+      CreateTokensNamePartialSimpleFtsIndex.migration_name()
+    ]
   end
 end
