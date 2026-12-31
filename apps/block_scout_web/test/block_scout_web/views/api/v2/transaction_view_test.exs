@@ -119,7 +119,7 @@ defmodule BlockScoutWeb.API.V2.TransactionViewTest do
 
     smart_contract =
       :smart_contract
-      |> insert(abi: [function_abi])
+      |> insert(abi: [%{function_abi | "inputs" => []}, function_abi])
       |> Repo.preload(:address)
 
     transaction =
@@ -129,9 +129,10 @@ defmodule BlockScoutWeb.API.V2.TransactionViewTest do
 
     log =
       capture_log(fn ->
-        assert [decoded_input] = Transaction.decode_transactions([transaction], true, api?: true)
+        assert [decoded_input] = Transaction.decode_transactions([transaction], true, api?: true, include_abi?: true)
 
         assert TransactionView.decoded_input(decoded_input) == %{
+                 "abi" => function_abi,
                  "method_id" => Base.encode16(selector.method_id, case: :lower),
                  "method_call" => "launch((string,string,string,string,string) socials_)",
                  "parameters" => [

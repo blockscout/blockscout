@@ -45,7 +45,8 @@ defmodule BlockScoutWeb.API.V2.SuaveView do
             }
           ],
           false,
-          api?: true
+          api?: true,
+          include_abi?: true
         )
 
       out_json

@@ -2,6 +2,7 @@
 defmodule BlockScoutWeb.Schemas.API.V2.General.DecodedInput do
   @moduledoc false
   require OpenApiSpex
+  alias BlockScoutWeb.Schemas.API.V2.General.ABIItem
   alias OpenApiSpex.Schema
 
   OpenApiSpex.schema(%{
@@ -9,6 +10,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.General.DecodedInput do
     properties: %{
       method_id: %Schema{type: :string, nullable: true},
       method_call: %Schema{type: :string, nullable: true},
+      abi: %Schema{allOf: [ABIItem], nullable: true},
       parameters: %Schema{
         type: :array,
         items: %Schema{
@@ -39,7 +41,7 @@ defmodule BlockScoutWeb.Schemas.API.V2.General.DecodedInput do
         }
       }
     },
-    required: [:method_id, :method_call, :parameters],
+    required: [:method_id, :method_call, :parameters, :abi],
     nullable: false,
     additionalProperties: false
   })
