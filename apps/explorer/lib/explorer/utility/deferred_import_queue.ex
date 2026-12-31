@@ -135,6 +135,22 @@ defmodule Explorer.Utility.DeferredImportQueue do
   end
 
   @doc """
+  Returns the ones of the given block numbers that are in the queue of `kind`.
+
+  ## Options
+  - `:api?` - read from the replica.
+  """
+  @spec queued_block_numbers(kind(), [non_neg_integer()], Keyword.t()) :: [non_neg_integer()]
+  def queued_block_numbers(kind, block_numbers, options \\ []) do
+    repo = Chain.select_repo(options)
+
+    __MODULE__
+    |> where([q], q.kind == ^kind and q.block_number in ^block_numbers)
+    |> select([q], q.block_number)
+    |> repo.all()
+  end
+
+  @doc """
   Checks whether any block number within the given range is in the queue of
   `kind`. A `nil` bound means the range is not bounded from that side.
 

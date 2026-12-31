@@ -6,12 +6,13 @@ defmodule BlockScoutWeb.API.V2.AddressView do
   import BlockScoutWeb.Account.AuthController, only: [current_user: 1]
 
   alias BlockScoutWeb.{AddressContractView, AddressView}
-  alias BlockScoutWeb.API.V2.{ApiView, Helper, TokenView}
+  alias BlockScoutWeb.API.V2.{ApiView, Helper, InternalTransactionView, TokenView, TransactionView}
   alias Explorer.Account.WatchlistAddress
   alias Explorer.{Chain, Market}
   alias Explorer.Chain.Address
-  alias Explorer.Chain.Address.Counters
+  alias Explorer.Chain.Address.{Activity, Counters}
   alias Explorer.Chain.Token.Instance
+  alias Explorer.Chain.UserOperation
 
   @api_true [api?: true]
 
@@ -79,6 +80,37 @@ defmodule BlockScoutWeb.API.V2.AddressView do
 
   def render("nft_collections.json", %{collections: nft_collections, next_page_params: next_page_params}) do
     %{"items" => Enum.map(nft_collections, &prepare_nft_collection(&1)), "next_page_params" => next_page_params}
+  end
+
+  def render("activity.json", %{
+        items: items,
+        nested_token_transfers: nested_token_transfers,
+        summaries: summaries,
+        next_page_params: next_page_params,
+        conn: conn
+      }) do
+    {items, nested_token_transfers} =
+      (items ++ nested_token_transfers)
+      |> Activity.batch_map(
+        [:transaction, :safe_transaction, :coin_transfer],
+        &TransactionView.render("transactions.json", %{transactions: &1, conn: conn})
+      )
+      |> Activity.batch_map(
+        [:token_transfer],
+        &TransactionView.render("token_transfers.json", %{token_transfers: &1, conn: conn})
+      )
+      |> Activity.batch_map([:user_operation], &Enum.zip(&1, prepare_user_operations(&1)))
+      |> Enum.split(Enum.count(items))
+
+    nested_token_transfers =
+      Enum.group_by(nested_token_transfers, fn {_type, token_transfer} -> token_transfer["transaction_hash"] end, fn
+        {_type, token_transfer} -> token_transfer
+      end)
+
+    %{
+      "items" => Enum.map(items, &prepare_activity_item(&1, summaries, nested_token_transfers)),
+      "next_page_params" => next_page_params
+    }
   end
 
   @doc """
@@ -223,6 +255,88 @@ defmodule BlockScoutWeb.API.V2.AddressView do
 
   defp string_or_null(nil), do: nil
   defp string_or_null(other), do: to_string(other)
+
+  defp prepare_activity_item({type, transaction}, summaries, nested_token_transfers)
+       when type in [:transaction, :safe_transaction] do
+    token_transfers = Map.get(nested_token_transfers, transaction["hash"], [])
+
+    Map.merge(
+      %{"type" => to_string(type), "transaction" => Map.merge(transaction, token_transfers_preview(token_transfers))},
+      prepare_activity_summary(summaries, transaction["hash"])
+    )
+  end
+
+  defp prepare_activity_item(
+         {:user_operation, {user_operation, prepared_user_operation}},
+         summaries,
+         nested_token_transfers
+       ) do
+    log_indexes = UserOperation.log_indexes(user_operation)
+
+    nested_token_transfers
+    |> Map.get(user_operation.transaction_hash, [])
+    |> Enum.filter(&(&1["log_index"] in log_indexes))
+    |> token_transfers_preview()
+    |> Map.merge(%{"type" => "user_operation", "user_operation" => prepared_user_operation})
+    |> Map.merge(prepare_activity_summary(summaries, user_operation.hash))
+  end
+
+  defp prepare_activity_item({:coin_transfer, transaction}, _summaries, _nested_token_transfers) do
+    %{"type" => "coin_transfer", "transaction" => transaction}
+  end
+
+  defp prepare_activity_item({:token_transfer, token_transfer}, _summaries, _nested_token_transfers) do
+    %{"type" => "token_transfer", "token_transfer" => token_transfer}
+  end
+
+  defp prepare_activity_item({:internal_transaction, internal_transaction}, _summaries, _nested_token_transfers) do
+    %{
+      "type" => "internal_transaction",
+      "internal_transaction" => InternalTransactionView.prepare_internal_transaction(internal_transaction)
+    }
+  end
+
+  # The summary is `:timeout` when it couldn't be prepared or interpreted in
+  # time, see `TransactionInterpretation.interpret_batch/1`.
+  defp prepare_activity_summary(summaries, hash) do
+    case Map.get(summaries, hash) do
+      :timeout -> %{"summary" => nil, "summary_timed_out" => true}
+      summary -> %{"summary" => summary, "summary_timed_out" => false}
+    end
+  end
+
+  defp token_transfers_preview(token_transfers) do
+    preview_count = Chain.get_token_transfers_per_transaction_preview_count()
+
+    %{
+      "token_transfers" => Enum.take(token_transfers, preview_count),
+      "token_transfers_overflow" => Enum.count(token_transfers) > preview_count
+    }
+  end
+
+  # The same format as of the items of `/api/v2/proxy/account-abstraction/operations`.
+  defp prepare_user_operations(user_operations) do
+    exchange_rate = Market.get_coin_exchange_rate().fiat_value
+    historic_exchange_rates = user_operations |> Enum.map(& &1.timestamp) |> Helper.historic_exchange_rates()
+
+    Enum.map(user_operations, &prepare_user_operation(&1, exchange_rate, historic_exchange_rates))
+  end
+
+  defp prepare_user_operation(user_operation, exchange_rate, historic_exchange_rates) do
+    %{
+      "hash" => user_operation.hash,
+      "address" => Helper.address_with_info(user_operation.sender_address, user_operation.sender),
+      "entry_point" => Helper.address_with_info(user_operation.entry_point_address, user_operation.entry_point),
+      "entry_point_version" => user_operation.entry_point_version,
+      "transaction_hash" => user_operation.transaction_hash,
+      "block_number" => to_string(user_operation.block_number),
+      "status" => user_operation.status,
+      "fee" => user_operation.gas_price |> Decimal.mult(user_operation.gas_used) |> Decimal.to_string(:normal),
+      "timestamp" => user_operation.timestamp,
+      "exchange_rate" => exchange_rate,
+      "historic_exchange_rate" => Helper.historic_exchange_rate(user_operation.timestamp, historic_exchange_rates)
+    }
+  end
 
   # TODO think about this approach mb refactor or mark deprecated for example.
   # Suggested solution: batch preload

@@ -372,16 +372,39 @@ defmodule Explorer.Helper do
   def maybe_hide_scam_addresses_for_token_transfers(nil, _options), do: nil
 
   def maybe_hide_scam_addresses_for_token_transfers(query, options) do
-    cond do
-      Application.get_env(:block_scout_web, :hide_scam_addresses) && !options[:show_scam_tokens?] ->
-        hide_scam_token_transfers(query, ScamAddresses.token_transfers_filter())
-
-      Application.get_env(:block_scout_web, :hide_scam_addresses) && options[:show_scam_tokens?] ->
-        query
-
-      true ->
-        query
+    if hide_scam_token_transfers?(options) do
+      hide_scam_token_transfers(query, ScamAddresses.token_transfers_filter())
+    else
+      query
     end
+  end
+
+  @doc """
+  Conditionally hides the token transfers of scam tokens like
+  `maybe_hide_scam_addresses_for_token_transfers/2`, but without the join with the
+  token table: the badges are looked up by the token contract address of the
+  token transfer itself, always with the `:not_exists` filter.
+
+  It is for the queries that read a bounded number of token transfers, where the
+  filter's estimate doesn't drive the plan. The join costs a lookup in the token
+  table per token transfer, and the lookup of a token updated often walks its
+  row versions not vacuumed yet, which takes up to seconds for the popular
+  tokens. A token transfer without a token row is kept, as it is with scam
+  addresses shown.
+  """
+  @spec maybe_hide_scam_addresses_for_token_transfers_without_token_join(Ecto.Query.t(), [
+          Chain.show_scam_tokens?()
+        ]) :: Ecto.Query.t()
+  def maybe_hide_scam_addresses_for_token_transfers_without_token_join(query, options) do
+    if hide_scam_token_transfers?(options) do
+      where_token_is_not_scam(query)
+    else
+      query
+    end
+  end
+
+  defp hide_scam_token_transfers?(options) do
+    Application.get_env(:block_scout_web, :hide_scam_addresses) && !options[:show_scam_tokens?]
   end
 
   defp hide_scam_token_transfers(query, :anti_join) do
@@ -397,7 +420,12 @@ defmodule Explorer.Helper do
   defp hide_scam_token_transfers(query, :not_exists) do
     query
     |> maybe_join_token_table()
-    |> where(
+    |> where_token_is_not_scam()
+  end
+
+  defp where_token_is_not_scam(query) do
+    where(
+      query,
       [tt],
       fragment(
         "NOT EXISTS (SELECT 1 FROM scam_address_badge_mappings AS sabm WHERE sabm.address_hash = ? OFFSET 0)",
