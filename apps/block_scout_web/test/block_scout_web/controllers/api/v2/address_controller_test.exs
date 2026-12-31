@@ -447,6 +447,28 @@ defmodule BlockScoutWeb.API.V2.AddressControllerTest do
              } = json_response
     end
 
+    test "get EIP-1967 proxy contract info with diamond facets", %{conn: conn} do
+      proxy_smart_contract = insert(:smart_contract)
+      implementation = insert(:smart_contract, name: "implementation")
+      facet_1 = insert(:smart_contract, name: "facet1")
+      facet_2 = insert(:smart_contract, name: "facet2")
+
+      TestHelper.mock_generic_proxy_requests(EthereumJSONRPC.Mox,
+        eip1967: implementation.address_hash,
+        eip2535: [facet_1.address_hash, facet_2.address_hash]
+      )
+
+      response =
+        conn
+        |> get("/api/v2/addresses/#{Address.checksum(proxy_smart_contract.address_hash)}")
+        |> json_response(200)
+
+      assert response["proxy_type"] == "eip1967"
+
+      assert Enum.map(response["implementations"], &{&1["address_hash"], &1["name"]}) ==
+               Enum.map([implementation, facet_1, facet_2], &{Address.checksum(&1.address_hash), &1.name})
+    end
+
     test "get Resolved Delegate Proxy contract info", %{conn: conn} do
       proxy_address = insert(:address, contract_code: @resolved_delegate_proxy, verified: true)
       proxy_smart_contract = insert(:smart_contract, address_hash: proxy_address.hash)

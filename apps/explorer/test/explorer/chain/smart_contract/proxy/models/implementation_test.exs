@@ -457,6 +457,52 @@ defmodule Explorer.Chain.SmartContract.Proxy.Models.Implementation.Test do
            } = Implementation.get_proxy_implementations(smart_contract.address_hash)
   end
 
+  test "get_implementation/1 saves diamond facets of an ERC-1967 proxy with their names" do
+    smart_contract = insert(:smart_contract)
+    implementation = insert(:smart_contract, name: "implementation").address_hash
+    facet_1 = insert(:smart_contract, name: "facet1").address_hash
+    unverified_facet = insert(:address, contract_code: "0x6001").hash
+    facet_3 = insert(:smart_contract, name: "facet3").address_hash
+
+    TestHelper.mock_generic_proxy_requests(EthereumJSONRPC.Mox,
+      eip1967: implementation,
+      eip2535: [facet_1, unverified_facet, facet_3]
+    )
+
+    assert %Implementation{} = Implementation.get_implementation(smart_contract)
+
+    assert %Implementation{
+             proxy_type: :eip1967,
+             address_hashes: [^implementation, ^facet_1, ^unverified_facet, ^facet_3],
+             names: ["implementation", "facet1", nil, "facet3"],
+             conflicting_proxy_types: [:eip2535],
+             conflicting_address_hashes: [[^facet_1, ^unverified_facet, ^facet_3]]
+           } = Implementation.get_proxy_implementations(smart_contract.address_hash)
+  end
+
+  test "get_implementation/1 saves conflicting implementations of different lengths" do
+    smart_contract = insert(:smart_contract)
+    implementation = insert(:smart_contract, name: "implementation").address_hash
+    legacy_implementation = insert(:address).hash
+    facet_1 = insert(:address).hash
+    facet_2 = insert(:address).hash
+
+    TestHelper.mock_generic_proxy_requests(EthereumJSONRPC.Mox,
+      eip1967: implementation,
+      eip2535: [facet_1, facet_2],
+      eip1967_oz: legacy_implementation
+    )
+
+    assert %Implementation{} = Implementation.get_implementation(smart_contract)
+
+    assert %Implementation{
+             proxy_type: :eip1967,
+             address_hashes: [^implementation, ^facet_1, ^facet_2],
+             conflicting_proxy_types: [:eip2535, :eip1967_oz],
+             conflicting_address_hashes: [[^facet_1, ^facet_2], [^legacy_implementation, nil]]
+           } = Implementation.get_proxy_implementations(smart_contract.address_hash)
+  end
+
   describe "upsert_bytecode_implementations/1" do
     setup do
       implementation = insert(:smart_contract, name: "implementation")

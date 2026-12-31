@@ -819,6 +819,53 @@ defmodule BlockScoutWeb.API.V2.SmartContractControllerTest do
     end
   end
 
+  test "returns ERC-1967 proxy with diamond facets", %{conn: conn} do
+    sourcify_config = Application.get_env(:explorer, Explorer.ThirdPartyIntegrations.Sourcify)
+
+    Application.put_env(
+      :explorer,
+      Explorer.ThirdPartyIntegrations.Sourcify,
+      Keyword.put(sourcify_config, :enabled, false)
+    )
+
+    on_exit(fn -> Application.put_env(:explorer, Explorer.ThirdPartyIntegrations.Sourcify, sourcify_config) end)
+
+    proxy_smart_contract = insert(:smart_contract)
+    implementation = insert(:smart_contract, name: "implementation")
+    legacy_implementation = insert(:smart_contract, name: "legacy")
+    facet_1 = insert(:smart_contract, name: "facet1")
+    facet_2 = insert(:smart_contract, name: "facet2")
+
+    TestHelper.mock_generic_proxy_requests(EthereumJSONRPC.Mox,
+      eip1967: implementation.address_hash,
+      eip1967_oz: legacy_implementation.address_hash,
+      eip2535: [facet_1.address_hash, facet_2.address_hash]
+    )
+
+    named = fn smart_contract ->
+      prepare_implementation(%{
+        "address_hash" => Address.checksum(smart_contract.address_hash),
+        "name" => smart_contract.name
+      })
+    end
+
+    unnamed = &prepare_implementation(%{"address_hash" => Address.checksum(&1.address_hash)})
+
+    response =
+      conn
+      |> get("/api/v2/smart-contracts/#{Address.checksum(proxy_smart_contract.address_hash)}")
+      |> json_response(200)
+
+    assert response["proxy_type"] == "eip1967"
+    assert response["implementations"] == Enum.map([implementation, facet_1, facet_2], named)
+
+    assert response["conflicting_implementations"] == [
+             %{"proxy_type" => "eip1967", "implementations" => [named.(implementation)]},
+             %{"proxy_type" => "eip2535", "implementations" => Enum.map([facet_1, facet_2], unnamed)},
+             %{"proxy_type" => "eip1967_oz", "implementations" => [unnamed.(legacy_implementation)]}
+           ]
+  end
+
   if Application.compile_env(:explorer, :chain_type) !== :zksync do
     describe "/smart-contracts/{address_hash} <> eth_bytecode_db" do
       setup do
